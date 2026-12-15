@@ -58,7 +58,7 @@ const copy = (plexus) => (isObject(plexus) ? JSON.parse(JSON.stringify(plexus)) 
 export function insertOrderOf(kids) {
   const at = kidsOf({ ":block/children": kids }).findIndex((k) => {
     const type = readPlexus(k[":block/props"])?.type;
-    if (type === "edges" || type === "snapshots" || type === "regions" || type === "trails") return true;
+    if (type === "edges" || type === "snapshots" || type === "regions" || type === "trails" || type === "sheets") return true;
     return isContainerString(k[":block/string"] ?? "");
   });
   return at >= 0 ? at : "last";

@@ -15,8 +15,8 @@ import {
   readPlexus,
 } from "./schema.js";
 
-const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
-const CONTAINER_NAMES = new Set(["connections", "snapshots", "regions", "trails", "picture"]);
+const CONTAINER_TYPES = new Set(["edges", "snapshots", "regions", "trails", "picture", "sheets"]);
+const CONTAINER_NAMES = new Set(["connections", "snapshots", "regions", "trails", "picture", "print sheets"]);
 
 const DAILY_UID_RE = /^(\d{2})-(\d{2})-(\d{4})$/;
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

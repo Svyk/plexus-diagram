@@ -51,6 +51,7 @@ import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceC
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
 import { clippingOfString } from "../model/clipping.js";
+import { SHEET_CONTAINER, isSheetString } from "../model/sheet-block.js";
 import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
 import { fitTableHost, mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
@@ -651,7 +652,9 @@ const stickyTitleOf = (string) => {
 // Direct children that count as rows. Better Tasks attribute children are chips, never rows, bullets or badge counts.
 const isTaskAttrString = (s) => taskAttrId(s) !== null;
 const skipChildString = (s) => isTaskAttrString(s) || isStructuralString(s) || isSourceAttrString(s);
-const visibleKids = (list) => (list || []).filter((c) => !skipChildString(childString(c)));
+// Poster P3: the "Print sheets" block of a printed PDF holds only records.
+const isSheetBox = (c) => childString(c).trim() === SHEET_CONTAINER && childKids(c).length > 0 && childKids(c).every((k) => isSheetString(childString(k)));
+const visibleKids = (list) => (list || []).filter((c) => !skipChildString(childString(c)) && !isSheetBox(c));
 // A note card whose block is a task, with Better Tasks loaded, draws a light Plexus checkbox (a span, not an input, so
 // it is not one of Better Tasks' 100 decorated checkboxes) and renders the rest of the title with the marker cut off.
 // A click on that checkbox completes through Better Tasks' own checkbox path (src/view/task-complete.js), so the

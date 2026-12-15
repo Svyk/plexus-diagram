@@ -2,6 +2,8 @@
 // This file does not import that repo. img, view, and pdf are the kinds we support.
 // Their kinds parse so a shared ((uid)) is recognised, and they stay unsupported here.
 
+import { isSheetString } from "./sheet-block.js";
+
 export const CONTAINER_STRING = "{{[[plexus-regions]]}}";
 export const REGION_COMPONENT = "plexus-region";
 // PDF pins use their own macro so Roam Plexus, which owns plexus-region, never claims them.
@@ -315,7 +317,7 @@ export function viewRectOf(region) {
 }
 
 export function isStructuralString(s) {
-  return isContainerString(s) || parseRegion(s) != null;
+  return isContainerString(s) || isSheetString(s) || parseRegion(s) != null;
 }
 
 export function regionsOf(owner) {

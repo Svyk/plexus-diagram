@@ -5372,7 +5372,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         const count = kids.filter((k) => {
           const kp = k?.[":block/props"];
           const type = kp && typeof kp === "object" ? plainKeys(kp)?.plexus?.type : "";
-          return type !== "edges" && type !== "snapshots" && type !== "regions" && type !== "picture";
+          return type !== "edges" && type !== "snapshots" && type !== "regions" && type !== "picture" && type !== "sheets";
         }).length;
         let boards = 0;
         for (const k of kids) if (itemKind(k, null) === "board") boards += 1;
@@ -5691,6 +5691,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
                 if (marker === "regions" && !specialSeen.regions) { specialSeen.regions = true; continue; }
                 if (marker === "trails" && !specialSeen.trails) { specialSeen.trails = true; continue; }
                 if (marker === "picture") { specialSeen.picture = true; continue; }
+                if (marker === "sheets") continue;
               }
               const cstring = child[":block/string"] ?? "";
               const heading = child[":block/heading"] || 0;

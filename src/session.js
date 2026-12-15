@@ -3,6 +3,7 @@ import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "./model/lock.js";
 import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING, serializeRegion } from "./model/regions.js";
+import { SHEET_CONTAINER, SHEET_TYPE } from "./model/sheet-block.js";
 import { clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
@@ -1218,7 +1219,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     for (let i = 0; i < ka.length; i += 1) if (!sameSubtree(ka[i], kb[i], false, true)) return false;
     return true;
   }
-  const PATCH_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture"]);
+  const PATCH_MARKERS = new Set(["edges", "snapshots", "regions", "trails", "picture", "sheets"]);
   const isFiniteNum = (v) => typeof v === "number" && Number.isFinite(v);
   // One card or text block built as buildBoard builds it, alone under a bare root: the item, null when the block is
   // not an item, false when the block cannot be built apart from its siblings (a section, a marker, an auto-placed
@@ -1840,7 +1841,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (!node) return "last";
     const at = kidsOf(node).findIndex((k) => {
       const type = readPlexus(k[PROPS])?.type;
-      if (type === "edges" || type === "snapshots" || type === "regions" || type === "trails") return true;
+      if (type === "edges" || type === "snapshots" || type === "regions" || type === "trails" || type === SHEET_TYPE) return true;
       return isContainerString(k[":block/string"] ?? k.string ?? "");
     });
     return at >= 0 ? at : "last";
@@ -4383,6 +4384,29 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (pin && uids[0]) await citePin(uids[0], pin);
         repull();
         return { ok: true, uids };
+      });
+    },
+
+    // Poster P3: the record blocks of one print, under the board or the PDF block: the collapsed "Print sheets"
+    // block once, then one child per sheet. The whole print is one undo step.
+    writeSheets({ targetUid, records } = {}) {
+      if (destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!targetUid || !records?.length) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const kids = host.outlineKids?.([targetUid])?.get(targetUid) || [];
+        let box = kids.find((kid) => kid.string.trim() === SHEET_CONTAINER)?.uid || "";
+        if (!box) {
+          box = host.generateUid();
+          await host.createBlock({ parentUid: targetUid, order: "last", uid: box, string: SHEET_CONTAINER, open: false, props: { plexus: { type: SHEET_TYPE } } });
+        }
+        const uids = [];
+        for (const record of records) {
+          const id = host.generateUid();
+          await host.createBlock({ parentUid: box, order: "last", uid: id, string: record.string, props: record.props });
+          uids.push(id);
+        }
+        if (targetUid === uid) repull();
+        return { ok: true, uids, boxUid: box };
       });
     },
 

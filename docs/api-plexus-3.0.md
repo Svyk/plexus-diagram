@@ -591,6 +591,8 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | --- | --- |
 | `SHEET_MACRO`, `SHEET_CONTAINER`, `SHEET_TYPE`, `isSheetString` (src/model/sheet-block.js) | The names of a print record: its `{{[[plexus-sheet]]}}` macro, the `Print sheets` child and its `plexus.type`. The only part of the sheet model in the start code. |
 | `PAPERS`, `MARGINS`, `MAX_TILES`, `MAX_SHEET_ID`, `paperSize`, `marginMm`, `tilesOf`, `markBand`, `contentBox`, `fitRect`, `planSheets`, `planPdfSheet`, `newSheetId`, `paperLabel`, `sheetRecord`, `parseSheetRecord`, `sheetsOnBoard` (src/model/print-sheet.js) | Paper and tile layout inside the corner marks (content is the paper less the mark band less the margin), one scale over all tiles, each sheet's `rect` = the world rectangle its whole paper covers, a free 20-bit sheet id, and the record block (`plexus.sheet = { id, kind, rect \| page, paper, w, h, made }`, a PDF record also `box` in mm). `parseSheetRecord` reads roam-plexus records too; `sheetsOnBoard(host, uid)` reads the `Print sheets` children and writes nothing. |
+| `writeSheets` (session) | `{targetUid, records}` under a board or a PDF block: the collapsed `Print sheets` child (`plexus.type = sheets`, never a card, never copied) and one block per record, one undo step. |
+| `mountSheetChip` (src/view/sheet-chip.js) | Shows Roam's `{{[[plexus-sheet]]}}` button as a small `Print sheet` chip; `destroy` gives the button back. |
 
 ## Lift (shared with roam-plexus)
 

@@ -2,7 +2,8 @@ import { namespaceParent } from "./model/namespace.js";
 import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "./model/lock.js";
 import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
-import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING } from "./model/regions.js";
+import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING, serializeRegion } from "./model/regions.js";
+import { clipCardSize } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
@@ -4393,6 +4394,68 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const made = await writePdfPin(spec);
         const writes = Math.max(0, (Number(host.stats?.writes) || 0) - before);
         return { ok: Boolean(made.uid), uid: made.uid || "", reused: Boolean(made.reused), writes };
+      });
+    },
+
+    // Poster P2: the pin (when new) and the card that shows it are one undo step.
+    makeClipping({ pin, x, y, pageSize } = {}) {
+      if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!pin?.pdfUid || !Array.isArray(pin.frac)) return Promise.resolve({ ok: false, reason: "empty" });
+      const wanted = clipCardSize(pin.frac, pageSize);
+      const size = clampSize("card", wanted.w, wanted.h);
+      const { parent, rel } = placeParsed(Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0, size.w, size.h);
+      const order = insertOrder(parent);
+      return runParsed(async () => {
+        const made = await writePdfPin(pin);
+        if (!made.uid) return { ok: false, reason: "no-pin" };
+        const card = host.generateUid();
+        const plexus = serializeItemLayout({ x: rel.x, y: rel.y, w: size.w, h: size.h });
+        await host.createBlock({ parentUid: parent, order, uid: card, string: `((${made.uid}))`, props: { plexus } });
+        repull();
+        return { ok: true, uid: card, pinUid: made.uid };
+      });
+    },
+
+    // A clipping's handles rewrite the pin's rectangle and the card's size together.
+    reshapeClipping({ cardUid, pinUid, frac, w, h } = {}) {
+      if (!board?.items.has(cardUid)) return Promise.resolve(undefined);
+      let region = null;
+      try { region = parseRegion(host.blockString?.(pinUid) || ""); } catch { region = null; }
+      if (region?.kind !== "pdf" || !Array.isArray(frac)) return Promise.resolve(undefined);
+      const string = serializeRegion({ ...region, f: frac });
+      return txn((t) => {
+        t.string(pinUid, string);
+        t.props(cardUid, itemPlexus(cardUid, { w, h }));
+      });
+    },
+
+    // The highlight a clipping card was made from, or "".
+    clipOfCard(cardUid) {
+      const value = rawPlexus(cardUid).clipOf;
+      return typeof value === "string" ? value : "";
+    },
+
+    showAsClipping(cardUid, { hlUid, pin } = {}) {
+      if (!board?.items.has(cardUid) || destroyed || gone || !hlUid) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!pin?.pdfUid || !Array.isArray(pin.frac)) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const made = await writePdfPin(pin);
+        if (!made.uid) return { ok: false, reason: "no-pin" };
+        await host.updateString(cardUid, `((${made.uid}))`);
+        await host.updateProps(cardUid, { ...itemPlexus(cardUid, {}), clipOf: hlUid });
+        repull();
+        return { ok: true, uid: cardUid, pinUid: made.uid };
+      });
+    },
+
+    showAsHighlight(cardUid) {
+      const hlUid = board?.items.has(cardUid) ? this.clipOfCard(cardUid) : "";
+      if (!hlUid) return Promise.resolve(undefined);
+      const plexus = itemPlexus(cardUid, {});
+      delete plexus.clipOf;
+      return txn((t) => {
+        t.string(cardUid, `((${hlUid}))`);
+        t.props(cardUid, plexus);
       });
     },
 

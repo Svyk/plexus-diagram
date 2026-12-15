@@ -33,3 +33,5 @@
 .pxd-clip__handle--top { top: -3px; }
 .pxd-clip__handle--bottom { bottom: -3px; }
 .pxd-clip__ghost { position: absolute; border: 2px dashed var(--pxd-blue-line, #2563eb); pointer-events: none; z-index: 3; box-sizing: border-box; }
+.pxd-read__live--clip .page { cursor: crosshair; }
+.pxd-read__clipghost { border-style: solid; }

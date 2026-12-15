@@ -576,3 +576,5 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `renderStep`, `renderPlan`, `clipAspect`, `clipCardSize` (src/model/clipping.js) | Zoom-step render width, pdf.js scale and offset for the rectangle, and card size for its aspect. |
 | `paragraphRect`, `clipSelectionBox` (src/model/clipping.js) | Default rectangle (the paragraph around a text selection) and a selection on a clipping turned into page points. |
 | `createClippings` (src/view/clipping-view.js, piece `clip`) | Draws clipping faces through `sharedBgBudget()`, repaints on highlight changes (one page watch per clipped PDF page with a card on screen), and offers text selection and edge handles. `{supports, mount, refresh, refreshPage, sharpen, stats, dispose}`. |
+| `reshapedCardSize` (src/model/clipping.js) | Card size that follows a clipping's new rectangle. |
+| `makeClipping`, `reshapeClipping`, `showAsClipping`, `showAsHighlight`, `clipOfCard` (session) | New pin plus card, rectangle and card size, or highlight card and back. Each user action is one undo step. |

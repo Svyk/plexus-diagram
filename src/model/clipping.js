@@ -286,3 +286,10 @@ export function clipSelectionBox(selection, frac, pageSize) {
   const ph = pageSize?.h > 0 ? pageSize.h : 792;
   return [x * pw, y * ph, (x + box.w * clip.w) * pw, (y + box.h * clip.h) * ph];
 }
+
+// The card follows its face when the rectangle changes: the face grows by the same ratio as the rectangle.
+export function reshapedCardSize(rect, face, from, to) {
+  const w = rect.w + (to[2] / from[2] - 1) * face.w;
+  const h = rect.h + (to[3] / from[3] - 1) * face.h;
+  return { w: Math.max(80, Math.round(w)), h: Math.max(80, Math.round(h)) };
+}

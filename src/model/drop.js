@@ -322,6 +322,16 @@ async function withDropImages(doc, payload, store, upload) {
 // Missing cache writes nothing and toasts PARSE_MISSING_TOAST. The session methods
 // own the write budget. Returns { ok, uids, ... } for the board to select.
 export async function handleParseDrop({ payload, store, session, point, toast, upload } = {}) {
+  // Poster P2: a drag that started on a reader selection clips the page region; Alt keeps the quote card.
+  if (payload?.kind === "text" && payload.clip?.pin && !payload.quote && typeof session?.makeClipping === "function") {
+    const res = await session.makeClipping({
+      pin: payload.clip.pin,
+      pageSize: payload.clip.pageSize,
+      x: Number.isFinite(point?.x) ? point.x : 0,
+      y: Number.isFinite(point?.y) ? point.y : 0,
+    });
+    return { ...(res || { ok: false, reason: "empty" }), uids: res?.uid ? [res.uid] : [] };
+  }
   if (payload?.kind === "text") {
     const markdown = textCardMarkdown(payload);
     if (!markdown) return { ok: false, reason: "empty", uids: [] };

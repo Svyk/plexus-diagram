@@ -21,6 +21,7 @@ import { chromeObstacles } from "./avoid.js";
 import { createDragGhost, dispatchDrop } from "./drag-ghost.js";
 import { renderEnginesPanel } from "./engines-panel.js";
 import { selectionBarPlacement, selectionInReader } from "./make-highlight.js";
+import { paragraphRect } from "../model/clipping.js";
 import { renderParseStatus } from "./parse-status.js";
 import { readShowParsed, writeShowParsed } from "./page-chips.js";
 import { openAskAI } from "./ask-ai.js";
@@ -196,6 +197,7 @@ export function createReadPane({
   storage = globalThis.localStorage,
   onClose,
   onPlace,
+  onClip,
   onNote,
   onAskHighlight,
   onHover,
@@ -323,6 +325,9 @@ export function createReadPane({
   const nextPageBtn = pillButton(doc, el, pill, "Next page", "›");
   nextPageBtn.classList.add("pxd-read__pagenext");
   const searchBtn = pillButton(doc, el, pill, "Search", "⌕");
+  const clipBtn = pillButton(doc, el, pill, "Clip a region to the board", "✂");
+  clipBtn.classList.add("pxd-read__clip");
+  clipBtn.setAttribute("aria-pressed", "false");
   const parsedMount = el("div", "pxd-read__parsed", pane);
   const drawerMount = el("div", "pxd-read__drawer", pane);
   // U3. Selection bar: Copy · Card · Quote · drag handle. Placed below Roam's own tip, never over it.
@@ -330,7 +335,7 @@ export function createReadPane({
   bar.setAttribute("role", "toolbar");
   bar.setAttribute("aria-label", "Selection");
   setHidden(bar, true);
-  for (const [act, text, tip] of [["copy", "Copy", "read.sel.copy"], ["card", "Card", "read.sel.card"], ["quote", "Quote", "read.sel.quote"], ["ask", "Ask AI", "read.sel.ask"], ["basket", "Add to question", "read.sel.basket"]]) {
+  for (const [act, text, tip] of [["copy", "Copy", "read.sel.copy"], ["clip", "Clip to board", "read.sel.clip"], ["card", "Card", "read.sel.card"], ["quote", "Quote", "read.sel.quote"], ["ask", "Ask AI", "read.sel.ask"], ["basket", "Add to question", "read.sel.basket"]]) {
     const button = el("button", "pxd-selbar__btn pxd-chrome", bar);
     button.type = "button";
     const mark = act === "ask" && typeof doc.createTextNode === "function" ? askAiIcon(doc, 14) : null;
@@ -1093,7 +1098,8 @@ export function createReadPane({
   const dropPress = (p, x, y, alt) => {
     const spot = ghost && ghost.zone() === "board" ? ghost.dropPoint() : null;
     if (p.kind === "text") {
-      const json = JSON.stringify({ kind: "text", text: p.text, page: p.page, pdfUid: current.cardUid || "", quote: Boolean(alt) });
+      const clip = p.clip && !alt ? { pin: p.clip.pin, pageSize: p.clip.pageSize } : undefined;
+      const json = JSON.stringify({ kind: "text", text: p.text, page: p.page, pdfUid: current.cardUid || "", quote: Boolean(alt), clip });
       return dispatchDrop({ doc, root, pointer: { x, y }, at: spot ? { x: spot.x, y: spot.y } : { x, y }, entries: [[PARSE_MIME, json], ["text/plain", p.text]] });
     }
     const ref = `((${p.uid}))`;
@@ -1148,6 +1154,7 @@ export function createReadPane({
   const startPress = (info, event) => {
     endPress();
     press = { ...info, x: Number(event.clientX), y: Number(event.clientY), active: false };
+    if (info.kind === "text") press.clip = clipOfSelection();
     const w = view();
     pressListen(w, "pointermove", onPressMove);
     pressListen(w, "pointerup", onPressUp);
@@ -1157,6 +1164,84 @@ export function createReadPane({
   };
   const rectOf = (node) => {
     try { return node?.getBoundingClientRect?.() || null; } catch { return null; }
+  };
+  // Poster P2: the pin and page size for a clipping. Everything is in fractions of the page's text layer.
+  const layerBox = (pageEl) => {
+    const box = rectOf(pageEl?.querySelector?.(".textLayer") || pageEl);
+    return box && box.width > 0 && box.height > 0 ? box : null;
+  };
+  const toFrac = (box) => (r) => ({ x: (r.left - box.left) / box.width, y: (r.top - box.top) / box.height, w: r.width / box.width, h: r.height / box.height });
+  const clipSpec = (page, frac, box, caption) => (current.blockUid ? {
+    pin: { pdfUid: current.blockUid, page, frac, caption: String(caption || "").slice(0, 200) },
+    pageSize: { w: box.width, h: box.height },
+    cardUid: current.cardUid || "",
+  } : null);
+  const clipOfSelection = () => {
+    const info = selectionInReader(selectionOf(), live);
+    if (!info?.range || !info.page) return null;
+    const box = layerBox(info.pageEl);
+    if (!box) return null;
+    let spans = [];
+    let picked = [];
+    try { spans = [...(info.pageEl.querySelectorAll?.(".textLayer span") || [])].map(rectOf).filter(Boolean).map(toFrac(box)); } catch { spans = []; }
+    try { picked = [...(info.range.getClientRects?.() || [])].map(toFrac(box)); } catch { picked = []; }
+    const frac = paragraphRect(spans, picked);
+    return frac ? clipSpec(info.page, frac, box, info.text) : null;
+  };
+  const clipToBoard = (spec) => {
+    try { onClip?.(spec); } catch { /* host */ }
+  };
+  // Region drag: while the scissors are on, a drag on a page marks the rectangle.
+  let regionOn = false;
+  let regionOff = null;
+  const setRegionMode = (on) => {
+    regionOff?.();
+    regionOn = Boolean(on);
+    clipBtn.setAttribute("aria-pressed", regionOn ? "true" : "false");
+    live.classList?.toggle?.("pxd-read__live--clip", regionOn);
+  };
+  const onClipDown = (event) => {
+    if (!regionOn || (event.button ?? 0) !== 0) return;
+    const pageEl = event.target?.closest?.(".page");
+    const box = pageEl ? layerBox(pageEl) : null;
+    if (!box) return;
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    const win = view();
+    const at = (e) => ({ x: Math.min(1, Math.max(0, (Number(e.clientX) - box.left) / box.width)), y: Math.min(1, Math.max(0, (Number(e.clientY) - box.top) / box.height)) });
+    const from = at(event);
+    let frac = null;
+    const ghostNode = el("div", "pxd-clip__ghost pxd-read__clipghost", pane);
+    const paneBox = rectOf(pane) || { left: 0, top: 0 };
+    const move = (e) => {
+      e.preventDefault?.();
+      const to = at(e);
+      frac = [Math.min(from.x, to.x), Math.min(from.y, to.y), Math.abs(to.x - from.x), Math.abs(to.y - from.y)];
+      ghostNode.style.left = `${box.left - paneBox.left + frac[0] * box.width}px`;
+      ghostNode.style.top = `${box.top - paneBox.top + frac[1] * box.height}px`;
+      ghostNode.style.width = `${frac[2] * box.width}px`;
+      ghostNode.style.height = `${frac[3] * box.height}px`;
+    };
+    const end = (e) => {
+      regionOff?.();
+      if (e?.type !== "pointerup" || !frac || frac[2] < 0.02 || frac[3] < 0.02) return;
+      const spec = clipSpec(Number(pageEl.getAttribute?.("data-page-number")) || 1, frac.map((v) => Math.round(v * 10000) / 10000), box, "");
+      setRegionMode(false);
+      if (spec) clipToBoard(spec);
+    };
+    const key = (e) => { if (e.key === "Escape") { e.preventDefault?.(); e.stopPropagation?.(); setRegionMode(false); } };
+    regionOff = () => {
+      regionOff = null;
+      ghostNode.remove?.();
+      win.removeEventListener?.("pointermove", move, true);
+      win.removeEventListener?.("pointerup", end, true);
+      win.removeEventListener?.("pointercancel", end, true);
+      win.removeEventListener?.("keydown", key, true);
+    };
+    win.addEventListener?.("pointermove", move, true);
+    win.addEventListener?.("pointerup", end, true);
+    win.addEventListener?.("pointercancel", end, true);
+    win.addEventListener?.("keydown", key, true);
   };
   // Pointer over the live selection: its text and page, for a drag that starts on the selection itself.
   const selectionUnder = (x, y) => {
@@ -1437,6 +1522,13 @@ export function createReadPane({
     const { text, page } = barInfo;
     if (act === "copy") {
       void writeClip(text).then(() => toast("Copied"), () => toast("Copy failed"));
+      return;
+    }
+    if (act === "clip") {
+      const spec = clipOfSelection();
+      hideBar();
+      if (spec) clipToBoard(spec);
+      else toast("Could not find the selection on the page");
       return;
     }
     if (act === "basket") {
@@ -2138,6 +2230,8 @@ export function createReadPane({
   listen(prevPageBtn, "click", (event) => { event.stopPropagation(); stepPage(-1); });
   listen(nextPageBtn, "click", (event) => { event.stopPropagation(); stepPage(1); });
   listen(searchBtn, "click", (event) => { event.stopPropagation(); proxyPill("search"); });
+  listen(clipBtn, "click", (event) => { event.stopPropagation(); setRegionMode(!regionOn); });
+  listen(live, "pointerdown", onClipDown, true);
   listen(closeBtn, "click", onCloseClick);
   listen(split, "pointerdown", (event) => {
     if (event.button != null && event.button !== 0) return;

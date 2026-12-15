@@ -143,6 +143,7 @@ import { createThemeFollow, sampleRoam } from "./theme-follow.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./pdf-reader-dark.js";
 import { PDF_DARK_CLASSES, createPdfFlip, pdfDarkClass } from "./pdf-flip.js";
 import { createClippings } from "./clipping-view.js";
+import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, padRect, reshapedCardSize } from "../model/clipping.js";
 import { openViewDialog } from "./view-dialog.js";
 import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
@@ -2246,6 +2247,7 @@ function buildBoardView(onFail, {
     host,
     getLib: () => detectPdfjs(win)?.lib || null,
     onOpen: (pinUid, event) => openPinFromChip(pinUid, event),
+    onReshape: (info) => reshapeClipping(info),
   }));
   itemsR = createItemRenderer({
     clippings: {
@@ -2896,6 +2898,7 @@ function buildBoardView(onFail, {
     host: readPaneHost(host, (message) => toast(message)),
     deviceOcr: sharedDeviceOcr(),
     onNote: (row) => { void openHighlightNote(row?.uid); },
+    onClip: (spec) => { void placeClipping(spec); },
     graph,
     storage,
     cards: () => [...(board()?.items.values() || [])].filter((it) => it?.kind === "pdf"),
@@ -8071,7 +8074,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -9017,6 +9020,8 @@ function buildBoardView(onFail, {
       }
       case "mind-to-cards": if (item?.mind) { setMindSel("", ""); void session.mindToCards?.(item.uid); } break;
       case "spread-children": if (item) spreadChildren(item.uid); break;
+      case "show-clipping": if (item) void showHighlightAsClipping(item); break;
+      case "show-highlight": if (item) void session.showAsHighlight?.(item.uid); break;
       case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
       case "connect-from-row":
         if (item && mc.rowUid) {
@@ -9491,6 +9496,36 @@ function buildBoardView(onFail, {
       if (!windowId) return;
       try { api?.ui?.setBlockFocusAndSelection?.({ location: { "block-uid": noteUid, "window-id": windowId } }); } catch { /* Roam focus */ }
     }, 200);
+  };
+  // Poster P2: a clipping made from the reader goes beside the PDF's card.
+  const placeClipping = async (spec) => {
+    if (disposed || !spec?.pin) return;
+    const card = board()?.items.get(spec.cardUid || "");
+    const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
+    const size = clipCardSize(spec.pin.frac, spec.pageSize);
+    const at = clearBeside(live, size);
+    const made = await session.makeClipping?.({ pin: spec.pin, pageSize: spec.pageSize, x: at.x, y: at.y });
+    if (!disposed && made?.ok) ctl.select([made.uid]);
+  };
+  const showHighlightAsClipping = async (item) => {
+    const hlUid = item?.target?.uid;
+    if (!hlUid) return;
+    const pageUid = host?.blockPageUid?.(hlUid) || "";
+    const url = pageUid ? (host?.pdfPageUrl?.(pageUid) || "") : "";
+    let pdfUid = "";
+    try { pdfUid = url ? (host?.pdfBlockByUrl?.(url) || "") : ""; } catch { pdfUid = ""; }
+    const geo = highlightGeometry(host?.pullProps?.(hlUid));
+    if (!pdfUid || !geo) { toast("This highlight has no page position"); return; }
+    const frac = fracOf(padRect(boundsOfRects(geo.rects)));
+    const caption = String(item.highlight?.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    await session.showAsClipping?.(item.uid, { hlUid, pin: { pdfUid, page: geo.page, frac, caption } });
+    if (!disposed) itemsR.repaintItems?.([item.uid]);
+  };
+  const reshapeClipping = ({ cardUid, pinUid, spec, frac, face } = {}) => {
+    const r = rects().get(cardUid);
+    if (!r || !face) return;
+    const size = reshapedCardSize(r, face, spec.frac, frac);
+    void session.reshapeClipping?.({ cardUid, pinUid, frac, w: size.w, h: size.h });
   };
   const openHighlightInReader = async (item) => {
     if (!item || item.kind !== "highlight" || !item.target?.uid) return;

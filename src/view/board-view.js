@@ -143,7 +143,7 @@ import { createThemeFollow, sampleRoam } from "./theme-follow.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./pdf-reader-dark.js";
 import { PDF_DARK_CLASSES, createPdfFlip, pdfDarkClass } from "./pdf-flip.js";
 import { createClippings } from "./clipping-view.js";
-import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, highlightShapes, highlightsInClips, padRect, reshapedCardSize, clippingOfString, canSetExtent } from "../model/clipping.js";
+import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, highlightShapes, highlightsInClips, padRect, reshapedCardSize, clippingOfString, canSetExtent, pdfBlockForUrl } from "../model/clipping.js";
 import { openViewDialog } from "./view-dialog.js";
 import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
@@ -9858,13 +9858,19 @@ function buildBoardView(onFail, {
     const made = await session.makeClipping?.({ pin: spec.pin, pageSize: spec.pageSize, x: at.x, y: at.y, ...(spec.hlUid ? { hlUid: spec.hlUid } : {}) });
     if (!disposed && made?.ok) { ctl.select([made.uid]); readPane?.refreshClips?.(); }
   };
+  // An uploaded PDF's page has no ref to its {{pdf}} block, so the read falls back to a board card and the cached list.
+  const pdfBlockOfUrl = (url) => pdfBlockForUrl(url, {
+    cards: [...(board()?.items.values() || [])].filter((it) => it?.kind === "pdf")
+      .map((it) => ({ uid: it.uid, blockUid: it.target?.kind === "block" ? it.target.uid : it.uid, source: pdfSourceOfItem(it) })),
+    byRefs: (u) => host?.pdfBlockByUrl?.(u) || "",
+    list: () => pdfBlocks(),
+  });
   const showHighlightAsClipping = async (item) => {
     const hlUid = item?.target?.uid;
     if (!hlUid) return;
     const pageUid = host?.blockPageUid?.(hlUid) || "";
     const url = pageUid ? (host?.pdfPageUrl?.(pageUid) || "") : "";
-    let pdfUid = "";
-    try { pdfUid = url ? (host?.pdfBlockByUrl?.(url) || "") : ""; } catch { pdfUid = ""; }
+    const pdfUid = pdfBlockOfUrl(url);
     const geo = highlightGeometry(host?.pullProps?.(hlUid));
     if (!pdfUid || !geo) { toast("This highlight has no page position"); return; }
     const frac = fracOf(padRect(boundsOfRects(geo.rects)));
@@ -9936,9 +9942,7 @@ function buildBoardView(onFail, {
     }
     const match = pdfCardForUrl(url, cards);
     let blockUid = "";
-    if (!match && url) {
-      try { blockUid = host?.pdfBlockByUrl?.(url) || ""; } catch { blockUid = ""; }
-    }
+    if (!match && url) blockUid = pdfBlockOfUrl(url);
     const plan = readerJumpPlan({ cardUid: match || "", blockUid });
     const page = item.highlight?.page;
     if (plan.action === "card") {

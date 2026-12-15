@@ -3,6 +3,7 @@
 // rectangle, the paint list, render sizes, the paragraph around a selection. No DOM, no Roam.
 
 import { HIGHLIGHT_COLORS, highlightModel } from "./highlight.js";
+import { pdfMacroUrl } from "./pdf.js";
 import { parseRegion } from "./regions.js";
 import { plainKeys } from "./schema.js";
 
@@ -348,4 +349,22 @@ export function reshapedCardSize(rect, face, from, to) {
   const w = rect.w + (to[2] / from[2] - 1) * face.w;
   const h = rect.h + (to[3] / from[3] - 1) * face.h;
   return { w: Math.max(80, Math.round(w)), h: Math.max(80, Math.round(h)) };
+}
+
+// The {{pdf}} block for a PDF page's url. A PDF card on the board first, then the page-ref read (a linked PDF), then
+// the caller's cached list of the graph's PDF blocks: Roam makes no ref between an uploaded PDF's page and its block.
+export function pdfBlockForUrl(url, { cards = [], byRefs = null, list = null } = {}) {
+  if (typeof url !== "string" || !url) return "";
+  for (const card of cards || []) {
+    if (card?.uid && pdfMacroUrl(card.source || "") === url) return String(card.blockUid || card.uid);
+  }
+  let hit = "";
+  try { hit = typeof byRefs === "function" ? byRefs(url) || "" : ""; } catch { hit = ""; }
+  if (typeof hit === "string" && hit) return hit;
+  let rows = null;
+  try { rows = typeof list === "function" ? list() : null; } catch { rows = null; }
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row?.uid && (row.url === url || pdfMacroUrl(row.string || "") === url)) return String(row.uid);
+  }
+  return "";
 }

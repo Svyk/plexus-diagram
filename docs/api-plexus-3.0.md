@@ -583,6 +583,7 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `highlightOfSelection`, `extentPosition`, `canSetExtent` (src/model/clipping.js) | The highlight a text selection lies on; that highlight's position moved to a clipping's rectangle; whether the card menu offers "Set highlight to this extent". |
 | `setHighlightExtent` (session), `updateHighlightPosition` (host) | Rewrite the highlight a clipping was made from so it covers the clipping's rectangle. One write, one undo step. |
 | `reshapedCardSize` (src/model/clipping.js) | Card size that follows a clipping's new rectangle. |
+| `pdfBlockForUrl` (src/model/clipping.js) | The `{{pdf}}` block for a PDF page's url: a PDF card on the board, then the page-ref read (`host.pdfBlockByUrl`, linked PDFs), then the board's cached PDF block list (uploaded PDFs, whose page has no ref to the block). |
 | `makeClipping`, `reshapeClipping`, `showAsClipping`, `showAsHighlight`, `clipOfCard` (session) | New pin plus card, rectangle and card size, or highlight card and back. Each user action is one undo step. |
 | `highlightText` (read pane) | `{page, bbox, pageSize, text}` (points): waits for the page's text layer, then writes through Roam's highlighter (`makeHighlight`). Returns `{path}`. |
 | `refreshClips`, `clips` option (read pane) | The reader outlines this board's clipped rectangles; `This board` limits the highlight list to highlights inside them (the card badge keeps the full count). |

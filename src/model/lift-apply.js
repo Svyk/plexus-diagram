@@ -427,7 +427,7 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     const area = x.card ? `card:${x.card.uid}` : x.area;
     const toWorld = (s) => (x.world === true || x.layer === BAND_LAYER
       ? s
-      : { points: s.points.filter((p) => finite(p?.x) && finite(p?.y)).map((p) => ({ ...sheetToWorld(rect, sheet, p.x, p.y), p: finite(p.p) ? p.p : 0.5 })), width: (finite(s.width) && s.width > 0 ? s.width : 0.5) * k });
+      : { points: s.points.filter((p) => finite(p?.x) && finite(p?.y)).map((p) => ({ ...sheetToWorld(rect, sheet, p.x, p.y), p: finite(p.p) ? p.p : 0.5 })), width: (finite(x.mark.width) && x.mark.width > 0 ? x.mark.width : finite(s.width) && s.width > 0 ? s.width : 0.5) * k });
     for (const s of x.strokes.map(toWorld)) {
       if (!s.points.length) continue;
       const color = x.layer === BAND_LAYER ? x.color : boardInkColor(x.strokes[0]?.color || x.mark.color);

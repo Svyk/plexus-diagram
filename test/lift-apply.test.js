@@ -238,3 +238,15 @@ test("other regions: off by default, a translucent band over the box when on, al
   const pdf = planPdfLift({ record: { uid: "r", box: { x: 0, y: 0, w: 200, h: 100 }, page: { pageIndex: 0 } }, result: res, toggles: { other: true } });
   assert.equal(planCounts(pdf).other, 1, "on a PDF page the region is a highlight over its box");
 });
+
+test("pen width: a mark's own width (sheet mm) sets the ink item's width in world units; no mark width falls back to the stroke's", () => {
+  const strokes = [stroke(10, 10, 20, 12), stroke(100, 50, 110, 52)];
+  const mark = (id, i, width) => ({ id, kind: "drawing", color: "#202020", box: { x: 0.05 + i * 0.06, y: 0.1, w: 0.05, h: 0.05 }, strokes: [i], highlights: [], lines: [], width });
+  const wide = planBoardLift({ record: RECORD, result: result({ strokes, marks: [mark("p1", 0, 1.2)] }) });
+  assert.equal(wide.ink[0].width, 6, "1.2 mm x 5 world units a mm");
+  const none = planBoardLift({ record: RECORD, result: result({ strokes, marks: [mark("p1", 0, null)] }) });
+  assert.equal(none.ink[0].width, 2.5, "the stroke's 0.5 mm");
+  const two = planBoardLift({ record: RECORD, result: result({ strokes, marks: [mark("p1", 0, 0.8), mark("p2", 1, 1.6)] }) });
+  assert.equal(two.ink.length, 1);
+  assert.equal(two.ink[0].width, 8, "the median of the strokes' widths (4 and 8)");
+});

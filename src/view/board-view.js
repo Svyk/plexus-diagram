@@ -5278,6 +5278,8 @@ function buildBoardView(onFail, {
   let settleFrame = null;
   let settleLive = false;
   let settleYield = false;
+  // W7 Z1-3: the settle's animation-frame parts (applyLod .. settleAttach) are still running.
+  let settleFramesLive = false;
   // A settle that fired during a gesture is not done. A quiet click does not start one, but it does not drop this one.
   let settleOwed = false;
   let gestureSnap = "";
@@ -5289,6 +5291,7 @@ function buildBoardView(onFail, {
     const stopFrame = settleFrame;
     settleFrame = null;
     settleLive = false;
+    settleFramesLive = false;
     try { stop?.(); } catch { /* gone */ }
     try { stopFrame?.(); } catch { /* gone */ }
   };
@@ -5816,6 +5819,10 @@ function buildBoardView(onFail, {
   // when it settles; draw the queue again afterwards. A zoom from that cover into detail keeps the boxes
   // until the queue is empty. Opening already at detail does not paint them.
   let coverUids = new Set();
+  // W7 Z1-3: see releaseUnderlay.
+  const coverOnceOn = () => { try { return notedSpeedFlags().coverOncePerSettle !== false; } catch { return false; } };
+  const coverStats = { released: 0, painted: 0, held: 0, skipped: 0 };
+  let coverReleaseFrame = null;
   // A card counts as drawn when its shell exists. A parked or detached shell was painted and then
   // taken out of the document, so it still counts. Map-zoom cover boxes are the same card colour as
   // the board, so they do not. Overview still releases an edge onto those boxes (3.31.0). An end
@@ -5844,6 +5851,10 @@ function buildBoardView(onFail, {
   };
   paintOverviewCover = ({ quiet = false } = {}) => {
     if (disposed) return;
+    // W7 Z1-3: a quiet repaint (the shell queue or the attached shells changed) while the settle's frame parts or its
+    // slices run, or while its hand-off paint is queued, is the paint that hand-off makes anyway: the burst canvas or
+    // the cover already up shows every unattached card until then.
+    if (quiet && coverOnceOn() && (coverReleaseFrame || settleFramesLive || slicing) && !overviewCanvasOn()) { coverStats.held += 1; return; }
     if (overviewCanvasOn()) {
       ovDirty = true;
       if (!wheelLayer) paintOverviewCanvas({ band: !gesturing });
@@ -5879,14 +5890,33 @@ function buildBoardView(onFail, {
     underlayTier = tier;
     underlay.draw({ items, edges, zoom: vp.zoom, dpr: win?.devicePixelRatio || 1, styled: styledUnderlay(), tier, view: underlayView() });
   };
-  const releaseUnderlay = () => {
-    if (overviewCanvasOn() && paintOverviewCanvas()) return;
+  const releaseNow = () => {
     // E2-2: the cover that follows is drawn here; with underlayDrawn still set it returned at once, and an in-view card
     // still queued for its shell (a zoom into a part of the board the open had not built yet) showed nothing until the
     // pump built it (QA3 zoom-in: 123 of 139 cards for ~0.6 s).
     underlayDrawn = false;
     underlay.hide();
+    coverStats.painted += 1;
     paintOverviewCover();
+  };
+  // W7 Z1-3 (speed flag coverOncePerSettle): the hand-off cover was painted in the task that had just attached shells
+  // and flipped the tier, so its canvas calls (the title font, the first draw into a resized bitmap) forced the style
+  // recalc of the whole board: 504 ms of a rail-zoom run in paintOverviewCover under settleAttach, 80-100 ms a paint.
+  // It is painted once, at the start of the next frame, after the browser has done that style pass in its own frame;
+  // the canvas up now (the burst at the new zoom, or the last cover) stays until then. Requests in between share it.
+  const releaseUnderlay = () => {
+    if (overviewCanvasOn() && paintOverviewCanvas()) return;
+    coverStats.released += 1;
+    if (!coverOnceOn()) { releaseNow(); return; }
+    if (coverReleaseFrame) return;
+    coverReleaseFrame = timers.frame(() => {
+      coverReleaseFrame = null;
+      if (disposed || suspended) return;
+      // A gesture or a new settle's slices own the canvas now; their own hand-off paints the cover.
+      if (gesturing || wheelLayer || slicing) { coverStats.skipped += 1; return; }
+      if (overviewCanvasOn() && paintOverviewCanvas()) return;
+      releaseNow();
+    }, "cover-release");
   };
   // E2-2 (styledUnderlay): the in-view cards with no shell in the DOM (queued for a build, or built and not attached
   // yet), as boxes. Drawn after a settle hands off at detail, and redrawn as shells are built until none is left.
@@ -6358,6 +6388,7 @@ function buildBoardView(onFail, {
     }
     if (disposed) return;
     settleLive = true;
+    settleFramesLive = true;
     const step = () => {
       settleFrame = null;
       if (gen !== settleGen || disposed) { settleLive = false; return; }
@@ -6373,6 +6404,7 @@ function buildBoardView(onFail, {
         ran += 1;
         try { fn(); } catch { /* one part must not drop the rest */ }
       }
+      if (gen === settleGen) settleFramesLive = false;
       if (tail.length && gen === settleGen && !disposed) {
         queueSettleParts(tail);
         return;
@@ -18029,7 +18061,7 @@ function buildBoardView(onFail, {
     },
     // E3 probe: underlay bitmap redraws and reallocations since the mount.
     underlayStats() {
-      return underlay.stats();
+      return { ...underlay.stats(), cover: { ...coverStats } };
     },
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {

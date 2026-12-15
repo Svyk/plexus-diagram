@@ -69,7 +69,48 @@ export function makeSheet(seed, opts = {}) {
   let y = top;
   let lineInPara = 0;
   let paraLen = 4 + Math.floor(R() * 6);
-  while (y + pitch < bottom) {
+  // opts.sparse: no body text, only the table (opts.table, default on when sparse): a thin strip of small text.
+  // opts.table: { y, rows, cols } in mm / counts: a ruled table (0.25 mm rules around every cell) of small text;
+  // each row is one entry of `lines`, its cells the `words`. desc.table keeps the geometry.
+  let table = null;
+  const tableOpt = opts.table || (opts.sparse ? {} : null);
+  if (tableOpt) {
+    const rows = tableOpt.rows ?? 3;
+    const cols = tableOpt.cols ?? 5;
+    const rowH = 5;
+    const ty = tableOpt.y ?? 120;
+    const tx0 = left + 8;
+    const tx1 = right - 8;
+    const colW = (tx1 - tx0) / cols;
+    const rule = 0.25;
+    const sxh = 1.3;
+    table = { x0: tx0, x1: tx1, y0: ty, y1: ty + rows * rowH, rows, cols, rowH, rule, colX: [], lines: [] };
+    for (let c = 0; c <= cols; c += 1) {
+      table.colX.push(tx0 + c * colW);
+      pushRect(rects, tx0 + c * colW - rule / 2, ty - rule / 2, rule, rows * rowH + rule);
+    }
+    for (let r = 0; r <= rows; r += 1) pushRect(rects, tx0, ty + r * rowH - rule / 2, tx1 - tx0, rule);
+    for (let r = 0; r < rows; r += 1) {
+      const base = ty + r * rowH + rowH / 2 + sxh / 2;
+      const words = [];
+      for (let c = 0; c < cols; c += 1) {
+        let x = tx0 + c * colW + 1.2;
+        const end = x + (colW - 2.4) * (0.45 + R() * 0.5);
+        const wx0 = x;
+        while (x < end) {
+          const gw = 0.9 + R() * 0.4;
+          for (const [gx, gy, ww, hh] of GLYPHS[Math.floor(R() * GLYPHS.length)]) {
+            pushRect(rects, x + gx * gw * 0.85, base - sxh + gy * sxh, Math.max(0.25, ww * gw * 0.85), Math.max(0.22, hh * sxh));
+          }
+          x += gw + 0.2;
+        }
+        words.push({ x0: wx0, x1: x - 0.2 });
+      }
+      table.lines.push({ top: base - sxh * 1.6, base, bottom: base + sxh * 0.6, words, row: r });
+    }
+  }
+  while (!opts.sparse && y + pitch < bottom) {
+    if (table && y + pitch > table.y0 - 4 && y < table.y1 + 4) { y = table.y1 + 6; continue; }
     if (figure && y + pitch > figure.y - 3 && y < figure.y + figure.h + 3) { y = figure.y + figure.h + 6; continue; }
     const base = y + 3.6;
     const short = lineInPara === paraLen - 1;
@@ -95,9 +136,18 @@ export function makeSheet(seed, opts = {}) {
     if (lineInPara >= paraLen) { lineInPara = 0; paraLen = 4 + Math.floor(R() * 6); y += pitch * 0.8; }
   }
 
+  if (table) {
+    lines.push(...table.lines);
+    lines.sort((a, b) => a.base - b.base);
+  }
   // Highlighter bands over runs of words.
   const highlights = [];
   const names = Object.keys(MARKERS);
+  // opts.table.band (row index): one band across that whole table row, over every vertical rule.
+  if (table && Number.isInteger(tableOpt.band)) {
+    const r0 = table.y0 + tableOpt.band * table.rowH;
+    highlights.push({ color: tableOpt.bandColor || "yellow", x0: table.x0 + 0.6, x1: table.x1 - 0.6, y0: r0 + 0.7, y1: r0 + table.rowH - 0.7, wobble: R() * 1000, table: true });
+  }
   const nh = opts.highlights ?? 2 + Math.floor(R() * 3);
   const usedLines = new Set();
   for (let k = 0; k < nh && lines.length; k += 1) {
@@ -211,7 +261,7 @@ export function makeSheet(seed, opts = {}) {
       pens.push({ color, width, points: sample((t) => ({ x: x0 + (hl.x1 - 2 - x0) * t, y: (ya + yb) / 2 + 0.2 * Math.sin(t * 7) }), hl.x1 - 2 - x0) });
     }
   }
-  return { sheet, rects: Float32Array.from(rects), lines, figure, highlights, pens };
+  return { sheet, rects: Float32Array.from(rects), lines, figure, highlights, pens, table };
 }
 
 // ---- rasterising ----

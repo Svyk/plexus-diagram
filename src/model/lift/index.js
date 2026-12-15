@@ -8,8 +8,8 @@
 
 import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from "./homography.js";
 import { detectMarks, markCenters, markRects, readSheetCode } from "./marks.js";
-import { toGray, resizeArea } from "./raster.js";
-import { affineToH, alignmentResidual, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT } from "./register.js";
+import { dilateMask, toGray, resizeArea } from "./raster.js";
+import { affineToH, alignmentCheck, alignmentResidual, edgeFraction, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT, scaleOriginalEdges, SHARP_LIMIT, SPARSE_EDGES } from "./register.js";
 import { flattenLighting, inkMask, matchOriginal, windowRadii } from "./separate.js";
 import { highlightRects, textLines, vectorizePen } from "./vectorize.js";
 
@@ -146,11 +146,15 @@ export async function liftPhoto(photo, opts = {}) {
   lap("register");
   // Local correction: a smooth shift field over patches (paper curl), measured twice: the second pass on the photo
   // already re-warped by the first. Off with opts.field === false; opts.fieldPasses (2).
+  // A sparse sheet (a thin table or a few lines on a blank page) has too few patches with edges both ways to measure
+  // a field from: its patches would only add noise, so it keeps the global registration.
   let field = null;
   let residual = registration.residual;
-  if (opts.field !== false) {
+  const origGrad = gradientMagnitude(origGray, W, Hh);
+  const sparse = edgeFraction(origGrad) < SPARSE_EDGES;
+  scaleOriginalEdges(origGrad);
+  if (opts.field !== false && !sparse) {
     const fopts = opts.field || {};
-    const origGrad = gradientMagnitude(origGray, W, Hh);
     field = localField(toGray(flat), origGray, W, Hh, { ...fopts, originalGrad: origGrad });
     if (!field.ok) {
       timings.total = Math.round((now() - start) * 10) / 10;
@@ -182,6 +186,20 @@ export async function liftPhoto(photo, opts = {}) {
   const subWindow = field ? windowRadii(field, opts.windowOpts || {}) : null;
   const sep = inkMask(flat, original, { scale, ignore, matched: matched ? matched.plane : null, window: subWindow, ...(opts.separate || {}) });
   lap("separate");
+  // The "not-lined-up" warning: the residual over its limit. Thin rules and small type blur in a photo, so a sparse
+  // sheet's residual runs high even when lined up; there the residual, taken over print edges away from the lifted
+  // ink, must also fail to be a clear minimum against the photo moved 1.5 mm (at least 3 px) each way.
+  let lined = residual <= REGISTER_LIMIT;
+  let alignment = null;
+  if (sparse) {
+    let skip = sep.penMask.slice();
+    for (let i = 0; i < skip.length; i += 1) if (sep.otherMask[i]) skip[i] = 1;
+    for (const hl of sep.highlights) for (let i = 0; i < skip.length; i += 1) if (hl.mask[i]) skip[i] = 1;
+    skip = dilateMask(skip, W, Hh, Math.max(2, Math.round(scale)));
+    alignment = alignmentCheck(toGray(flat), origGrad, W, Hh, Math.max(3, 1.5 * scale), { skip });
+    residual = alignment.residual;
+    lined = residual <= REGISTER_LIMIT || alignment.sharp <= SHARP_LIMIT;
+  }
   const strokes = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
   const lines = textLines(origGray, W, Hh);
   const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale) });
@@ -192,7 +210,9 @@ export async function liftPhoto(photo, opts = {}) {
   timings.total = Math.round((now() - start) * 10) / 10;
   return {
     ok: true,
-    reason: residual <= REGISTER_LIMIT ? "" : "not-lined-up",
+    reason: lined ? "" : "not-lined-up",
+    sparse,
+    alignment,
     marked,
     markScore,
     sheetId,

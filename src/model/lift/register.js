@@ -37,6 +37,56 @@ export function gradientMagnitude(src, w, h) {
   return out;
 }
 
+// The original's gradient image at a scale the fixed costs below (clip 3, Huber 1) were set on: a full page of text
+// has edge pixels (above the mean) averaging about 7; a sparse sheet (a thin table on a blank page) averages 50 or
+// more, because the blank paper sets the mean. Such an image is scaled down, in place, so its edges average 7.
+export const EDGE_MEAN = 7;
+export function scaleOriginalEdges(O) {
+  let count = 0;
+  let sum = 0;
+  for (let i = 0; i < O.length; i += 1) if (O[i] > 1) { count += 1; sum += O[i]; }
+  const m = count ? sum / count : 0;
+  if (!(m > EDGE_MEAN)) return 1;
+  const k = EDGE_MEAN / m;
+  for (let i = 0; i < O.length; i += 1) O[i] *= k;
+  return k;
+}
+
+// Bring the photo's gradient image to the original's scale, in place, and return the gain. Both images are scaled to
+// mean 1, but the photo's mean is set by noise and paper grain where the print is sparse (a thin table on a blank
+// page) and by the print where it is dense, so a print edge reads 2 in one and 40 in the other. The original's edge
+// pixels (above its mean) are counted, and the photo's as many strongest pixels are matched to them by their means.
+export function matchEdgeScale(P, O) {
+  const n = O.length;
+  let count = 0;
+  let sumO = 0;
+  let maxP = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (O[i] > 1) { count += 1; sumO += O[i]; }
+    if (P[i] > maxP) maxP = P[i];
+  }
+  if (!count || !(maxP > 0)) return 1;
+  const BINS = 2048;
+  const hist = new Float64Array(BINS);
+  const sums = new Float64Array(BINS);
+  const k = (BINS - 1) / maxP;
+  for (let i = 0; i < n; i += 1) {
+    const b = (P[i] * k) | 0;
+    hist[b] += 1;
+    sums[b] += P[i];
+  }
+  let taken = 0;
+  let sumP = 0;
+  for (let b = BINS - 1; b >= 0 && taken < count; b -= 1) {
+    const take = Math.min(hist[b], count - taken);
+    if (take > 0) { sumP += (sums[b] / hist[b]) * take; taken += take; }
+  }
+  if (!(sumP > 0)) return 1;
+  const gain = Math.max(0.2, Math.min(20, sumO / count / (sumP / taken)));
+  for (let i = 0; i < n; i += 1) P[i] *= gain;
+  return gain;
+}
+
 function derivatives(src, w, h) {
   const gx = new Float32Array(w * h);
   const gy = new Float32Array(w * h);
@@ -224,8 +274,12 @@ function translationSearch(P, O, w, h, pts, radius) {
 export function refineRegistration(warped, original, w, h, opts = {}) {
   const levels = opts.levels || 3;
   const maxShift = opts.maxShift ?? Math.max(6, Math.round(Math.max(w, h) * 0.015));
-  const P = pyramid(gradientMagnitude(warped, w, h), w, h, levels);
-  const O = pyramid(gradientMagnitude(original, w, h), w, h, levels);
+  const O0 = gradientMagnitude(original, w, h);
+  scaleOriginalEdges(O0);
+  const P0 = gradientMagnitude(warped, w, h);
+  matchEdgeScale(P0, O0);
+  const P = pyramid(P0, w, h, levels);
+  const O = pyramid(O0, w, h, levels);
   const fine = samples(O[0].plane, w, h, opts.samples || 60000);
   const before = residualOf(P[0].plane, O[0].plane, w, h, fine, IDENTITY);
   const A = [1, 0, 0, 0, 1, 0];
@@ -261,7 +315,46 @@ export function refineRegistration(warped, original, w, h, opts = {}) {
 // further motion: mean absolute gradient difference over mean original gradient at edge pixels.
 export function alignmentResidual(warped, originalGrad, w, h, cap = 60000) {
   const P = gradientMagnitude(warped, w, h);
+  matchEdgeScale(P, originalGrad);
   return residualOf(P, originalGrad, w, h, samples(originalGrad, w, h, cap), IDENTITY);
+}
+
+// Share of the original's pixels that are edges (above the mean of its gradient image): about 0.15 for a page of text,
+// under 0.04 for a sparse sheet (a thin table or a few lines on a blank page).
+export const SPARSE_EDGES = 0.04;
+export function edgeFraction(originalGrad) {
+  let count = 0;
+  for (let i = 0; i < originalGrad.length; i += 1) if (originalGrad[i] > 0.999) count += 1;
+  return originalGrad.length ? count / originalGrad.length : 0;
+}
+
+// How sure the alignment is, judged against the content itself: the residual where the photo sits, over the median
+// residual with the photo moved `radius` pixels in eight directions. Lined up, the residual is a clear minimum (0.2 to
+// 0.5 on a sparse sheet even when its own residual is high, because thin rules and small type blur in a photo); off by
+// more than the radius it is about 1. Returns { residual, around, sharp }.
+export const SHARP_LIMIT = 0.6;
+// opts.skip (a 0/1 mask of w x h): leave out those pixels (the lifted ink, whose edges the original lacks).
+export function alignmentCheck(warped, originalGrad, w, h, radius = 4, opts = {}) {
+  const P = gradientMagnitude(warped, w, h);
+  matchEdgeScale(P, originalGrad);
+  let pts = samples(originalGrad, w, h, opts.cap || 60000);
+  if (opts.skip) {
+    const xs = [];
+    const ys = [];
+    for (let k = 0; k < pts.xs.length; k += 1) {
+      if (opts.skip[(pts.ys[k] | 0) * w + (pts.xs[k] | 0)]) continue;
+      xs.push(pts.xs[k]); ys.push(pts.ys[k]);
+    }
+    if (xs.length >= 200) pts = { xs: Float32Array.from(xs), ys: Float32Array.from(ys) };
+  }
+  const residual = residualOf(P, originalGrad, w, h, pts, IDENTITY);
+  const ring = [];
+  for (let k = 0; k < 8; k += 1) {
+    const a = (k * Math.PI) / 4;
+    ring.push(residualOf(P, originalGrad, w, h, pts, [1, 0, radius * Math.cos(a), 0, 1, radius * Math.sin(a)]));
+  }
+  const around = median(ring);
+  return { residual, around, sharp: around > 0 ? residual / around : 1 };
 }
 
 // The affine as a homography matrix (row-major 3 x 3).
@@ -284,6 +377,7 @@ export const FIELD_DEFAULTS = Object.freeze({
   minPoints: 40, // a patch with fewer edge points takes its neighbours' shift
   outlier: 1.5, // pixels from the neighbour median that make a patch an outlier
   disagree: 0.34, // reject when more than this share of measured patches are outliers
+  aperture: 0.15, // smallest eigenvalue ratio of the original's structure tensor for a patch to be measured
 });
 
 function median(xs) {
@@ -326,7 +420,9 @@ export function localField(warped, original, w, h, opts = {}) {
   const gw = Math.max(1, Math.round(w / patch));
   const gh = Math.max(1, Math.round(h / patch));
   const P = gradientMagnitude(warped, w, h);
-  const O = o.originalGrad || gradientMagnitude(original, w, h);
+  let O = o.originalGrad;
+  if (!O) { O = gradientMagnitude(original, w, h); scaleOriginalEdges(O); }
+  matchEdgeScale(P, O);
   const D = o.lk !== 0 ? derivatives(P, w, h) : null;
   const n = gw * gh;
   const dx = new Float32Array(n);
@@ -350,6 +446,24 @@ export function localField(warped, original, w, h, opts = {}) {
     if (m < o.minPoints) continue;
     const xs = xsBuf.subarray(0, m);
     const ys = ysBuf.subarray(0, m);
+    // The aperture problem: a patch whose edges run one way (a long table rule) fixes only the shift across them.
+    // The original's structure tensor over the points; a patch whose smaller eigenvalue is under opts.aperture of
+    // the larger is left unmeasured and takes its neighbours' shift.
+    {
+      let t11 = 0, t12 = 0, t22 = 0;
+      for (let k = 0; k < m; k += 1) {
+        const i = ys[k] * w + xs[k];
+        const ex = (O[i + 1] - O[i - 1]) / 2;
+        const ey = (O[i + w] - O[i - w]) / 2;
+        t11 += ex * ex; t12 += ex * ey; t22 += ey * ey;
+      }
+      const tr = t11 + t22;
+      const disc = Math.sqrt(Math.max(0, ((t11 - t22) / 2) ** 2 + t12 * t12));
+      const lmax = tr / 2 + disc;
+      const lmin = tr / 2 - disc;
+      if (o.debug) o.debug.push({ gx, gy, ratio: lmax > 0 ? lmin / lmax : 0 });
+      if (!(lmax > 0) || lmin / lmax < o.aperture) continue;
+    }
     const side = 2 * search + 1;
     const costs = new Float64Array(side * side);
     let best = 0;

@@ -86,7 +86,7 @@ function markTruth(highlights, drawn, pens) {
     box: { x0: hl.x0, y0: hl.y0, x1: hl.x1, y1: hl.y1 }, tail: null, head: null, from: null, to: null, anchor: null,
   }));
   for (const d of drawn) {
-    marks.push({ kind: d.kind, color: null, pens: d.pens, highlight: null, text: d.text, box: inkBox(pens, d.pens), tail: d.tail || null, head: d.head || null, target: d.target || null, from: d.from ?? null, to: d.to ?? null, anchor: d.anchor ?? null, linked: d.linked || null });
+    marks.push({ kind: d.kind, color: null, pens: d.pens, highlight: null, text: d.text, box: inkBox(pens, d.pens), tail: d.tail || null, head: d.head || null, target: d.target || null, from: d.from ?? null, to: d.to ?? null, anchor: d.anchor ?? null, linked: d.linked || null, rows: d.rows ?? null });
   }
   const dist = (p, m) => {
     let d = m.pens.length ? inkDist(p, pens, m.pens) : boxDist(p, m.box);
@@ -325,7 +325,7 @@ export function makeSheet(seed, opts = {}) {
         const s = t * T;
         return { x: x0 + v * s - a * Math.sin(om * s), y: y0 - b * Math.cos(om * s) + 0.3 * Math.sin(s * 0.3) };
       }, len * 3, 0.2);
-      drawn.push({ kind: "note", pens: [pens.length], text: [] });
+      drawn.push({ kind: "note", pens: [pens.length], text: [], rows: 1 });
     } else if (kind === 3) {
       // A bar in the margin beside a paragraph.
       const xL = R() < 0.5 ? 18.5 + R() * 3 : sheet.w - 21.5 + R() * 3;
@@ -390,8 +390,10 @@ export function makeSheet(seed, opts = {}) {
     const rows = 1 + (R() < 0.35 ? 1 : 0);
     const notePens = [];
     const noteInk = [];
+    let rowsWritten = 0;
     for (let row = 0; row < rows; row += 1) {
       let x = xStart;
+      const before = noteInk.length;
       const yr = y0 + row * 4.6;
       const words = 1 + Math.floor(R() * 3);
       for (let wd = 0; wd < words; wd += 1) {
@@ -408,13 +410,14 @@ export function makeSheet(seed, opts = {}) {
         }, len * 4, 0.15) });
         x += len + 1.8 + R() * 0.7;
       }
+      if (noteInk.length > before) rowsWritten += 1;
     }
     if (!noteInk.length || !clearOf(noteInk.flatMap((p) => p.points))) continue;
     for (const p of noteInk) { notePens.push(pens.length); pens.push(p); }
     placed += 1;
     const noteIdx = highlights.length + drawn.length;
     const joined = target && !target.side ? R() < 0.6 : target ? R() < 0.3 : false;
-    drawn.push({ kind: "note", pens: notePens, text: [], anchor: target ? target.ref : null });
+    drawn.push({ kind: "note", pens: notePens, text: [], anchor: target ? target.ref : null, rows: rowsWritten });
     if (joined) {
       const nb = inkBox(pens, notePens);
       const tail = leftSide ? { x: nb.x1 + 2, y: (nb.y0 + nb.y1) / 2 } : { x: nb.x0 - 2, y: (nb.y0 + nb.y1) / 2 };
@@ -1007,7 +1010,7 @@ export function markScores(result, desc, kinds = null) {
   });
   const idIndex = new Map(result.marks.map((m, j) => [m.id, j]));
   const standsFor = (id) => (id == null ? null : stands[idIndex.get(id)] ?? -1);
-  let classN = 0, classOk = 0, arrowN = 0, arrowOk = 0, anchorN = 0, anchorOk = 0;
+  let classN = 0, classOk = 0, arrowN = 0, arrowOk = 0, anchorN = 0, anchorOk = 0, rowsN = 0, rowsOk = 0;
   const confusion = {};
   desc.marks.forEach((t, i) => {
     if (kinds && !kinds.includes(t.kind)) return;
@@ -1026,8 +1029,13 @@ export function markScores(result, desc, kinds = null) {
     if (t.kind === "note") {
       anchorN += 1;
       if (m && m.kind === "note" && standsFor(m.anchor) === t.anchor) anchorOk += 1;
+      // Handwriting rows (L4-2): a note lifted as a note with as many rows as were written.
+      if (t.rows && m && m.kind === "note") {
+        rowsN += 1;
+        if (Array.isArray(m.rows) && m.rows.length === t.rows) rowsOk += 1;
+      }
     }
   });
   const spurious = stands.filter((v) => v === null).length;
-  return { classN, classOk, classAcc: classN ? classOk / classN : 1, arrowN, arrowOk, arrowEnds: arrowN ? arrowOk / arrowN : 1, anchorN, anchorOk, anchors: anchorN ? anchorOk / anchorN : 1, spurious, confusion };
+  return { classN, classOk, classAcc: classN ? classOk / classN : 1, arrowN, arrowOk, arrowEnds: arrowN ? arrowOk / arrowN : 1, anchorN, anchorOk, anchors: anchorN ? anchorOk / anchorN : 1, rowsN, rowsOk, rows: rowsN ? rowsOk / rowsN : 1, spurious, confusion };
 }

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MARK_KINDS, classifyMarks, clusterStrokes, textLineBoxes } from "../src/model/lift/classify.js";
+import { MARK_KINDS, classifyMarks, clusterStrokes, noteRows, penWidth, textLineBoxes } from "../src/model/lift/classify.js";
 import { liftPhoto } from "../src/model/lift/index.js";
 import { makeCase } from "./fixtures/lift-synth.js";
 import { stopwatch } from "./fixtures/cpu-clock.js";
@@ -223,4 +223,64 @@ test("text line segments reuse row bands already found (liftPhoto finds them onc
   const segs = textLineBoxes(gray, w, h, { pxPerMm: 10, bands: [{ y0: 180, y1: 210 }] });
   assert.equal(segs.length, 1);
   assert.ok(Math.abs(segs[0].y * h - 180) < 0.5);
+});
+
+// Poster L4-2: pen marks carry their pen width (sheet units); notes carry one box per handwriting line.
+test("a pen mark's width is the length-weighted median width its points draw at; a highlight has none", () => {
+  const thin = stroke(wordPts(60, 30, 9), "#1f3f9f", 0.4);
+  const thick = stroke(wordPts(60, 30.4, 2), "#1f3f9f", 0.9);
+  const marks = classifyMarks({ strokes: [thin, thick], highlights: [rect(40, 80, 90, 84)] }, { lines: textRows(60, 20), sheet: SHEET });
+  const pen = marks.find((m) => m.strokes.length);
+  assert.equal(pen.width, 0.4);
+  assert.equal(marks.find((m) => m.kind === "highlight").width, null);
+  // Pressure: a stroke drawn heavier (p 1) over most of its length reads wider than its nominal width.
+  const heavy = stroke(wordPts(60, 30, 9).map((p) => ({ ...p, p: 1 })), "#1f3f9f", 0.5);
+  assert.equal(penWidth([heavy], [0]), 0.8);
+});
+
+test("a note has one row box per handwriting line; other marks have none", () => {
+  const rowA = [stroke(wordPts(3, 120, 5)), stroke(wordPts(8.6, 120, 4))];
+  const rowB = [stroke(wordPts(3, 124.6, 6, 1)), stroke(wordPts(10.2, 124.6, 4, 2))];
+  const strokes = [...rowA, ...rowB, line({ x: 40, y: 90 }, { x: 110, y: 90.3 }, "#c8202a", 0.5)];
+  const marks = classifyMarks({ strokes, highlights: [] }, { lines: textRows(60, 20), sheet: SHEET });
+  const note = marks.find((m) => m.kind === "note");
+  assert.ok(note, `kinds ${marks.map((m) => m.kind)}`);
+  assert.equal(note.rows.length, 2);
+  const [a, b] = note.rows.map((r) => ({ x0: r.x * SHEET.w, y0: r.y * SHEET.h, x1: (r.x + r.w) * SHEET.w, y1: (r.y + r.h) * SHEET.h }));
+  assert.ok(a.y1 <= b.y0 + 0.5, `rows overlap ${a.y1} ${b.y0}`);
+  assert.ok(a.y0 < 120 && a.y1 > 120 && b.y0 < 124.6 && b.y1 > 124.6);
+  assert.ok(a.x0 < 3 && a.x1 > 11.5 && b.x1 > 13);
+  for (const m of marks) if (m.kind !== "note") assert.deepEqual(m.rows, []);
+  const one = classifyMarks({ strokes: rowA, highlights: [] }, { lines: textRows(60, 20), sheet: SHEET });
+  assert.equal(one[0].rows.length, 1);
+  assert.ok(Math.abs(one[0].rows[0].y - one[0].box.y) * SHEET.h < 0.5 && Math.abs(one[0].rows[0].h - one[0].box.h) * SHEET.h < 0.8);
+});
+
+test("noteRows: an i dot above a line stays in that line", () => {
+  const strokes = [stroke(wordPts(3, 120, 6)), stroke(sample((t) => ({ x: 5 + 0.3 * t, y: 116.6 }), 0.3)), stroke(wordPts(3, 124.6, 6, 1))];
+  const rows = noteRows(strokes, [0, 1, 2]);
+  assert.equal(rows.length, 2);
+  assert.ok(rows[0].y0 <= 116.7);
+});
+
+test("liftPhoto: every pen mark has a width near the pen drawn; written notes have rows", async () => {
+  const c = makeCase(4003, { notes: 3, long: 1800 });
+  const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
+  assert.equal(r.ok, true);
+  const pens = r.marks.filter((m) => m.kind !== "highlight");
+  assert.ok(pens.length > 0);
+  for (const m of pens) assert.ok(m.width > 0.2 && m.width < 1.4, `${m.kind} width ${m.width}`);
+  const notes = r.marks.filter((m) => m.kind === "note");
+  assert.ok(notes.length > 0);
+  for (const n of notes) assert.ok(n.rows.length >= 1 && n.rows.length <= 3, `rows ${n.rows.length}`);
+});
+
+test("noteRows: one line whose ink profile dips between its top and bottom is one row", () => {
+  // Two letters of one line: one heavy along the top, one heavy along the bottom, joined by short uprights. The profile
+  // splits into two runs; their boxes cover the same band.
+  const top = stroke([...sample((t) => ({ x: 3 + 6 * t, y: 120 }), 6), ...sample((t) => ({ x: 9, y: 120 + 2.5 * t }), 2.5)]);
+  const bottom = stroke([...sample((t) => ({ x: 10, y: 122.5 - 2.5 * t }), 2.5).reverse(), ...sample((t) => ({ x: 10 + 6 * t, y: 122.5 }), 6)]);
+  const rows = noteRows([top, bottom], [0, 1]);
+  assert.equal(rows.length, 1);
+  assert.ok(rows[0].y0 <= 120 && rows[0].y1 >= 122.5 && rows[0].x0 <= 3 && rows[0].x1 >= 16);
 });

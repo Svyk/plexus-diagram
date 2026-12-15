@@ -935,5 +935,132 @@ export function classifyMarks(result, opts = {}) {
     to: m.kind === "arrow" ? m.to : null,
     anchor: m.kind === "note" ? m.anchor : null,
     score: Math.round(clamp01(m.score) * 1000) / 1000,
+    width: m.kind === "highlight" ? null : penWidth(strokes, m.strokes),
+    rows: m.kind === "note" ? noteRows(strokes, m.strokes, o).map(fr) : [],
   }));
+}
+
+// The pen width of a mark in sheet units: the length-weighted median over its strokes' points of the width each point
+// draws at (stroke width x (0.4 + 1.2 p), as ink.js draws pressure), to 0.01.
+export function penWidth(strokes, ids) {
+  const ws = [];
+  let total = 0;
+  for (const s of ids) {
+    const st = strokes[s];
+    const pts = (st && st.points) || [];
+    const base = st && st.width > 0 ? st.width : 0;
+    if (!base) continue;
+    for (let k = 0; k < pts.length; k += 1) {
+      const a = k > 0 ? Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y) : 0;
+      const b = k < pts.length - 1 ? Math.hypot(pts[k + 1].x - pts[k].x, pts[k + 1].y - pts[k].y) : 0;
+      const wt = pts.length === 1 ? 1 : (a + b) / 2;
+      if (!(wt > 0)) continue;
+      const p = Number.isFinite(pts[k].p) ? pts[k].p : 0.5;
+      ws.push([base * (0.4 + 1.2 * p), wt]);
+      total += wt;
+    }
+  }
+  if (!ws.length) return null;
+  ws.sort((u, v) => u[0] - v[0]);
+  let acc = 0;
+  for (const [v, wt] of ws) {
+    acc += wt;
+    if (acc >= total / 2) return Math.round(v * 100) / 100;
+  }
+  return Math.round(ws[ws.length - 1][0] * 100) / 100;
+}
+
+// A note's handwriting lines, top to bottom, as boxes { x0, y0, x1, y1 } in sheet units. The ink's vertical profile
+// (stroke length per 0.2 unit band, lightly smoothed) splits into rows at runs under a fifth of its peak; each stroke
+// joins the row holding its length-weighted median height (or the nearest row), and a row whose ink is under
+// `rowMinShare` (0.15) of the largest row's (an i dot, a stray tick) gives its strokes to the nearest row. A row's box
+// is the union of its strokes' boxes, and boxes overlapping by half the smaller one's height merge. A one-line note has
+// one row.
+export function noteRows(strokes, ids, opts = {}) {
+  const bin = opts.rowBin || 0.2;
+  const minShare = opts.rowMinShare ?? 0.15;
+  const info = [];
+  let y0 = Infinity, y1 = -Infinity;
+  for (const s of ids) {
+    const pts = (strokes[s] && strokes[s].points) || [];
+    if (!pts.length) continue;
+    const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const q of pts) {
+      if (q.x < b.x0) b.x0 = q.x;
+      if (q.x > b.x1) b.x1 = q.x;
+      if (q.y < b.y0) b.y0 = q.y;
+      if (q.y > b.y1) b.y1 = q.y;
+    }
+    const segs = [];
+    for (let k = 1; k < pts.length; k += 1) segs.push([(pts[k].y + pts[k - 1].y) / 2, Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y)]);
+    if (!segs.length) segs.push([pts[0].y, 0.1]);
+    const sorted = segs.slice().sort((u, v) => u[0] - v[0]);
+    const len = sorted.reduce((t, v) => t + v[1], 0) || 1;
+    let acc = 0;
+    let mid = sorted[0][0];
+    for (const [y, l] of sorted) { acc += l; if (acc >= len / 2) { mid = y; break; } }
+    info.push({ s, box: b, segs, len, mid });
+    y0 = Math.min(y0, b.y0);
+    y1 = Math.max(y1, b.y1);
+  }
+  if (!info.length) return [];
+  const n = Math.max(1, Math.ceil((y1 - y0) / bin) + 1);
+  const prof = new Float64Array(n);
+  for (const it of info) for (const [y, l] of it.segs) prof[Math.min(n - 1, Math.max(0, Math.floor((y - y0) / bin)))] += l || 0.1;
+  const sm = new Float64Array(n);
+  let peak = 0;
+  for (let i = 0; i < n; i += 1) {
+    sm[i] = (prof[Math.max(0, i - 1)] + 2 * prof[i] + prof[Math.min(n - 1, i + 1)]) / 4;
+    peak = Math.max(peak, sm[i]);
+  }
+  const runs = [];
+  for (let i = 0; i < n;) {
+    if (sm[i] < peak / 5) { i += 1; continue; }
+    let j = i;
+    while (j + 1 < n && sm[j + 1] >= peak / 5) j += 1;
+    runs.push({ a: y0 + i * bin, b: y0 + (j + 1) * bin, ids: [], len: 0 });
+    i = j + 1;
+  }
+  if (!runs.length) runs.push({ a: y0, b: y1, ids: [], len: 0 });
+  const nearest = (y, list) => {
+    let best = list[0];
+    let bd = Infinity;
+    for (const r of list) {
+      const d = y < r.a ? r.a - y : y > r.b ? y - r.b : 0;
+      if (d < bd) { bd = d; best = r; }
+    }
+    return best;
+  };
+  for (const it of info) { const r = nearest(it.mid, runs); r.ids.push(it); r.len += it.len; }
+  let rows = runs.filter((r) => r.ids.length);
+  const top = Math.max(...rows.map((r) => r.len));
+  const keep = rows.filter((r) => r.len >= minShare * top);
+  for (const r of rows) {
+    if (keep.includes(r)) continue;
+    for (const it of r.ids) {
+      const k = nearest(it.mid, keep);
+      k.ids.push(it);
+      k.len += it.len;
+    }
+  }
+  const boxes = keep.map((r) => {
+    const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const it of r.ids) {
+      b.x0 = Math.min(b.x0, it.box.x0); b.y0 = Math.min(b.y0, it.box.y0);
+      b.x1 = Math.max(b.x1, it.box.x1); b.y1 = Math.max(b.y1, it.box.y1);
+    }
+    return b;
+  }).sort((u, v) => u.y0 - v.y0);
+  // One line whose profile dips between its x-height band and its ascenders splits into runs whose boxes then overlap:
+  // boxes sharing at least half the smaller one's height are one line.
+  const out = [];
+  for (const b of boxes) {
+    const last = out[out.length - 1];
+    const ov = last ? Math.min(last.y1, b.y1) - Math.max(last.y0, b.y0) : -1;
+    if (last && ov >= 0.5 * Math.min(last.y1 - last.y0, b.y1 - b.y0)) {
+      last.x0 = Math.min(last.x0, b.x0); last.y0 = Math.min(last.y0, b.y0);
+      last.x1 = Math.max(last.x1, b.x1); last.y1 = Math.max(last.y1, b.y1);
+    } else out.push({ ...b });
+  }
+  return out;
 }

@@ -8,6 +8,7 @@
 // Marks (spec P6): over the marked set and the notes set (seeds 4001.., three written notes each, some joined to their
 // passage by an arrow), the share of true marks lifted as one mark of the right kind, of arrow ends joined to the
 // right mark (or to none), and of notes anchored to the right passage (or to none). Gates: each at least 0.85.
+// Note rows (L4-2, not gated): the share of notes lifted as notes with as many handwriting rows as were written.
 
 import { liftPhoto } from "../src/model/lift/index.js";
 import { apply } from "../src/model/lift/homography.js";
@@ -87,7 +88,7 @@ function summary(rows, label) {
 }
 
 function markSums(rows) {
-  const t = { classN: 0, classOk: 0, arrowN: 0, arrowOk: 0, anchorN: 0, anchorOk: 0, spurious: 0 };
+  const t = { classN: 0, classOk: 0, arrowN: 0, arrowOk: 0, anchorN: 0, anchorOk: 0, rowsN: 0, rowsOk: 0, spurious: 0 };
   for (const r of rows) for (const k of Object.keys(t)) t[k] += r.marks[k];
   return {
     marks: t.classN,
@@ -96,6 +97,8 @@ function markSums(rows) {
     arrowN: t.arrowN,
     anchors: t.anchorN ? t.anchorOk / t.anchorN : NaN,
     anchorN: t.anchorN,
+    noteRows: t.rowsN ? t.rowsOk / t.rowsN : NaN,
+    noteRowsN: t.rowsN,
     spurious: t.spurious,
     classifyMs: Math.max(...rows.map((r) => r.classifyMs)),
   };
@@ -157,9 +160,9 @@ if (json) {
     console.log(`  corner error max ${f3(s.cornerMax)} px, mean ${f3(s.cornerMean)} px; page corner max ${f3(s.pageMax)} px`);
     console.log(`  pen ink IoU mean ${f3(s.penIoU)} (min ${f3(s.penIoUMin)}), precision ${f3(s.penP)}, recall ${f3(s.penR)}, full mask ${f3(s.penIoUFull)}; stroke IoU ${f3(s.strokeIoU)}`);
     console.log(`  highlight F1 mean ${f3(s.hlF1)} (min ${f3(s.hlF1Min)}); residual ${f3(s.residual)}; lift ${Math.round(s.msMean)} ms mean, ${Math.round(s.msMax)} ms max`);
-    console.log(`  marks ${s.marks}: class ${f3(s.classAcc)}, arrow ends ${f3(s.arrowEnds)} of ${s.arrowN}, anchors ${f3(s.anchors)} of ${s.anchorN}, spurious ${s.spurious}; classify ${Math.round(s.classifyMs)} ms max`);
+    console.log(`  marks ${s.marks}: class ${f3(s.classAcc)}, arrow ends ${f3(s.arrowEnds)} of ${s.arrowN}, anchors ${f3(s.anchors)} of ${s.anchorN}, note rows ${f3(s.noteRows)} of ${s.noteRowsN}, spurious ${s.spurious}; classify ${Math.round(s.classifyMs)} ms max`);
   }
-  console.log(`\nmarks (marked + notes, ${markAll.marks}): class ${f3(markAll.classAcc)}, arrow ends ${f3(markAll.arrowEnds)} of ${markAll.arrowN}, anchors ${f3(markAll.anchors)} of ${markAll.anchorN}, spurious ${markAll.spurious}`);
+  console.log(`\nmarks (marked + notes, ${markAll.marks}): class ${f3(markAll.classAcc)}, arrow ends ${f3(markAll.arrowEnds)} of ${markAll.arrowN}, anchors ${f3(markAll.anchors)} of ${markAll.anchorN}, note rows ${f3(markAll.noteRows)} of ${markAll.noteRowsN}, spurious ${markAll.spurious}`);
   console.log(`\ngates: corner < 3 px ${gates.corner ? "pass" : "FAIL"}, pen IoU >= 0.80 ${gates.penIoU ? "pass" : "FAIL"}, highlight F1 >= 0.90 ${gates.hlF1 ? "pass" : "FAIL"}`);
   console.log(`marks: class >= 0.85 ${gates.classAcc ? "pass" : "FAIL"}, arrow ends >= 0.85 ${gates.arrowEnds ? "pass" : "FAIL"}, anchors >= 0.85 ${gates.anchors ? "pass" : "FAIL"}`);
 }

@@ -6,6 +6,7 @@ import test from "node:test";
 import { MARK_KINDS, classifyMarks, clusterStrokes, textLineBoxes } from "../src/model/lift/classify.js";
 import { liftPhoto } from "../src/model/lift/index.js";
 import { makeCase } from "./fixtures/lift-synth.js";
+import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const SHEET = { w: 216, h: 279 };
 
@@ -192,4 +193,34 @@ test("an arrow's ends join only marks they reach: one pointing into bare print l
   const marks = classifyMarks({ strokes, highlights: [rect(120, 131.8, 160, 134.8)] }, { lines: textRows(60, 18), sheet: SHEET });
   const ar = marks.find((m) => m.kind === "arrow");
   assert.deepEqual([ar.from, ar.to], [null, null]);
+});
+
+test("classing a 4000 x 3000 lift's marks adds well under 150 ms", async () => {
+  const c = makeCase(4003, { long: 4000, landscape: true, notes: 3 });
+  const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
+  assert.equal(r.ok, true);
+  const { w, h } = r.size;
+  const img = c.renderOriginal(w, h);
+  const gray = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i += 1) gray[i] = (img.data[i * 4] * 299 + img.data[i * 4 + 1] * 587 + img.data[i * 4 + 2] * 114) / 1000;
+  classifyMarks(r, { originalGray: { width: w, height: h, data: gray } });
+  let best = Infinity;
+  for (let k = 0; k < 3; k += 1) {
+    const stop = stopwatch();
+    const marks = classifyMarks(r, { originalGray: { width: w, height: h, data: gray } });
+    best = Math.min(best, stop());
+    assert.ok(marks.length > 5);
+  }
+  console.log(`classifyMarks (text lines included) at ${w}x${h}: ${best.toFixed(1)} ms, liftPhoto classify lap ${r.timings.classify} ms`);
+  assert.ok(best < 150, `${best} ms`);
+});
+
+test("text line segments reuse row bands already found (liftPhoto finds them once)", () => {
+  const w = 2160, h = 300;
+  const gray = new Uint8Array(w * h).fill(255);
+  for (const y0 of [100, 180]) for (let y = y0; y < y0 + 30; y += 1) for (let x = 250; x < 1800; x += 1) if ((x >> 3) % 3) gray[y * w + x] = 20;
+  assert.equal(textLineBoxes(gray, w, h, { pxPerMm: 10 }).length, 2);
+  const segs = textLineBoxes(gray, w, h, { pxPerMm: 10, bands: [{ y0: 180, y1: 210 }] });
+  assert.equal(segs.length, 1);
+  assert.ok(Math.abs(segs[0].y * h - 180) < 0.5);
 });

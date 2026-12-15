@@ -148,14 +148,15 @@ export function clusterStrokes(strokes, opts = {}) {
 }
 
 // Text line segments of the original, as [{ x, y, w, h }] in sheet fractions, top to bottom then left to right: the
-// row bands of print (textLines) split where blank paper runs wider than opts.segmentGapMm.
+// row bands of print (textLines, or opts.bands when already found) split where blank paper runs wider than
+// opts.segmentGapMm.
 export function textLineBoxes(gray, w, h, opts = {}) {
   const o = { ...CLASSIFY_DEFAULTS, ...opts };
   const pxPerMm = opts.pxPerMm || w / 210;
   const gap = Math.max(2, Math.round(o.segmentGapMm * pxPerMm));
   const dark = opts.dark ?? 128;
   const out = [];
-  for (const band of textLines(gray, w, h, opts)) {
+  for (const band of opts.bands || textLines(gray, w, h, opts)) {
     const cols = new Uint8Array(w);
     for (let y = band.y0; y < band.y1; y += 1) {
       const row = y * w;

@@ -206,7 +206,7 @@ export async function liftPhoto(photo, opts = {}) {
   const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale), gray: origGray, marker: sep.marker });
   lap("vectorize");
   // Marks as structure (spec P6): the strokes and rectangles grouped and classed against the original's text lines.
-  const textBoxes = textLineBoxes(origGray, W, Hh, { pxPerMm: sx });
+  const textBoxes = textLineBoxes(origGray, W, Hh, { pxPerMm: sx, bands: lines });
   const marks = classifyMarks({ strokes, highlights, sheet }, { lines: textBoxes, sheet });
   lap("classify");
 

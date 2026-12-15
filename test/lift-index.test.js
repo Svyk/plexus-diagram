@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
-import { LIFT_WORK_SIZE, PAPER_SIZES, liftPhoto } from "../src/model/lift/index.js";
+import { LIFT_WORK_SIZE, PAPER_SIZES, liftPhoto, probeMarks } from "../src/model/lift/index.js";
 import { apply } from "../src/model/lift/homography.js";
 import { cornerError, highlightF1, makeCase, makePhoto, makeSheet, maskIoU, originalRenderer, printMask, renderPenMask } from "./fixtures/lift-synth.js";
 import { stopwatch } from "./fixtures/cpu-clock.js";
@@ -128,4 +128,30 @@ test("a filled 6 mm blob lifts as other ink, not as a pen stroke", async () => {
   assert.match(hit[0].color, /^#[0-9a-f]{6}$/);
   assert.equal(r.otherMask.length, r.penMask.length);
   for (const s of r.strokes) for (const p of s.points) assert.ok(Math.hypot(p.x - cx, p.y - cy) > 3.5, `stroke at ${p.x} ${p.y}`);
+});
+
+// Poster L4-4: the drop probe reads marks and code on a 1000 px copy, fast enough for a prompt on drop.
+test("probeMarks reads the sheet id from a 1000 x 750 photo in under 40 ms; an unmarked photo has no marks", () => {
+  const c = makeCase(21, { long: 1000, landscape: true });
+  assert.equal(c.photo.width, 1000);
+  assert.equal(c.photo.height, 750);
+  probeMarks(c.photo);
+  let best = Infinity;
+  let r = null;
+  for (let k = 0; k < 3; k += 1) {
+    const stop = stopwatch();
+    r = probeMarks(c.photo);
+    best = Math.min(best, stop());
+  }
+  assert.equal(r.marked, true);
+  assert.equal(r.codeOk, true);
+  assert.equal(r.sheetId, c.desc.sheet.id);
+  assert.ok(Math.abs(r.sheet.w - c.desc.sheet.w) < 0.5 && Math.abs(r.sheet.h - c.desc.sheet.h) < 0.5);
+  assert.equal(r.corners.length, 4);
+  console.log(`probeMarks 1000x750: ${best.toFixed(1)} ms`);
+  assert.ok(best < 40, `${best} ms`);
+  const u = makeCase(22, { long: 1000, landscape: true, marks: false });
+  const none = probeMarks(u.photo);
+  assert.equal(none.marked, false);
+  assert.equal(none.sheetId, null);
 });

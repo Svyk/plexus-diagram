@@ -34,6 +34,34 @@ function sizeList(sheetSize) {
   return out;
 }
 
+// The printed marks and code on a shrunk photo: the finders, then each sheet size and each of four turns until the
+// code reads. Returns { markScore, corners (work px, TL TR BR BL in sheet order when the code read), sheet, H (sheet
+// units to work px), sheetId, codeOk } or null when no finders were found.
+function findSheet(work, gray, sizes) {
+  const found = detectMarks(work, { gray });
+  if (!found) return null;
+  for (const size of sizes) {
+    for (let r = 0; r < 4; r += 1) {
+      const dst = [0, 1, 2, 3].map((k) => found.corners[(k + r) % 4]);
+      const H = homographyFrom4(markCenters(size), dst);
+      if (!H) continue;
+      const code = readSheetCode(work, H, size, { gray });
+      if (code.ok) return { markScore: found.score, corners: dst, sheet: size, H, sheetId: code.id, codeOk: true };
+    }
+  }
+  return { markScore: found.score, corners: found.corners, sheet: sizes[0], H: homographyFrom4(markCenters(sizes[0]), found.corners), sheetId: 0, codeOk: false };
+}
+
+// A quick look at an image before a full lift (L4-4: a host's "Lift onto board?" prompt on drop): the marks and the
+// code only, no registration and no original. The caller shrinks the image to about 1000 px on the long side first.
+// opts.sheetSize as for liftPhoto. Returns { marked, sheetId (null unless the code read), codeOk, sheet, corners (the
+// finder centres in image px, TL TR BR BL), markScore }.
+export function probeMarks(image, opts = {}) {
+  const found = findSheet(image, toGray(image), sizeList(opts.sheetSize));
+  if (!found) return { marked: false, sheetId: null, codeOk: false, sheet: null, corners: null, markScore: 0 };
+  return { marked: true, sheetId: found.codeOk ? found.sheetId : null, codeOk: found.codeOk, sheet: { w: found.sheet.w, h: found.sheet.h }, corners: found.corners, markScore: found.markScore };
+}
+
 // Lift a photo. Options:
 //   renderOriginal(w, h, { sheetId, codeOk, corners, marked }) -> image (or a promise of one): the sheet as printed,
 //   without marks. sheetId is null when no code was read; corners are the page corners in photo px, TL TR BR BL.
@@ -72,31 +100,15 @@ export async function liftPhoto(photo, opts = {}) {
   if (Array.isArray(opts.corners) && opts.corners.length === 4) {
     corners = opts.corners.map((p) => ({ x: p.x / kx, y: p.y / ky }));
   } else {
-    const found = detectMarks(work, { gray });
+    const found = findSheet(work, gray, sizes);
     if (found) {
       marked = true;
-      markScore = found.score;
+      markScore = found.markScore;
       corners = found.corners;
-      let chosen = null;
-      for (const size of sizes) {
-        for (let r = 0; r < 4 && !chosen; r += 1) {
-          const dst = [0, 1, 2, 3].map((k) => found.corners[(k + r) % 4]);
-          const H = homographyFrom4(markCenters(size), dst);
-          if (!H) continue;
-          const code = readSheetCode(work, H, size, { gray });
-          if (code.ok) chosen = { size, H, id: code.id, dst };
-        }
-        if (chosen) break;
-      }
-      if (chosen) {
-        sheet = chosen.size;
-        Hm = chosen.H;
-        sheetId = chosen.id;
-        codeOk = true;
-        corners = chosen.dst;
-      } else {
-        Hm = homographyFrom4(markCenters(sheet), found.corners);
-      }
+      sheet = found.sheet;
+      Hm = found.H;
+      sheetId = found.sheetId;
+      codeOk = found.codeOk;
     }
   }
   lap("marks");

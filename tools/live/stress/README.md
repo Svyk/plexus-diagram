@@ -120,6 +120,7 @@ node tools/live/stress/lib/whereis.mjs <bundle.js> <pos> [--line N] [--src src] 
 | `--inline` | stay out of fullscreen |
 | `--window 1200x877` | bench window inner size (default 1200x877); the run stops when the window ends up more than 5% off |
 | `--any-window` | measure at whatever size the window has (prints a warning) |
+| `--no-warmup` | skip the unrecorded warm-up that follows a `--build` swap (open the board, settle, one rail zoom in and out, idle; the log says `warm-up done in N ms`; no result row is written). `ab.mjs` passes it to every arm |
 | `--flags a=off,b=on` | speed flags for this run, set by rewriting the served build (needs `--build`) |
 | `--cats a,b` | extra trace categories (also `STRESS_TRACE_CATS`), for example `disabled-by-default-v8.compile` |
 | `--chain a,b` | nested-board uid chain |

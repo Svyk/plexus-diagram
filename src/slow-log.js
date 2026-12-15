@@ -34,6 +34,7 @@ export function howStarted(invoker, invokerType) {
   if (/setTimeout|TimerHandler/.test(text)) return "timeout";
   if (/FrameRequestCallback|requestAnimationFrame/.test(text)) return "animation frame";
   if (/IdleRequestCallback|requestIdleCallback/.test(text)) return "idle callback";
+  if (/MessagePort\.onmessage/.test(text)) return "message port";
   if (type === "event-listener") return "event";
   if (type === "resolve-promise" || type === "reject-promise") return "promise";
   if (type === "classic-script" || type === "module-script") return "script load";
@@ -106,11 +107,13 @@ const median = (list) => {
 
 // Who a moment belongs to: "Plexus", "Roam", "ext:<blob>" (another extension), "other", or "browser" when scripts
 // explain less than a third of the frame (style, layout, paint).
-function ownerOfScripts(scripts, ms) {
+// I1-1: relayBlob is the blob that replaced setImmediate (or ""): its MessagePort.onmessage scripts are Roam's queued work.
+export const isRelayed = (s, relayBlob) => !!relayBlob && s.blob === relayBlob && s.how === "message port";
+function ownerOfScripts(scripts, ms, relayBlob = "") {
   const by = new Map();
   let total = 0;
   for (const s of scripts) {
-    const key = s.source === "Plexus" ? "Plexus" : s.source.startsWith("Roam core") ? "Roam" : s.blob ? `ext:${s.blob}` : s.source.startsWith("extension") ? "ext:" : s.source === "browser" ? "browser" : "other";
+    const key = isRelayed(s, relayBlob) ? "Roam" : s.source === "Plexus" ? "Plexus" : s.source.startsWith("Roam core") ? "Roam" : s.blob ? `ext:${s.blob}` : s.source.startsWith("extension") ? "ext:" : s.source === "browser" ? "browser" : "other";
     by.set(key, (by.get(key) || 0) + s.ms);
     total += s.ms;
   }
@@ -145,6 +148,8 @@ export function createSlowLog({
   const groups = new Map(); // repeating records by cause key
   const series = new Map(); // cause key -> recent one-off moments not yet folded
   const gestureTop = [];
+  // I1-1: the blob that replaced setImmediate, known once the built-ins have been checked.
+  const relayBlob = () => (builtinResult && typeof builtinResult.setImmediateBlob === "string" ? builtinResult.setImmediateBlob : "");
   let observer = null;
   let kind = "";
   let dropped = 0;
@@ -244,7 +249,7 @@ export function createSlowLog({
       for (const a of entry.attribution) scripts.push({ source: safeName(a?.containerType || a?.name) || "unknown", blob: "", fn: "", via: "", how: "", pos: 0, ms: 0, layout: 0 });
     }
     scripts.sort((a, b) => b.ms - a.ms);
-    const owner = ownerOfScripts(scripts, ms);
+    const owner = ownerOfScripts(scripts, ms, relayBlob());
     if (gesture) { try { ledger.attribute(gesture, owner, ms); } catch { /* ledger gone */ } }
     if (ms < slowMs) {
       // A hitch during a gesture: listed (top GESTURE_TOP) and totalled in the ledger, not kept in the ring.
@@ -266,6 +271,7 @@ export function createSlowLog({
       open: Array.isArray(plexus?.open) ? plexus.open.map(safeLabel).slice(0, 4) : [],
       jobs: Array.isArray(plexus?.jobs) ? plexus.jobs.slice(0, 6).map((j) => ({ name: safeLabel(j?.name), ms: round(j?.ms) })) : [],
       owner,
+      parts: scripts.slice(0, 40).map((x) => ({ source: x.source, blob: x.blob, how: x.how, ms: x.ms })),
       // A moment with no script has no cause to repeat.
       key: top && top.source !== "browser" && top.source !== "unknown" ? `${owner}|${top.blob || top.source}|${top.pos}|${top.how || top.via}` : "",
     };
@@ -300,6 +306,24 @@ export function createSlowLog({
     observer = null;
   };
 
+  // I1-1: a moment as the report sees it: relayed scripts carry relayVia (the replacing extension's name) and the owner
+  // is computed again from the stored parts, so the label is right even when the check ran after the moment.
+  const viewOf = (m) => {
+    const blob = relayBlob();
+    if (!blob) return m;
+    const scripts = m.scripts.map((x) => (isRelayed(x, blob) ? { ...x, relayVia: relayName(blob) } : x));
+    const owner = Array.isArray(m.parts) ? ownerOfScripts(m.parts, m.ms, blob) : m.owner;
+    return { ...m, owner, scripts };
+  };
+  const groupView = (g) => {
+    const blob = relayBlob();
+    return blob && g.blob === blob && g.how === "message port" ? { ...g, owner: "Roam", relayVia: relayName(blob) } : g;
+  };
+  const relayName = (blob) => {
+    const nm = liveNames();
+    return nm ? nm.label(blob, blobs.get(blob) || 0) : `extension ${blobs.get(blob) || ""}`.trim();
+  };
+
   // How the owner key reads in the report.
   const labelOf = (owner, blob = "") => {
     if (owner === "Plexus") return "Plexus Diagram";
@@ -313,7 +337,7 @@ export function createSlowLog({
     }
     return "other scripts";
   };
-  const sourceText = (s) => (s.blob && liveNames() ? liveNames().label(s.blob, blobs.get(s.blob) || 0) : s.source);
+  const sourceText = (s) => (s.relayVia ? `Roam (queued through ${s.relayVia}'s setImmediate)` : s.blob && liveNames() ? liveNames().label(s.blob, blobs.get(s.blob) || 0) : s.source);
 
   const momentLines = (m, lines) => {
     const head = [`+${(m.at / 1000).toFixed(1)} s`, `${m.ms} ms`];
@@ -370,7 +394,7 @@ export function createSlowLog({
       ["Other and the browser", (m) => m.owner !== "Plexus" && m.owner !== "Roam" && !m.owner.startsWith("ext:")],
     ];
     for (const [title, test] of sections) {
-      const list = moments.filter(test);
+      const list = moments.map(viewOf).filter(test);
       if (!list.length) continue;
       lines.push("");
       lines.push(`${title}: ${list.length} slow moment${list.length === 1 ? "" : "s"}`);
@@ -379,8 +403,8 @@ export function createSlowLog({
     if (groups.size) {
       lines.push("");
       lines.push("Repeating causes, biggest total first");
-      for (const g of [...groups.values()].sort((a, b) => b.totalMs - a.totalMs)) {
-        const who = g.owner.startsWith("ext:") ? labelOf(g.owner, g.blob) : g.owner === "Plexus" ? "Plexus Diagram" : g.owner === "Roam" ? `Roam ${g.source.replace(/^Roam core\s*/, "")}`.trim() : g.source;
+      for (const g of [...groups.values()].map(groupView).sort((a, b) => b.totalMs - a.totalMs)) {
+        const who = g.relayVia ? `Roam (queued through ${g.relayVia}'s setImmediate)` : g.owner.startsWith("ext:") ? labelOf(g.owner, g.blob) : g.owner === "Plexus" ? "Plexus Diagram" : g.owner === "Roam" ? `Roam ${g.source.replace(/^Roam core\s*/, "")}`.trim() : g.source;
         const period = g.period >= 1000 ? `${Math.round(g.period / 100) / 10} s` : `${Math.round(g.period)} ms`;
         lines.push(`  ${who}: ${g.how || "script"}${g.fn ? ` ${g.fn}()` : ""}, every ${period}, ${Math.round(g.medianMs)} ms (${g.count} times, worst ${g.worstMs} ms, total ${Math.round(g.totalMs)} ms, first +${secs(g.first)} s, last +${secs(g.last)} s)`);
       }
@@ -415,8 +439,8 @@ export function createSlowLog({
     report,
     reportFull,
     // The one-off moments in the ring (repeating causes are in repeating()).
-    moments: () => moments.slice(),
-    repeating: () => [...groups.values()].map(({ durations, gaps, ...rest }) => ({ ...rest })),
+    moments: () => moments.map(viewOf),
+    repeating: () => [...groups.values()].map(groupView).map(({ durations, gaps, ...rest }) => ({ ...rest })),
     gestureFrames: () => gestureTop.slice(),
     clear: () => { moments.length = 0; groups.clear(); series.clear(); gestureTop.length = 0; dropped = 0; },
     get kind() { return kind; },

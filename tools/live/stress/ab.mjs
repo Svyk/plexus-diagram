@@ -1,6 +1,6 @@
 // A/B runner: two builds, interleaved and counterbalanced, in the bench window (PXD-25).
 //   node tools/live/stress/ab.mjs --a <dirA> --b <dirB> [--scenario x,y | --group g] [--n 5] [--label ab1] [--aa] [--dry]
-//        [--out dir] [--target id] [--force] [--keep-going] [--inline] [--quick] [--wait 40]
+//        [--out dir] [--target id] [--force] [--keep-going] [--inline] [--quick] [--wait 40] [--no-warmup]
 // An arm is a folder with extension.js and extension.css (this repo: <worktree>/deploy). --aa runs the same build twice
 // (arms A1 and A2) to measure the noise floor; an A/B run reads that floor from OUT_DIR/noise.jsonl.
 // --dry prints the plan and imports nothing that connects. Every real arm is one in-process run.mjs main() call.
@@ -14,11 +14,11 @@ import { stallsWithoutPeriodic } from "./lib/periodic.mjs";
 import { armFlags, checkFlagNames, specOf } from "./lib/flag-override.mjs";
 
 const VALUE = new Set(["a", "b", "scenario", "group", "n", "label", "out", "target", "wait", "soak-min", "window", "flag"]);
-const BOOL = new Set(["aa", "dry", "force", "keep-going", "inline", "quick", "any-window"]);
+const BOOL = new Set(["aa", "dry", "force", "keep-going", "inline", "quick", "any-window", "no-warmup"]);
 export const METRICS = ["ttnp", "stalls.total", "stalls.worst", "stalls.n", "frames.max", "frames.hitchPerS", "frames.over2", "content.live.p95", "long.total"];
 
 export function parseArgs(argv) {
-  const a = { a: null, b: null, scenario: null, group: null, n: 5, label: "ab", aa: false, dry: false, force: false, keepGoing: false, inline: false, quick: false, out: null, target: null, waitS: 40, soakMin: null, window: null, anyWindow: false, flag: null };
+  const a = { a: null, b: null, scenario: null, group: null, n: 5, label: "ab", aa: false, dry: false, force: false, keepGoing: false, inline: false, quick: false, out: null, target: null, waitS: 40, soakMin: null, window: null, anyWindow: false, flag: null, noWarmup: false };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -143,6 +143,7 @@ export async function ab(argv, deps = {}) {
   if (a.soakMin != null) flags.push("--soak-min", String(a.soakMin));
   if (a.window) flags.push("--window", a.window);
   if (a.anyWindow) flags.push("--any-window");
+  if (a.noWarmup) flags.push("--no-warmup");
 
   const startedAt = new Date().toISOString();
   let failed = 0;

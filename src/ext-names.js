@@ -106,17 +106,24 @@ export function createExtNames({
     },
     keys: () => [...known.keys()],
     // Search every known blob's text for a function's source (R1-4). The text is dropped after each search.
-    async findSource(snippet) {
+    // I1-1: the blob key whose text holds the function's source ("" when none does).
+    async findKey(snippet) {
       const needle = String(snippet || "");
       if (needle.length < 24) return "";
-      for (const [key, e] of known) {
+      for (const key of known.keys()) {
         try {
           const blob = await get(key);
           if ((Number(blob.size) || 0) > NAME_MAX_BYTES) continue;
-          if ((await blob.text()).includes(needle)) return e.name || `another extension${e.kb ? ` (${e.kb} kB)` : ""}`;
+          if ((await blob.text()).includes(needle)) return key;
         } catch { /* skip this blob */ }
       }
       return "";
+    },
+    async findSource(snippet) {
+      const key = await this.findKey(snippet);
+      if (!key) return "";
+      const e = known.get(key);
+      return e.name || `another extension${e.kb ? ` (${e.kb} kB)` : ""}`;
     },
     clear: () => known.clear(),
   };

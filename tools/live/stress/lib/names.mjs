@@ -8,6 +8,7 @@ export const isBig = (len) => !(len < 300000);
 // where a multi-MB bundle is scanned without sending the text over CDP.
 //   name: the most repeated tabTitle: "<name>", else a banner comment ("/*! Name v1.2"), else a `name:` literal, else a known hint
 //   corejs: the version of a bundled core-js ("2.6.12"), or null
+//   setImm: true when the text carries core-js' MessageChannel setImmediate (`port1.onmessage =` next to setImmediate); the key is left out otherwise
 export function describeSource(text, hints = HINTS) {
   const src = String(text || "");
   let name = null;
@@ -30,7 +31,8 @@ export function describeSource(text, hints = HINTS) {
     const any = near || src.match(/core-js[^]{0,300}?version:\s*["'](\d+\.\d+\.\d+)["']/) || src.match(/version:\s*["'](\d+\.\d+\.\d+)["']/);
     corejs = any ? any[1] : "unknown";
   }
-  return { name, corejs };
+  const setImm = !!corejs && /\.port1\.onmessage\s*=/.test(src) && /setImmediate/.test(src);
+  return setImm ? { name, corejs, setImm: true } : { name, corejs };
 }
 
 // script hash -> {name, corejs}: a script is read once per run, and the same text under a new blob: URL after a reload costs nothing
@@ -51,7 +53,7 @@ export async function nameScripts(c, urls, opts = {}) {
   const off = c.on((m) => { if (m.method === "Debugger.scriptParsed" && m.params.url) { byId.set(m.params.scriptId, { url: m.params.url, length: m.params.length }); byUrl.set(m.params.url, { scriptId: m.params.scriptId, length: m.params.length, hash: m.params.hash || null }); } });
   const names = {};
   const info = (u) => byUrl.get(u) || {};
-  const put = (u, d) => { names[u] = { name: d.name, len: info(u).length, ...(d.corejs ? { corejs: d.corejs } : {}), ...(info(u).hash ? { hash: info(u).hash } : {}) }; };
+  const put = (u, d) => { names[u] = { name: d.name, len: info(u).length, ...(d.corejs ? { corejs: d.corejs } : {}), ...(d.setImm ? { setImm: true } : {}), ...(info(u).hash ? { hash: info(u).hash } : {}) }; };
   try {
     await c.send("Debugger.enable");
     await sleep(settleMs);
@@ -132,18 +134,24 @@ export function ownerOf(url, names) {
   try { return new URL(url).host || "(unknown)"; } catch { return "(unknown)"; }
 }
 
+// I1-1: a script that ran from a MessagePort message in a blob whose source replaces setImmediate (core-js 2.x) is Roam's
+// own work, queued through that extension's setImmediate. Not the extension's.
+export const isRelayed = (sc, names) => /MessagePort\.onmessage/.test((sc && sc.inv) || "") && !!(names && sc && names[sc.u] && names[sc.u].setImm);
+
 export function attributeStalls(summary, names) {
   const per = {}, forced = {}, core = {};
-  let render = 0, unattributed = 0;
+  let render = 0, unattributed = 0, relayed = 0;
   for (const s of summary?.stalls?.list || []) {
     let sd = 0;
     for (const sc of s.scripts || []) {
-      const o = ownerOf(sc.u, names);
+      const rel = isRelayed(sc, names);
+      const o = rel ? "roam" : ownerOf(sc.u, names);
       const f = sc.f || 0;
+      if (rel) relayed += sc.d;
       per[o] = (per[o] || 0) + (sc.d - f);
       forced[o] = (forced[o] || 0) + f;
       const cj = names && names[sc.u] && names[sc.u].corejs;
-      if (cj && o !== "plexus") core[o] = cj;
+      if (cj && o !== "plexus" && !rel) core[o] = cj;
       sd += sc.d;
     }
     render += s.sl || 0;
@@ -157,6 +165,6 @@ export function attributeStalls(summary, names) {
   // every owner but Plexus by name, forced style and layout included (it is their script that asked for it)
   const byName = {};
   for (const [k, v] of Object.entries(per)) if (k !== "plexus") byName[k] = r(v + (forced[k] || 0));
-  summary.owner = { plexus: r(per.plexus || 0), roam: r(per.roam || 0), other, forced: fo, render: r(render), unattributed: r(unattributed), byName, ...(Object.keys(core).length ? { corejs: core } : {}) };
+  summary.owner = { plexus: r(per.plexus || 0), roam: r(per.roam || 0), other, forced: fo, render: r(render), unattributed: r(unattributed), byName, relayed: r(relayed), ...(Object.keys(core).length ? { corejs: core } : {}) };
   return summary.owner;
 }

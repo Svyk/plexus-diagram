@@ -9,6 +9,7 @@
 // Marks (spec P6): over the marked set and the notes set (seeds 4001.., three written notes each, some joined to their
 // passage by an arrow), the share of true marks lifted as one mark of the right kind, of arrow ends joined to the
 // right mark (or to none), and of notes anchored to the right passage (or to none). Gates: each at least 0.85.
+// Print share (L4-8, not gated): the largest share of print that pen lies near, and how many lifts were suspect.
 // Note rows (L4-2, not gated): the share of notes lifted as notes with as many handwriting rows as were written.
 // Calib (L4-5..8, not gated): `--calib <dir>` adds the generated photo set (tools/lift-calib.mjs), one line per photo;
 // skipped when the folder or ImageMagick is missing. `--calib-only` runs that set alone.
@@ -72,6 +73,8 @@ async function score(seed, marks, extra = {}) {
     pens: c.desc.pens.length,
     hlF1: highlightF1(r.highlights, c.desc),
     residual: r.residual,
+    printShare: r.printShare,
+    suspect: !!r.suspect,
     ms: r.timings.total,
     classifyMs: r.timings.classify,
     marks: markScores(r, c.desc),
@@ -97,6 +100,8 @@ function summary(rows, label) {
     hlF1: mean(ok.map((r) => r.hlF1)),
     hlF1Min: Math.min(...ok.map((r) => r.hlF1)),
     residual: mean(ok.map((r) => r.residual)),
+    printShareMax: Math.max(...ok.map((r) => r.printShare)),
+    suspect: ok.filter((r) => r.suspect).length,
     msMean: mean(ok.map((r) => r.ms)),
     msMax: Math.max(...ok.map((r) => r.ms)),
     ...markSums(ok),
@@ -176,6 +181,7 @@ if (json) {
     console.log(`\n${s.label}: ${s.cases} cases, ${s.failed} failed, code read ${s.codeOk}`);
     console.log(`  corner error max ${f3(s.cornerMax)} px, mean ${f3(s.cornerMean)} px; page corner max ${f3(s.pageMax)} px`);
     console.log(`  pen ink IoU mean ${f3(s.penIoU)} (min ${f3(s.penIoUMin)}), precision ${f3(s.penP)}, recall ${f3(s.penR)}, full mask ${f3(s.penIoUFull)}; stroke IoU ${f3(s.strokeIoU)}`);
+    console.log(`  print share max ${f3(s.printShareMax)}, suspect ${s.suspect}`);
     console.log(`  highlight F1 mean ${f3(s.hlF1)} (min ${f3(s.hlF1Min)}); residual ${f3(s.residual)}; lift ${Math.round(s.msMean)} ms mean, ${Math.round(s.msMax)} ms max`);
     console.log(`  marks ${s.marks}: class ${f3(s.classAcc)}, arrow ends ${f3(s.arrowEnds)} of ${s.arrowN}, anchors ${f3(s.anchors)} of ${s.anchorN}, note rows ${f3(s.noteRows)} of ${s.noteRowsN}, spurious ${s.spurious}; classify ${Math.round(s.classifyMs)} ms max`);
   }

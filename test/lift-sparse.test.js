@@ -62,7 +62,8 @@ test("ink the original lacks does not set the photo's gain (pen over highlighter
   assert.deepEqual(P, before);
 });
 
-test("a lined-up sparse sheet does not warn; the same photo against a shifted original does", async () => {
+test("a lined-up sparse sheet does not warn; against a shifted original it warns, or lines up with the wider search", async () => {
+  let lined = 0;
   for (const seed of [1, 4]) {
     const c = makeCase(seed, SPARSE);
     const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
@@ -70,9 +71,18 @@ test("a lined-up sparse sheet does not warn; the same photo against a shifted or
     assert.equal(r.reason, "", `seed ${seed} residual ${r.residual} sharp ${r.alignment && r.alignment.sharp}`);
     assert.equal(r.sparse, true);
     assert.ok(r.strokes.length > 0 && r.highlights.length > 0);
-    const off = await liftPhoto(c.photo, { renderOriginal: shifted(c.desc, 8, 5), sheetSize: c.desc.sheet });
+    const off = await liftPhoto(c.photo, { renderOriginal: shifted(c.desc, 8, 5), sheetSize: c.desc.sheet, wide: false });
     assert.ok(!off.ok || off.reason === "not-lined-up", `seed ${seed} shifted: ${off.ok} ${off.reason}`);
+    // L4-8: the wider second registration may find the 8 x 5 mm move; then the photo lines up and lifts as against
+    // the true original; else it still warns.
+    const wide = await liftPhoto(c.photo, { renderOriginal: shifted(c.desc, 8, 5), sheetSize: c.desc.sheet });
+    if (wide.reason === "") {
+      lined += 1;
+      assert.equal(wide.wide, true);
+      assert.ok(Math.abs(wide.strokes.length - r.strokes.length) <= 3, `seed ${seed} strokes ${wide.strokes.length} vs ${r.strokes.length}`);
+    } else assert.equal(wide.reason, "not-lined-up");
   }
+  assert.ok(lined >= 1);
 });
 
 test("a page of text is not sparse and keeps the local field", async () => {

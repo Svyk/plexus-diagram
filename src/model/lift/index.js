@@ -34,6 +34,61 @@ function sizeList(sheetSize) {
   return out;
 }
 
+// Pen over print share above which a lift is suspect (L4-8).
+export const SUSPECT_SHARE = 0.25;
+
+// Print lifted as ink (L4-8): the largest share of the original's dark pixels (grey under 160) that pen lies on once
+// the print is moved by up to opts.reachMm (15) each way: misaligned print comes back as a moved copy of the print,
+// while real ink lines up with no one move. Counted on a grid of 1 mm cells, then of 0.5 mm cells within 1 mm of the
+// best move, over at most opts.maxPts (3000) print cells. Returns { share (to 0.001), dx, dy (the move, sheet units) }.
+export function printInkShare(penMask, origGray, w, h, scale, opts = {}) {
+  const reachMm = opts.reachMm ?? 15;
+  const maxPts = opts.maxPts ?? 3000;
+  const grid = (mm) => {
+    const cell = Math.max(1, Math.round(scale * mm));
+    const gw = Math.ceil(w / cell);
+    const gh = Math.ceil(h / cell);
+    const pen = new Uint8Array(gw * gh);
+    const print = new Uint8Array(gw * gh);
+    for (let y = 0; y < h; y += 1) {
+      const row = ((y / cell) | 0) * gw;
+      for (let x = 0; x < w; x += 1) {
+        const i = y * w + x;
+        const g = row + ((x / cell) | 0);
+        if (penMask[i]) pen[g] = 1;
+        if (origGray[i] < 160) print[g] = 1;
+      }
+    }
+    const pts = [];
+    for (let i = 0; i < print.length; i += 1) if (print[i]) pts.push(i);
+    const step = Math.max(1, Math.ceil(pts.length / maxPts));
+    const px = [];
+    const py = [];
+    for (let k = 0; k < pts.length; k += step) { px.push(pts[k] % gw); py.push((pts[k] / gw) | 0); }
+    return { cell, gw, gh, pen, px, py };
+  };
+  const best = (g, cx, cy, r) => {
+    let top = -1, bx = cx, by = cy;
+    for (let dy = cy - r; dy <= cy + r; dy += 1) for (let dx = cx - r; dx <= cx + r; dx += 1) {
+      let on = 0;
+      for (let k = 0; k < g.px.length; k += 1) {
+        const x = g.px[k] + dx;
+        const y = g.py[k] + dy;
+        if (x >= 0 && y >= 0 && x < g.gw && y < g.gh && g.pen[y * g.gw + x]) on += 1;
+      }
+      if (on > top) { top = on; bx = dx; by = dy; }
+    }
+    return { on: top, dx: bx, dy: by };
+  };
+  const coarse = grid(1);
+  if (!coarse.px.length) return { share: 0, dx: 0, dy: 0 };
+  const c = best(coarse, 0, 0, Math.max(1, Math.round((reachMm * scale) / coarse.cell)));
+  const fine = grid(0.5);
+  const k = coarse.cell / fine.cell;
+  const f = best(fine, Math.round(c.dx * k), Math.round(c.dy * k), Math.max(1, Math.round(k)));
+  return { share: Math.round((f.on / fine.px.length) * 1000) / 1000, dx: (f.dx * fine.cell) / scale, dy: (f.dy * fine.cell) / scale };
+}
+
 // The printed marks and code on a shrunk photo (the marks step of liftPhoto and probeMarks): the finders, then for
 // each quad of them, best first (L4-5: a quad that fits a size being tried before a larger one that does not), each
 // size and each of four turns until the code reads. When none reads (L4-6), the first two quads are searched
@@ -188,7 +243,9 @@ export async function liftPhoto(photo, opts = {}) {
   let warped = warp(work, Hr, W, Hh);
   let flat = flattenLighting(warped);
   lap("warp");
-  const registration = refineRegistration(toGray(flat), origGray, W, Hh, opts.register);
+  const Hr0 = Hr;
+  const flat0 = flat;
+  let registration = refineRegistration(toGray(flat), origGray, W, Hh, opts.register);
   if (registration.moved > 0.15) {
     Hr = multiply(Hr, affineToH(registration.A));
     warped = warp(work, Hr, W, Hh);
@@ -230,43 +287,80 @@ export async function liftPhoto(photo, opts = {}) {
   }
   lap("field");
 
-  // The marks and the code strip are never ink (L4-7), read or not: their zones (markZones; every side's strip when no
-  // code read or was guessed) placed where the marks are in the photo, through the marks' own homography and back
-  // through the raster's, so registration moving the content does not move them off the marks.
-  let ignore = [];
-  if (marked) {
-    const toRaster = invert(Hr);
-    const viaMarks = toRaster ? multiply(toRaster, Hm) : null;
-    ignore = markZones(sheet, { place, anySide: !codeOk && !codeGuess }).map((r) => {
-      if (!viaMarks) return { x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy };
-      const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]].map(([x, y]) => apply(viaMarks, { x, y }));
-      const xs = pts.map((p) => p.x);
-      const ys = pts.map((p) => p.y);
-      const x0 = Math.min(...xs, r.x * sx);
-      const y0 = Math.min(...ys, r.y * sy);
-      return { x: x0, y: y0, w: Math.max(...xs, (r.x + r.w) * sx) - x0, h: Math.max(...ys, (r.y + r.h) * sy) - y0 };
-    });
+  // Separate the ink from a warp (Hr at, its flattened photo) and judge the alignment: the steps below run once, and
+  // again for a sparse sheet's wider registration.
+  const separateAt = (at, flatAt, residualAt) => {
+    // The marks and the code strip are never ink (L4-7), read or not: their zones (markZones; every side's strip when
+    // no code read or was guessed) placed where the marks are in the photo, through the marks' own homography and
+    // back through the raster's, so registration moving the content does not move them off the marks.
+    let ignore = [];
+    if (marked) {
+      const toRaster = invert(at);
+      const viaMarks = toRaster ? multiply(toRaster, Hm) : null;
+      ignore = markZones(sheet, { place, anySide: !codeOk && !codeGuess }).map((r) => {
+        if (!viaMarks) return { x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy };
+        const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]].map(([x, y]) => apply(viaMarks, { x, y }));
+        const xs = pts.map((p) => p.x);
+        const ys = pts.map((p) => p.y);
+        const x0 = Math.min(...xs, r.x * sx);
+        const y0 = Math.min(...ys, r.y * sy);
+        return { x: x0, y: y0, w: Math.max(...xs, (r.x + r.w) * sx) - x0, h: Math.max(...ys, (r.y + r.h) * sy) - y0 };
+      });
+    }
+    // Match the original to the photo (blur and tone) before subtracting. Off with opts.match === false.
+    const matched = opts.match === false ? null : matchOriginal(toGray(flatAt), origGray, W, Hh);
+    // Subtraction window per patch from the field's residual (opts.windowOpts); with no field, a fixed 2 px one.
+    const subWindow = field ? windowRadii(field, opts.windowOpts || {}) : null;
+    const sep = inkMask(flatAt, original, { scale, ignore, matched: matched ? matched.plane : null, window: subWindow, ...(opts.separate || {}) });
+    // The "not-lined-up" warning: the residual over its limit. Thin rules and small type blur in a photo, so a sparse
+    // sheet's residual runs high even when lined up; there the residual, taken over print edges away from the lifted
+    // ink, must also fail to be a clear minimum against the photo moved 1.5 mm (at least 3 px) each way.
+    let res = residualAt;
+    let lined = res <= REGISTER_LIMIT;
+    let alignment = null;
+    if (sparse) {
+      let skip = sep.penMask.slice();
+      for (let i = 0; i < skip.length; i += 1) if (sep.otherMask[i]) skip[i] = 1;
+      for (const hl of sep.highlights) for (let i = 0; i < skip.length; i += 1) if (hl.mask[i]) skip[i] = 1;
+      skip = dilateMask(skip, W, Hh, Math.max(2, Math.round(scale)));
+      alignment = alignmentCheck(toGray(flatAt), origGrad, W, Hh, Math.max(3, 1.5 * scale), { skip });
+      res = alignment.residual;
+      lined = res <= REGISTER_LIMIT || alignment.sharp <= SHARP_LIMIT;
+    }
+    // Print lifted as ink (L4-8): the share of the print's dark pixels that pen lies on, the print moved as far as
+    // 15 mm to fit it best (printInkShare). Over opts.suspectShare (SUSPECT_SHARE) the photo is not lined up with its
+    // original: the ink is kept, marked suspect, with the warning.
+    const printShare = printInkShare(sep.penMask, origGray, W, Hh, scale).share;
+    const suspect = printShare > (opts.suspectShare ?? SUSPECT_SHARE);
+    if (suspect) lined = false;
+    return { sep, matched, lined, alignment, residual: res, printShare, suspect };
+  };
+  let pass = separateAt(Hr, flat, residual);
+  // A sparse sheet that is not lined up (L4-8): its print may sit further from the marks than the registration
+  // searches (a table moved on the page). Register once more from the marks' warp with a search reaching 5 % of the
+  // long side (opts.wideShift); the result is kept only when it lines up and is not suspect.
+  let wide = false;
+  if (sparse && !pass.lined && opts.wide !== false) {
+    const reach = opts.wideShift ?? Math.round(Math.max(W, Hh) * 0.05);
+    const reg2 = refineRegistration(toGray(flat0), origGray, W, Hh, { ...(opts.register || {}), maxShift: reach });
+    if (reg2.moved > 0.15) {
+      const Hr2 = multiply(Hr0, affineToH(reg2.A));
+      const warped2 = warp(work, Hr2, W, Hh);
+      const flat2 = flattenLighting(warped2);
+      const pass2 = separateAt(Hr2, flat2, reg2.residual);
+      if (pass2.lined && !pass2.suspect) {
+        Hr = Hr2;
+        warped = warped2;
+        flat = flat2;
+        registration = reg2;
+        pass = pass2;
+        wide = true;
+      }
+    }
   }
-  // Match the original to the photo (blur and tone) before subtracting. Off with opts.match === false.
-  const matched = opts.match === false ? null : matchOriginal(toGray(flat), origGray, W, Hh);
-  // Subtraction window per patch from the field's residual (opts.windowOpts); with no field, a fixed 2 px one.
-  const subWindow = field ? windowRadii(field, opts.windowOpts || {}) : null;
-  const sep = inkMask(flat, original, { scale, ignore, matched: matched ? matched.plane : null, window: subWindow, ...(opts.separate || {}) });
+  const { sep, matched, lined, alignment, printShare, suspect } = pass;
+  residual = pass.residual;
   lap("separate");
-  // The "not-lined-up" warning: the residual over its limit. Thin rules and small type blur in a photo, so a sparse
-  // sheet's residual runs high even when lined up; there the residual, taken over print edges away from the lifted
-  // ink, must also fail to be a clear minimum against the photo moved 1.5 mm (at least 3 px) each way.
-  let lined = residual <= REGISTER_LIMIT;
-  let alignment = null;
-  if (sparse) {
-    let skip = sep.penMask.slice();
-    for (let i = 0; i < skip.length; i += 1) if (sep.otherMask[i]) skip[i] = 1;
-    for (const hl of sep.highlights) for (let i = 0; i < skip.length; i += 1) if (hl.mask[i]) skip[i] = 1;
-    skip = dilateMask(skip, W, Hh, Math.max(2, Math.round(scale)));
-    alignment = alignmentCheck(toGray(flat), origGrad, W, Hh, Math.max(3, 1.5 * scale), { skip });
-    residual = alignment.residual;
-    lined = residual <= REGISTER_LIMIT || alignment.sharp <= SHARP_LIMIT;
-  }
   const strokes = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
   const other = otherRegions(sep.otherMask, W, Hh, { sx, sy, colors: sep.inkLayer });
   const lines = textLines(origGray, W, Hh);
@@ -284,7 +378,10 @@ export async function liftPhoto(photo, opts = {}) {
     ok: true,
     reason: lined ? "" : "not-lined-up",
     sparse,
+    wide,
     alignment,
+    suspect,
+    printShare,
     marked,
     markScore,
     sheetId,

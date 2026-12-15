@@ -65,6 +65,7 @@ export async function runCalib(dir, liftOpts = {}) {
         penOnPrint: null,
         stripPen: 0,
         suspect: !!r.suspect,
+        printShare: r.printShare ?? null,
         other: r.other ? r.other.length : 0,
         marks: {},
         ms: r.timings ? r.timings.total : null,
@@ -101,5 +102,5 @@ export function calibLine(r) {
   const marks = Object.entries(r.marks).map(([k, n]) => `${k} ${n}`).join(", ");
   return `${r.id}: ${r.ok ? "ok" : "FAILED"}${r.reason ? ` (${r.reason})` : ""} code ${r.codeOk ? (r.idOk ? "read" : "WRONG") : r.codeGuess ? (r.guessOk ? "guessed" : "guessed WRONG") : "no"}`
     + ` corners ${JSON.stringify(r.corners)} residual ${r.residual ?? "n/a"} strokes ${r.strokes} pen ${r.penPx} px, on print ${r.penOnPrint ?? "n/a"},`
-    + ` in strip ${r.stripPen} px, ${r.stripStrokes ?? 0} strokes${r.suspect ? ", suspect" : ""}; other ${r.other}; marks ${marks || "none"}; ${Math.round(r.ms || 0)} ms`;
+    + ` in strip ${r.stripPen} px, ${r.stripStrokes ?? 0} strokes, print share ${r.printShare ?? "n/a"}${r.suspect ? ", suspect" : ""}; other ${r.other}; marks ${marks || "none"}; ${Math.round(r.ms || 0)} ms`;
 }

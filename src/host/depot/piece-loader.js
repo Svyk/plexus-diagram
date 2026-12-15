@@ -13,3 +13,7 @@ export function pieceDefer(make) {
   return make();
 }
 export function removePieceStyles() {}
+export function bindPieceSheets() {}
+export function piecePreloadCss() {
+  return () => {};
+}

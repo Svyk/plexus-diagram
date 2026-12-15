@@ -6,6 +6,7 @@
 import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
+import { frameSliceMs } from "../frame-clock.js";
 import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, parseLoneImage, plainText } from "../model/schema.js";
 import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
@@ -1348,6 +1349,7 @@ export function createItemRenderer({
   let contentSched = null;
   let frameSample = null;
   const frameStamps = [];
+  let stampCount = 0;
   let wanted = new Set();
   let lastBoard = null;
   let lastRects = null;
@@ -3331,7 +3333,8 @@ export function createItemRenderer({
     const t0 = now();
     const built = [];
     let taken = 0;
-    const budgetMs = Math.min(PUMP_MS, priority ? PUMP_FRAME_MS : PUMP_BG_MS);
+    // W7 Z1-4 (hzBudget): a frame chunk follows the display's frame (2 ms at 240 Hz); the bg chunk stays.
+    const budgetMs = Math.min(PUMP_MS, priority ? frameSliceMs(PUMP_FRAME_MS) : PUMP_BG_MS);
     while (shellQueue.length && taken < limit && (taken === 0 || now() - t0 < budgetMs)) {
       if (priority && priorityLeft <= 0) break;
       const uid = shellQueue.shift();
@@ -7755,13 +7758,17 @@ export function createItemRenderer({
   const contentSoon = (fn) => {
     // Space slices by one 60 Hz frame (16 ms) with a real timeRemaining countdown so wheel-zoom frames always paint
     // between mounts instead of stacking back-to-back 0 ms timers before composite.
+    // W7 Z1-4 (hzBudget): slice and spacing both follow the display's frame (same share of each frame, so the same
+    // bodies a second); at 60 Hz they are CHUNK_MS and 16 ms.
+    const chunkMs = frameSliceMs(CHUNK_MS);
+    const gapMs = chunkMs === CHUNK_MS ? 16 : Math.max(1, Math.round((16 * chunkMs) / CHUNK_MS));
     const run = () => {
       schedFast = false;
       const t0 = now();
-      fn({ timeRemaining: () => Math.max(0, CHUNK_MS - (now() - t0)), didTimeout: false });
+      fn({ timeRemaining: () => Math.max(0, chunkMs - (now() - t0)), didTimeout: false });
     };
-    if (typeof timers?.later === "function") return timers.later(run, 16, "content-soon");
-    const t = setTimeout(run, 16);
+    if (typeof timers?.later === "function") return timers.later(run, gapMs, "content-soon");
+    const t = setTimeout(run, gapMs);
     return () => clearTimeout(t);
   };
   contentSched = createRowScheduler({
@@ -7804,8 +7811,14 @@ export function createItemRenderer({
       frameSample = null;
       if (disposed) return;
       pushFrameStamp(frameStamps, Number.isFinite(t) ? t : now());
-      publishMountFps();
-      if (contentSched.pending() > 0) armFrames();
+      const more = contentSched.pending() > 0;
+      // W7 Z1-4 (hzBudget): mountFps is a diagnostic (host.stats). Its median sorted up to 120 deltas every frame of
+      // a zoom (48 ms self time in a rail-zoom run at 240 Hz); it is worked out every 30th frame and on the last one.
+      let thin = false;
+      try { thin = speedOf().hzBudget !== false; } catch { thin = false; }
+      stampCount += 1;
+      if (!thin || !more || stampCount % 30 === 0) publishMountFps();
+      if (more) armFrames();
     });
   };
 
@@ -8018,10 +8031,11 @@ export function createItemRenderer({
     for (const [uid, rec] of shells) queue.push([uid, rec]);
     const pump = () => {
       freezeFrame = null;
+      const chunkMs = frameSliceMs(CHUNK_MS);
       while (queue.length) {
         const start = now();
         let n = 0;
-        while (queue.length && (n === 0 || now() - start < CHUNK_MS)) {
+        while (queue.length && (n === 0 || now() - start < chunkMs)) {
           if (gen !== freezeGen || !quieted || disposed) return;
           const [uid, rec] = queue.shift();
           if (shells.get(uid) === rec) holdQuiet(rec, uid);

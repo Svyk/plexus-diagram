@@ -11,6 +11,7 @@ import { deskTargetOf } from "../model/desk.js";
 import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
+import { frameSliceMs } from "../frame-clock.js";
 import { createLibraryPreview } from "../host/library-preview.js";
 import { createPlexusLibrary } from "../host/roam-plexus.js";
 import { addedToast, belowHeader, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
@@ -6075,7 +6076,11 @@ function buildBoardView(onFail, {
   const adaptiveOn = () => { try { return notedSpeedFlags().adaptiveSlices !== false; } catch { return false; } };
   const growOn = () => { try { return notedSpeedFlags().sliceGrow !== false; } catch { return false; } };
   const sliceEdgeBudget = () => (adaptiveOn() ? Math.round((SETTLE_EDGES * sliceShells) / SETTLE_SHELLS) : SETTLE_EDGES);
-  const sliceMs = () => (adaptiveOn() && growOn() && sliceShells > SETTLE_SHELLS ? Math.min(SLICE_MS_MAX, (SETTLE_SLICE_MS * sliceShells) / SETTLE_SHELLS) : SETTLE_SLICE_MS);
+  // W7 Z1-4 (hzBudget): the slice is scaled to the display's frame (frame-clock.js); at 60 Hz it is SETTLE_SLICE_MS.
+  const sliceMs = () => {
+    const base = frameSliceMs(SETTLE_SLICE_MS);
+    return adaptiveOn() && growOn() && sliceShells > SETTLE_SHELLS ? Math.min(SLICE_MS_MAX, (base * sliceShells) / SETTLE_SHELLS) : base;
+  };
   const adaptSlice = () => {
     const gap = sliceAt ? perfNow() - sliceAt : 0;
     const used = sliceShells;
@@ -6393,10 +6398,12 @@ function buildBoardView(onFail, {
       settleFrame = null;
       if (gen !== settleGen || disposed) { settleLive = false; return; }
       const start = perfNow();
+      // W7 Z1-4 (hzBudget): a frame part's budget follows the display's frame.
+      const partMs = frameSliceMs(SETTLE_PART_MS);
       let ran = 0;
       while (list.length) {
         if (gen !== settleGen || disposed) { settleLive = false; return; }
-        if (ran > 0 && perfNow() - start >= SETTLE_PART_MS) {
+        if (ran > 0 && perfNow() - start >= partMs) {
           settleFrame = timers.frame(step, "settle-frame");
           return;
         }

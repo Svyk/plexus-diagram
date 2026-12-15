@@ -172,7 +172,7 @@ test("LA-3: corners the user dragged carry into a Strength re-run, a sheet pick 
   try {
     const calls = [];
     const corners = [{ x: 10, y: 10 }, { x: 390, y: 10 }, { x: 390, y: 510 }, { x: 10, y: 510 }];
-    const run = startBoard(env, stub, { lift: fakeLift({ extra: { reason: "not-lined-up", suspect: true, corners } }, calls) });
+    const run = startBoard(env, stub, { lift: fakeLift({ extra: { reason: "not-lined-up", suspect: true, corners, pageCorners: corners } }, calls) });
     await run.ready;
     const dot = run.el.querySelector("[data-corner=\"0\"]");
     dot.dispatchEvent({ type: "pointerdown" });

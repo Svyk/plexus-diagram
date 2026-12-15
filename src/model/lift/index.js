@@ -3,7 +3,7 @@
 // turn it into strokes and highlight rectangles.
 //
 // liftPhoto(photo, { renderOriginal, sheetSize, workSize }) is async because renderOriginal may be (pdf.js renders
-// are). renderOriginal(w, h) returns the printed sheet without marks as an image of w x h. Nothing here touches the
+// are). renderOriginal(w, h, info) returns the printed sheet without marks as an image of w x h. Nothing here touches the
 // DOM or Roam.
 
 import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from "./homography.js";
@@ -34,7 +34,8 @@ function sizeList(sheetSize) {
 }
 
 // Lift a photo. Options:
-//   renderOriginal(w, h) -> image (or a promise of one): the sheet as printed, without marks.
+//   renderOriginal(w, h, { sheetId, codeOk, corners, marked }) -> image (or a promise of one): the sheet as printed,
+//   without marks. sheetId is null when no code was read; corners are the page corners in photo px, TL TR BR BL.
 //   sheetSize: { w, h } in sheet units (mm), or a list to try in order (default: the PAPER_SIZES, both ways round).
 //   workSize: long side the photo is shrunk to first (default 2400).
 //   corners: four photo points TL TR BR BL of the paper edge, when the user placed them (skips mark detection).
@@ -126,7 +127,11 @@ export async function liftPhoto(photo, opts = {}) {
   let Hr = multiply(Hm, rasterToSheet);
   lap("geometry");
 
-  const original = await opts.renderOriginal(W, Hh);
+  // The renderer is told what the photo showed, so a caller can pick the sheet (or ask) before it draws: the id read
+  // from the code (null when none read), whether the code passed its check, the page corners in photo pixels
+  // (TL TR BR BL) and whether marks were found. It may return a promise.
+  const pageCorners = [tl, tr, br, bl].map((p) => ({ x: p.x * kx, y: p.y * ky }));
+  const original = await opts.renderOriginal(W, Hh, { sheetId: codeOk ? sheetId : null, codeOk, corners: pageCorners, marked });
   lap("original");
   const origGray = toGray(original);
   let warped = warp(work, Hr, W, Hh);

@@ -304,7 +304,9 @@ export function renderSheet(desc, W, H, parts = {}) {
       compositeRect(data, W, H, sx, sy, [c.x - half + m, c.y - half + m, 2 * half - 2 * m, 2 * half - 2 * m], [255, 255, 255], 1);
       compositeRect(data, W, H, sx, sy, [c.x - half + 2 * m, c.y - half + 2 * m, 2 * half - 4 * m, 2 * half - 4 * m], [0, 0, 0], 1);
     }
-    const bits = encodeSheetCode(desc.sheet.id);
+    const bits = encodeSheetCode(desc.sheet.id).slice();
+    // A damaged code (a smudge or a fold over one cell) for the codeOk-false cases.
+    if (Number.isInteger(p.codeFlip)) bits[p.codeFlip] = bits[p.codeFlip] ? 0 : 1;
     codeCells(desc.sheet).forEach((cell, i) => {
       if (bits[i]) compositeRect(data, W, H, sx, sy, [cell.x, cell.y, cell.w, cell.h], [0, 0, 0], 1);
     });
@@ -478,7 +480,7 @@ export function jpegSim(img, quality = 70) {
 }
 
 // A photo of the marked-up sheet. opts: width, height (photo pixels), tiltMax (deg), jpeg (quality or 0), noise (sd),
-// light (darkest lighting factor), marks (true). Returns { photo, truth: { corners, pageCorners, tilt, pxPerMm } }.
+// light (darkest lighting factor), marks (true), codeFlip (index of one code cell drawn wrong). Returns { photo, truth: { corners, pageCorners, tilt, pxPerMm } }.
 export function makePhoto(desc, opts = {}) {
   const R = rng((opts.seed ?? 1) * 104729 + 3);
   const W = opts.width || 1800;
@@ -491,7 +493,7 @@ export function makePhoto(desc, opts = {}) {
   const sR = Math.min(16, pxPerMm * 1.3);
   const sheetW = Math.round(w * sR);
   const sheetH = Math.round(h * sR);
-  const sheetImg = renderSheet(desc, sheetW, sheetH, { marks: opts.marks !== false });
+  const sheetImg = renderSheet(desc, sheetW, sheetH, { marks: opts.marks !== false, codeFlip: opts.codeFlip });
   const sd = sheetImg.data;
   const { f, rot, T } = cam;
   const n = [rot[2], rot[5], rot[8]];

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { HIGHLIGHT_COLORS } from "../src/model/highlight.js";
-import { HIGHLIGHT_INK, flattenLighting, inkMask, snapHighlightColor } from "../src/model/lift/separate.js";
+import { HIGHLIGHT_INK, flattenLighting, inkMask, otherRegions, snapHighlightColor } from "../src/model/lift/separate.js";
 import { MARKERS, makeSheet, maskIoU, printMask, renderPenMask, renderSheet } from "./fixtures/lift-synth.js";
 
 const W = 720;
@@ -106,4 +106,19 @@ test("a thick dark blob is other, and the ink layer is transparent on paper", ()
   assert.equal(r.inkLayer.data[(by + 20) * W * 4 + (bx + 30) * 4 + 3], 255);
   assert.equal(r.inkLayer.data[(H - 5) * W * 4 + 5 * 4 + 3], 0);
   assert.equal(r.inkLayer.width, W);
+});
+
+// Poster L4-3: other ink comes back as regions (box, colour, area), small specks dropped.
+test("otherRegions: one entry per component with its box, photographed colour and area; specks under 4 mm2 dropped", () => {
+  const w = 200, h = 100, sx = 2, sy = 2;
+  const mask = new Uint8Array(w * h);
+  const colors = { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) };
+  for (let y = 20; y < 32; y += 1) for (let x = 40; x < 52; x += 1) {
+    mask[y * w + x] = 1;
+    colors.data.set([40, 60, 200, 255], (y * w + x) * 4);
+  }
+  for (let y = 70; y < 72; y += 1) for (let x = 10; x < 13; x += 1) mask[y * w + x] = 1;
+  const out = otherRegions(mask, w, h, { sx, sy, colors });
+  assert.equal(out.length, 1);
+  assert.deepEqual(out[0], { box: { x: 40 / w, y: 20 / h, w: 12 / w, h: 12 / h }, color: "#283cc8", area: 36 });
 });

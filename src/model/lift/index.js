@@ -10,7 +10,7 @@ import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from ".
 import { detectMarks, markCenters, markRects, readSheetCode } from "./marks.js";
 import { dilateMask, toGray, resizeArea } from "./raster.js";
 import { affineToH, alignmentCheck, alignmentResidual, edgeFraction, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT, scaleOriginalEdges, SHARP_LIMIT, SPARSE_EDGES } from "./register.js";
-import { flattenLighting, inkMask, matchOriginal, windowRadii } from "./separate.js";
+import { flattenLighting, inkMask, matchOriginal, otherRegions, windowRadii } from "./separate.js";
 import { classifyMarks, textLineBoxes } from "./classify.js";
 import { highlightRects, textLines, vectorizePen } from "./vectorize.js";
 
@@ -41,7 +41,7 @@ function sizeList(sheetSize) {
 //   workSize: long side the photo is shrunk to first (default 2400).
 //   corners: four photo points TL TR BR BL of the paper edge, when the user placed them (skips mark detection).
 // Returns { ok, reason, marked, sheetId, codeOk, sheet, corners, H, residual, registration, scale, size, strokes,
-//   highlights, inkLayer, penMask, timings }. H maps sheet units to photo pixels. Strokes are in sheet units;
+//   highlights, inkLayer, penMask, otherMask, other, timings }. H maps sheet units to photo pixels. Strokes are in sheet units;
 //   highlight rectangles in sheet fractions.
 export async function liftPhoto(photo, opts = {}) {
   const timings = {};
@@ -204,6 +204,7 @@ export async function liftPhoto(photo, opts = {}) {
     lined = residual <= REGISTER_LIMIT || alignment.sharp <= SHARP_LIMIT;
   }
   const strokes = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
+  const other = otherRegions(sep.otherMask, W, Hh, { sx, sy, colors: sep.inkLayer });
   const lines = textLines(origGray, W, Hh);
   const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale), gray: origGray, marker: sep.marker });
   lap("vectorize");
@@ -240,6 +241,8 @@ export async function liftPhoto(photo, opts = {}) {
     textLines: textBoxes,
     inkLayer: sep.inkLayer,
     penMask: sep.penMask,
+    otherMask: sep.otherMask,
+    other,
     timings,
   };
 }

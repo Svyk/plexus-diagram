@@ -5,7 +5,7 @@ import test from "node:test";
 
 import { LIFT_WORK_SIZE, PAPER_SIZES, liftPhoto } from "../src/model/lift/index.js";
 import { apply } from "../src/model/lift/homography.js";
-import { cornerError, highlightF1, makeCase, maskIoU, printMask, renderPenMask } from "./fixtures/lift-synth.js";
+import { cornerError, highlightF1, makeCase, makePhoto, makeSheet, maskIoU, originalRenderer, printMask, renderPenMask } from "./fixtures/lift-synth.js";
 import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const DIR = "src/model/lift";
@@ -108,4 +108,24 @@ test("a 4000 x 3000 photo lifts well inside the 3 s budget", async () => {
   console.log(`liftPhoto 4000x3000: ${Math.round(ms)} ms (timings ${JSON.stringify(r.timings)})`);
   // Generous ceiling so a loaded runner does not fail; the bench reports the real number.
   assert.ok(ms < 12000, `${ms} ms`);
+});
+
+// Poster L4-3: dark ink thicker than a pen (a filled blob) comes back in result.other and otherMask, not as strokes.
+test("a filled 6 mm blob lifts as other ink, not as a pen stroke", async () => {
+  const desc = makeSheet(51, { pens: 0, highlights: 0 });
+  const cx = 150, cy = 230;
+  desc.pens.push({ color: [30, 30, 30], width: 6, points: [{ x: cx, y: cy, p: 0.5 }, { x: cx + 0.01, y: cy, p: 0.5 }] });
+  const { photo } = makePhoto(desc, { seed: 51, width: 1350, height: 1800 });
+  const r = await liftPhoto(photo, { renderOriginal: originalRenderer({ ...desc, pens: [] }), sheetSize: desc.sheet });
+  assert.equal(r.ok, true);
+  const hit = r.other.filter((o) => {
+    const x = (o.box.x + o.box.w / 2) * desc.sheet.w, y = (o.box.y + o.box.h / 2) * desc.sheet.h;
+    return Math.hypot(x - cx, y - cy) < 2;
+  });
+  assert.equal(hit.length, 1, JSON.stringify(r.other));
+  assert.ok(hit[0].area > 18 && hit[0].area < 40, `area ${hit[0].area}`);
+  assert.ok(hit[0].box.w * desc.sheet.w > 4.5 && hit[0].box.w * desc.sheet.w < 7.5);
+  assert.match(hit[0].color, /^#[0-9a-f]{6}$/);
+  assert.equal(r.otherMask.length, r.penMask.length);
+  for (const s of r.strokes) for (const p of s.points) assert.ok(Math.hypot(p.x - cx, p.y - cy) > 3.5, `stroke at ${p.x} ${p.y}`);
 });

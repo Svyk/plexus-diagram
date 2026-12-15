@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
-import { LIFT_WORK_SIZE, PAPER_SIZES, liftPhoto, probeMarks } from "../src/model/lift/index.js";
+import { LIFT_WORK_SIZE, PAPER_SIZES, findSheet, liftPhoto, probeMarks } from "../src/model/lift/index.js";
+import { detectMarks } from "../src/model/lift/marks.js";
+import { toGray } from "../src/model/lift/raster.js";
 import { apply } from "../src/model/lift/homography.js";
-import { cornerError, highlightF1, makeCase, makePhoto, makeSheet, maskIoU, originalRenderer, printMask, renderPenMask } from "./fixtures/lift-synth.js";
+import { cornerError, highlightF1, makeCase, makePhoto, makeSheet, maskIoU, originalRenderer, paintFinder, printMask, renderPenMask } from "./fixtures/lift-synth.js";
 import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const DIR = "src/model/lift";
@@ -154,4 +156,27 @@ test("probeMarks reads the sheet id from a 1000 x 750 photo in under 40 ms; an u
   const none = probeMarks(u.photo);
   assert.equal(none.marked, false);
   assert.equal(none.sheetId, null);
+});
+
+// Poster L4-5: a finder-like spot off the sheet (a knot in a wooden table) that makes a larger quad with three real
+// finders is not taken as a corner: quads that fit the sheet size come first, and the next quad is tried when the
+// code does not read.
+test("a decoy finder outside the sheet is not taken as a corner", () => {
+  const c = makeCase(31, { long: 1600, fill: 0.62, tiltMax: 6, landscape: false });
+  const tr = c.truth.corners[1];
+  const m = 1.5 * c.truth.pxPerMm;
+  const decoy = { x: tr.x + 6 * c.truth.pxPerMm, y: tr.y - 28 * c.truth.pxPerMm };
+  paintFinder(c.photo, decoy.x, decoy.y, m);
+  const gray = toGray(c.photo);
+  // Largest first (no sizes), the decoy wins: this is the photo that fooled the old detector.
+  const byArea = detectMarks(c.photo, { gray });
+  assert.ok(Math.hypot(byArea.corners[1].x - decoy.x, byArea.corners[1].y - decoy.y) < 3, JSON.stringify(byArea.corners));
+  const r = probeMarks(c.photo, { sheetSize: c.desc.sheet });
+  assert.equal(r.codeOk, true);
+  assert.equal(r.sheetId, c.desc.sheet.id);
+  assert.ok(cornerError(r.corners, c.truth.corners) < 2, JSON.stringify(r.corners));
+  // With the decoy's quad tried first, the code does not read there and the next quad is taken.
+  const s = findSheet(c.photo, gray, [c.desc.sheet], { found: byArea });
+  assert.equal(s.codeOk, true);
+  assert.ok(cornerError(s.corners, c.truth.corners) < 2);
 });

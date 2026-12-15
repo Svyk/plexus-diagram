@@ -1039,3 +1039,21 @@ export function markScores(result, desc, kinds = null) {
   const spurious = stands.filter((v) => v === null).length;
   return { classN, classOk, classAcc: classN ? classOk / classN : 1, arrowN, arrowOk, arrowEnds: arrowN ? arrowOk / arrowN : 1, anchorN, anchorOk, anchors: anchorN ? anchorOk / anchorN : 1, rowsN, rowsOk, rows: rowsN ? rowsOk / rowsN : 1, spurious, confusion };
 }
+
+// A finder-like pattern painted straight into a photo (L4-5 decoys): a white quiet zone two modules wide, then the
+// 7-module square, its white ring and its 3-module core, centred on (cx, cy) photo px with modules of m px.
+export function paintFinder(photo, cx, cy, m) {
+  const { width: W, height: H, data } = photo;
+  const box = (half, v) => {
+    for (let y = Math.max(0, Math.round(cy - half)); y < Math.min(H, Math.round(cy + half)); y += 1) {
+      for (let x = Math.max(0, Math.round(cx - half)); x < Math.min(W, Math.round(cx + half)); x += 1) {
+        const k = (y * W + x) * 4;
+        data[k] = v; data[k + 1] = v; data[k + 2] = v;
+      }
+    }
+  };
+  box(5.5 * m, 235);
+  box(3.5 * m, 25);
+  box(2.5 * m, 235);
+  box(1.5 * m, 25);
+}

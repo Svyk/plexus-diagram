@@ -259,8 +259,39 @@ export function binarize(gray, w, h, radius = Math.max(8, Math.round(Math.max(w,
   return bin;
 }
 
-// Find the four corner finders. img is an image, or pass opts.gray (a plane of img's size). Returns
-// { corners: [TL, TR, BR, BL] in image pixels, module (px), score 0..1, candidates } or null.
+// How well a quad of finders fits a sheet (L4-5): each side's length in modules (over the mean module of its two
+// finders, which perspective scales alike) against the sheet's finder spacing in modules, worst side, as a relative
+// error; the smaller of the two ways round (the photo may be turned). Infinity when no size is given.
+export function quadFit(q, sizes) {
+  let best = Infinity;
+  if (!sizes || !sizes.length) return best;
+  const side = (i) => {
+    const p = q[i];
+    const r = q[(i + 1) % 4];
+    return Math.hypot(p.x - r.x, p.y - r.y) / ((p.module + r.module) / 2);
+  };
+  const s = [0, 1, 2, 3].map(side);
+  for (const size of sizes) {
+    const c = markCenters(size);
+    const ex = (c[1].x - c[0].x) / MARK_LAYOUT.module;
+    const ey = (c[3].y - c[0].y) / MARK_LAYOUT.module;
+    for (const [a, b] of [[ex, ey], [ey, ex]]) {
+      const err = Math.max(Math.abs(s[0] / a - 1), Math.abs(s[2] / a - 1), Math.abs(s[1] / b - 1), Math.abs(s[3] / b - 1));
+      if (err < best) best = err;
+    }
+  }
+  return best;
+}
+
+// A quad fits a sheet size when every side is within this share of its length in modules.
+export const QUAD_FIT_LIMIT = 0.25;
+
+// Find the four corner finders. img is an image, or pass opts.gray (a plane of img's size); opts.sizes, the sheet
+// sizes being tried ({ w, h } in sheet units). Returns { corners: [TL, TR, BR, BL] in image pixels, module (px),
+// score 0..1, candidates, quads } or null. quads (L4-5) are the convex quads of consistent finders, best first, at
+// most six, as { corners, module, fit (quadFit), area }: with sizes, those that fit one (fit under QUAD_FIT_LIMIT)
+// come first, closest fit first, so a finder-like spot off the sheet that makes a larger quad is not taken over the
+// sheet's own; the rest (and every quad when no size is given) follow, largest first. corners is quads[0]'s.
 export function detectMarks(img, opts = {}) {
   const w = img.width;
   const h = img.height;
@@ -276,7 +307,7 @@ export function detectMarks(img, opts = {}) {
   const all = cluster(hits).filter((c) => c.hits >= 3 && c.module >= minModule).sort((a, b) => b.hits - a.hits);
   const cands = all.slice(0, 10);
   if (cands.length < 4) return null;
-  let best = null;
+  const quads = [];
   const n = cands.length;
   for (let a = 0; a < n; a += 1) for (let b = a + 1; b < n; b += 1) for (let c = b + 1; c < n; c += 1) for (let d = c + 1; d < n; d += 1) {
     const set = [cands[a], cands[b], cands[c], cands[d]];
@@ -298,15 +329,22 @@ export function detectMarks(img, opts = {}) {
       if (side < 60 || side > 300) bad = true;
     }
     if (bad) continue;
-    if (!best || area > best.area) best = { q, area, meanMod };
+    quads.push({ q, area, meanMod, fit: quadFit(q, opts.sizes) });
   }
-  if (!best) return null;
+  if (!quads.length) return null;
+  quads.sort((u, v) => {
+    const fu = u.fit < QUAD_FIT_LIMIT, fv = v.fit < QUAD_FIT_LIMIT;
+    if (fu !== fv) return fu ? -1 : 1;
+    return fu ? u.fit - v.fit : v.area - u.area;
+  });
+  const best = quads[0];
   const score = best.q.reduce((s, p) => s + Math.min(1, p.hits / (3 * p.module)), 0) / 4;
   return {
     corners: best.q.map((p) => ({ x: p.x, y: p.y })),
     module: best.meanMod,
     score,
     candidates: all.length,
+    quads: quads.slice(0, 6).map((u) => ({ corners: u.q.map((p) => ({ x: p.x, y: p.y })), module: u.meanMod, fit: u.fit, area: u.area })),
   };
 }
 

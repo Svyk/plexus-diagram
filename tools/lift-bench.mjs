@@ -1,5 +1,6 @@
 // Lift bench: scores the lift core (src/model/lift) on seeded synthetic photos.
 // node tools/lift-bench.mjs [cases=40] [--unmarked=10] [--curl=10] [--poh=10] [--notes=20] [--long=2400] [--json]
+//   [--calib <dir>] [--calib-only]
 // Gates (spec P1.6): worst corner error under 3 px at 2400 px, mean pen ink IoU at least 0.80, mean highlight
 // span F1 at least 0.90. Pen IoU leaves out pixels within 2 px of print, where pen on print cannot be seen; the
 // full-mask IoU is printed beside it. The curl set (seeds 2001..) bends the paper 0.5 mm (a smooth non-affine warp) and is
@@ -9,8 +10,11 @@
 // passage by an arrow), the share of true marks lifted as one mark of the right kind, of arrow ends joined to the
 // right mark (or to none), and of notes anchored to the right passage (or to none). Gates: each at least 0.85.
 // Note rows (L4-2, not gated): the share of notes lifted as notes with as many handwriting rows as were written.
+// Calib (L4-5..8, not gated): `--calib <dir>` adds the generated photo set (tools/lift-calib.mjs), one line per photo;
+// skipped when the folder or ImageMagick is missing. `--calib-only` runs that set alone.
 
 import { liftPhoto } from "../src/model/lift/index.js";
+import { calibAvailable, calibLine, runCalib } from "./lift-calib.mjs";
 import { apply } from "../src/model/lift/homography.js";
 import { cornerError, highlightF1, makeCase, markScores, maskIoU, maskPR, printMask, renderPenMask, strokesMask } from "../test/fixtures/lift-synth.js";
 
@@ -27,6 +31,19 @@ const notesCases = flag("notes", 20);
 const CURL = 0.5;
 const long = flag("long", 2400);
 const json = args.includes("--json");
+const calibArg = args.findIndex((a) => a === "--calib" || a.startsWith("--calib="));
+const calibDir = calibArg < 0 ? "" : args[calibArg].includes("=") ? args[calibArg].split("=")[1] : args[calibArg + 1] || "";
+let calib = null;
+if (calibDir) {
+  if (calibAvailable(calibDir)) {
+    calib = await runCalib(calibDir);
+    if (!json) for (const r of calib) console.log(`calib ${calibLine(r)}`);
+  } else if (!json) console.log(`calib: ${calibDir} (or magick) missing, skipped`);
+}
+if (args.includes("--calib-only")) {
+  if (json) console.log(JSON.stringify({ calib }, null, 2));
+  process.exit(0);
+}
 
 const mean = (xs) => (xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : NaN);
 const f3 = (v) => (Number.isFinite(v) ? v.toFixed(3) : "n/a");
@@ -153,7 +170,7 @@ const gates = {
   anchors: markAll.anchors >= 0.85,
 };
 if (json) {
-  console.log(JSON.stringify({ marked: a, unmarked: b, curl: cOn, curlNoField: cOff, penOverHighlight: pOn, notes: nOn, marks: markAll, gates }, null, 2));
+  console.log(JSON.stringify({ marked: a, unmarked: b, curl: cOn, curlNoField: cOff, penOverHighlight: pOn, notes: nOn, marks: markAll, gates, calib }, null, 2));
 } else {
   for (const s of [a, b, cOn, cOff, pOn, nOn].filter(Boolean)) {
     console.log(`\n${s.label}: ${s.cases} cases, ${s.failed} failed, code read ${s.codeOk}`);

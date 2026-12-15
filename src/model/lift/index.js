@@ -34,22 +34,28 @@ function sizeList(sheetSize) {
   return out;
 }
 
-// The printed marks and code on a shrunk photo: the finders, then each sheet size and each of four turns until the
-// code reads. Returns { markScore, corners (work px, TL TR BR BL in sheet order when the code read), sheet, H (sheet
-// units to work px), sheetId, codeOk } or null when no finders were found.
-function findSheet(work, gray, sizes) {
-  const found = detectMarks(work, { gray });
+// The printed marks and code on a shrunk photo (the marks step of liftPhoto and probeMarks): the finders, then for
+// each quad of them, best first (L4-5: a quad that fits a size being tried before a larger one that does not), each
+// size and each of four turns until the code reads. opts.found: a detectMarks result to use. Returns { markScore,
+// corners (work px, TL TR BR BL in sheet order when the code read), sheet, H (sheet units to work px), sheetId, codeOk }
+// or null when no finders were found; when no code reads, the best quad and the first size.
+export function findSheet(work, gray, sizes, opts = {}) {
+  const found = opts.found || detectMarks(work, { gray, sizes });
   if (!found) return null;
-  for (const size of sizes) {
-    for (let r = 0; r < 4; r += 1) {
-      const dst = [0, 1, 2, 3].map((k) => found.corners[(k + r) % 4]);
-      const H = homographyFrom4(markCenters(size), dst);
-      if (!H) continue;
-      const code = readSheetCode(work, H, size, { gray });
-      if (code.ok) return { markScore: found.score, corners: dst, sheet: size, H, sheetId: code.id, codeOk: true };
+  const quads = found.quads && found.quads.length ? found.quads : [{ corners: found.corners }];
+  for (const quad of quads) {
+    for (const size of sizes) {
+      for (let r = 0; r < 4; r += 1) {
+        const dst = [0, 1, 2, 3].map((k) => quad.corners[(k + r) % 4]);
+        const H = homographyFrom4(markCenters(size), dst);
+        if (!H) continue;
+        const code = readSheetCode(work, H, size, { gray });
+        if (code.ok) return { markScore: found.score, corners: dst, sheet: size, H, sheetId: code.id, codeOk: true };
+      }
     }
   }
-  return { markScore: found.score, corners: found.corners, sheet: sizes[0], H: homographyFrom4(markCenters(sizes[0]), found.corners), sheetId: 0, codeOk: false };
+  const corners = quads[0].corners;
+  return { markScore: found.score, corners, sheet: sizes[0], H: homographyFrom4(markCenters(sizes[0]), corners), sheetId: 0, codeOk: false };
 }
 
 // A quick look at an image before a full lift (L4-4: a host's "Lift onto board?" prompt on drop): the marks and the

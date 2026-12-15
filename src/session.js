@@ -7,7 +7,7 @@ import { SHEET_CONTAINER, SHEET_TYPE } from "./model/sheet-block.js";
 
 // Poster P4: a sheet record lists at most this many lifted marks (roam-plexus uses the same cap).
 const LIFT_CAP = 4000;
-import { clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
+import { PIN_REFS_PULL, clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
@@ -3922,7 +3922,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
   // Reads the PDF block's region children. One group: the caller is already inside runParsed. clipping: the pin is for
   // a clipping card, so an old {{[[plexus-region]]}} pin (one a clipping cannot draw) is never reused.
-  async function writePdfPin(spec, { clipping = false } = {}) {
+  async function writePdfPin(spec, { clipping = false, skip = "" } = {}) {
     const created = [];
     if (!spec?.pdfUid || !Array.isArray(spec.frac)) return { uid: "", reused: false, created };
     let kids = [];
@@ -3940,6 +3940,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const region = parseRegion(child?.string || "");
         if (!region) continue;
         if (clipping && !clippingOfString(child?.string || "")) continue;
+        if (skip && child?.uid === skip) continue;
         if (child?.uid) region.uid = child.uid;
         regions.push(region);
       }
@@ -3970,6 +3971,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (step.role === "pin") pinUid = id || pinUid;
     }
     return { uid: pinUid, reused: false, created };
+  }
+  // True when a block other than cardUid refers to the pin (one bounded read). A read that fails counts as shared:
+  // the pin is then never rewritten.
+  function pinSharedWith(pinUid, cardUid) {
+    let node = null;
+    try { node = host.pullEntity?.(PIN_REFS_PULL, pinUid) || null; } catch { node = null; }
+    if (!node) return true;
+    const refs = Array.isArray(node[":block/_refs"]) ? node[":block/_refs"] : [];
+    return refs.some((r) => r?.[":block/uid"] !== cardUid);
   }
   async function citePin(parentUid, pin) {
     if (!parentUid || !pin) return "";
@@ -4643,12 +4653,24 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
-    // A clipping's handles rewrite the pin's rectangle and the card's size together.
+    // A clipping's handles rewrite the pin's rectangle and the card's size together. A pin another block refers to
+    // (a second clipping, a quote card's source) is left as it is: this card gets a pin of its own, in the same undo step.
     reshapeClipping({ cardUid, pinUid, frac, w, h } = {}) {
       if (!board?.items.has(cardUid)) return Promise.resolve(undefined);
       let region = null;
       try { region = parseRegion(host.blockString?.(pinUid) || ""); } catch { region = null; }
       if (region?.kind !== "pdf" || !Array.isArray(frac)) return Promise.resolve(undefined);
+      if (pinSharedWith(pinUid, cardUid)) {
+        if (destroyed || gone) return Promise.resolve(undefined);
+        return runParsed(async () => {
+          const made = await writePdfPin({ pdfUid: region.drawingUid, page: region.pg, frac, caption: region.caption || "" }, { clipping: true, skip: pinUid });
+          if (!made.uid) return { ok: false, reason: "no-pin" };
+          await host.updateString(cardUid, `((${made.uid}))`);
+          await host.updateProps(cardUid, itemPlexus(cardUid, { w, h }));
+          repull();
+          return { ok: true, uid: cardUid, pinUid: made.uid };
+        });
+      }
       const string = serializeRegion({ ...region, f: frac });
       return txn((t) => {
         t.string(pinUid, string);

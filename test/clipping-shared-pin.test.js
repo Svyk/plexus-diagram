@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
-import { clippingOfString } from "../src/model/clipping.js";
+import { clippingOfString, PIN_REFS_PULL } from "../src/model/clipping.js";
 import { parseRegion } from "../src/model/regions.js";
 import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
@@ -37,3 +37,27 @@ test("CH-2: a clipping over an old-format pin gets a pin it can draw", async () 
   assert.equal(fake.block("oldpin").string, "{{[[plexus-region]]: k=pdf d=pdf1 pg=6 f=0.1,0.2,0.3,0.1}} Osmotic water flow", "the old pin is untouched");
 });
 
+test("CH-3: reshaping one of two clippings that share a pin gives that card its own pin; the shared one stays", async () => {
+  const { fake, host, session } = setup();
+  const a = await session.makeClipping({ pin, pageSize, x: 0, y: 0 });
+  const b = await session.makeClipping({ pin, pageSize, x: 400, y: 0 });
+  assert.equal(a.pinUid, b.pinUid, "the same paragraph clipped twice shares one pin");
+  const shared = fake.block(a.pinUid).string;
+  const res = await session.reshapeClipping({ cardUid: a.uid, pinUid: a.pinUid, frac: [0.1, 0.2, 0.3, 0.25], w: 360, h: 300 });
+  assert.equal(res.ok, true);
+  assert.equal(fake.block(a.pinUid).string, shared, "the shared pin is not rewritten");
+  assert.equal(fake.block(b.uid).string, `((${a.pinUid}))`, "the other clipping still shows it");
+  assert.notEqual(res.pinUid, a.pinUid);
+  assert.equal(fake.block(a.uid).string, `((${res.pinUid}))`);
+  assert.deepEqual(parseRegion(fake.block(res.pinUid).string).f, [0.1, 0.2, 0.3, 0.25]);
+  assert.equal(fake.props(a.uid).plexus.h, 300);
+  assert.equal(host.stats.lastAction.writes, 3, "the new pin, the card's ref and its size: one undo step");
+  // Now the card's own pin: a reshape rewrites it in place.
+  await session.reshapeClipping({ cardUid: a.uid, pinUid: res.pinUid, frac: [0.1, 0.2, 0.3, 0.3], w: 360, h: 360 });
+  assert.deepEqual(parseRegion(fake.block(res.pinUid).string).f, [0.1, 0.2, 0.3, 0.3]);
+  assert.equal(fake.block(a.pinUid).string, shared);
+});
+
+test("CH-3: the read of who refers to a pin is bounded", () => {
+  assert.match(PIN_REFS_PULL, /\(limit :block\/_refs 3\)/);
+});

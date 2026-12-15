@@ -4,6 +4,7 @@
 import { HOME_PULL, REFS_PULL } from "../../src/model/arrow-home.js";
 import { ATLAS_LIST_PULL, ATLAS_ROW_PULL } from "../../src/host/roam.js";
 import { MOVE_READ_PULL } from "../../src/model/atlas-actions.js";
+import { PIN_REFS_PULL } from "../../src/model/clipping.js";
 
 const colonKeys = (v) => {
   if (Array.isArray(v)) return v.map(colonKeys);
@@ -449,6 +450,13 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
     // A PXD-9 tree read asks a placed card's ancestors by this exact pattern.
     if (out && String(pattern) === "[:block/uid {:block/parents [:block/uid]}]") {
       out[":block/parents"] = topUid(out[":block/uid"]).slice(1).map((u) => ({ ":block/uid": u }));
+    }
+    // The blocks that refer to a clipping's pin, at most three (session.reshapeClipping). Same exact-pattern rule.
+    if (out && String(pattern) === PIN_REFS_PULL) {
+      const uid = out[":block/uid"];
+      const refs = [];
+      for (const b of blocks.values()) if (refs.length < 3 && String(b.string ?? "").includes(`((${uid}))`)) refs.push({ ":block/uid": b.uid });
+      if (refs.length) out[":block/_refs"] = refs;
     }
     // Arrows that mention a card, for the quiet badge on a nested board. Same exact-pattern rule.
     if (out && String(pattern) === REFS_PULL) {

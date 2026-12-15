@@ -30,6 +30,9 @@ export function clipRect(frac) {
 
 export const fracOf = (rect) => [round(rect.x), round(rect.y), round(rect.w), round(rect.h)];
 
+// Who refers to a pin, at most three blocks (one is the clipping card itself): a reshape asks before it rewrites the pin.
+export const PIN_REFS_PULL = "[:block/uid {(limit :block/_refs 3) [:block/uid]}]";
+
 // The clipping a card's referenced block describes, or null. The string test first: this runs on card paints.
 export function clippingOfString(string) {
   if (typeof string !== "string" || !string.includes("plexus-pin")) return null;

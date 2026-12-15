@@ -1,8 +1,9 @@
 // Lift bench: scores the lift core (src/model/lift) on seeded synthetic photos.
-// node tools/lift-bench.mjs [cases=40] [--unmarked=10] [--long=2400] [--json]
+// node tools/lift-bench.mjs [cases=40] [--unmarked=10] [--curl=10] [--long=2400] [--json]
 // Gates (spec P1.6): worst corner error under 3 px at 2400 px, mean pen ink IoU at least 0.80, mean highlight
 // span F1 at least 0.90. Pen IoU leaves out pixels within 2 px of print, where pen on print cannot be seen; the
-// full-mask IoU is printed beside it.
+// full-mask IoU is printed beside it. The curl set (seeds 2001..) bends the paper 0.5 mm (a smooth non-affine warp) and is
+// scored with the local shift field on and off.
 
 import { liftPhoto } from "../src/model/lift/index.js";
 import { apply } from "../src/model/lift/homography.js";
@@ -15,15 +16,17 @@ const flag = (name, def) => {
 };
 const cases = Number(args.find((a) => /^\d+$/.test(a)) || 40);
 const unmarked = flag("unmarked", 10);
+const curlCases = flag("curl", 10);
+const CURL = 0.5;
 const long = flag("long", 2400);
 const json = args.includes("--json");
 
 const mean = (xs) => (xs.length ? xs.reduce((s, v) => s + v, 0) / xs.length : NaN);
 const f3 = (v) => (Number.isFinite(v) ? v.toFixed(3) : "n/a");
 
-async function score(seed, marks) {
-  const c = makeCase(seed, { marks, long });
-  const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
+async function score(seed, marks, extra = {}) {
+  const c = makeCase(seed, { marks, long, curl: extra.curl || 0 });
+  const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet, ...(extra.lift || {}) });
   if (!r.ok) return { seed, ok: false, reason: r.reason };
   const { w, h } = r.size;
   const truthPen = renderPenMask(c.desc, w, h);
@@ -83,17 +86,28 @@ for (let seed = 1001; seed <= 1000 + unmarked; seed += 1) {
   plain.push(row);
   if (!json) console.log(`unmarked ${seed} ${row.ok ? `page ${f3(row.page)} pen ${f3(row.penIoU)} hl ${f3(row.hlF1)} residual ${f3(row.residual)}` : `failed ${row.reason}`}`);
 }
+const curled = [];
+const curledFlat = [];
+for (let seed = 2001; seed <= 2000 + curlCases; seed += 1) {
+  const on = await score(seed, true, { curl: CURL });
+  const off = await score(seed, true, { curl: CURL, lift: { field: false } });
+  curled.push(on);
+  curledFlat.push(off);
+  if (!json) console.log(`curl ${seed} field on pen ${f3(on.penIoU)} stroke ${f3(on.strokeIoU)} hl ${f3(on.hlF1)} | off pen ${f3(off.penIoU)} stroke ${f3(off.strokeIoU)} hl ${f3(off.hlF1)}`);
+}
 const a = summary(marked, "marked");
 const b = plain.length ? summary(plain, "unmarked") : null;
+const cOn = curled.length ? summary(curled, "curl, field on") : null;
+const cOff = curledFlat.length ? summary(curledFlat, "curl, field off") : null;
 const gates = {
   corner: a.cornerMax < 3,
   penIoU: a.penIoU >= 0.8,
   hlF1: a.hlF1 >= 0.9,
 };
 if (json) {
-  console.log(JSON.stringify({ marked: a, unmarked: b, gates }, null, 2));
+  console.log(JSON.stringify({ marked: a, unmarked: b, curl: cOn, curlNoField: cOff, gates }, null, 2));
 } else {
-  for (const s of [a, b].filter(Boolean)) {
+  for (const s of [a, b, cOn, cOff].filter(Boolean)) {
     console.log(`\n${s.label}: ${s.cases} cases, ${s.failed} failed, code read ${s.codeOk}`);
     console.log(`  corner error max ${f3(s.cornerMax)} px, mean ${f3(s.cornerMean)} px; page corner max ${f3(s.pageMax)} px`);
     console.log(`  pen ink IoU mean ${f3(s.penIoU)} (min ${f3(s.penIoUMin)}), full mask ${f3(s.penIoUFull)}; stroke IoU ${f3(s.strokeIoU)}`);

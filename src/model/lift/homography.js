@@ -116,19 +116,34 @@ export function rescale(H, sIn, sOut) {
 }
 
 // Bilinear warp. H maps output coordinates to input coordinates. Outside the input reads transparent white.
-export function warp(img, H, outW, outH) {
+// rowShift (optional) is a local displacement before H: rowShift(y, dx, dy) fills the shifts of output row y (pixels),
+// so output pixel (x, y) reads the input at H(x + 0.5 + dx[x], y + 0.5 + dy[x]).
+export function warp(img, H, outW, outH, rowShift = null) {
   const { width: w, height: h, data } = img;
   const out = new Uint8ClampedArray(outW * outH * 4);
   const [a, b, c, d, e, f, g, hh, i] = H;
+  const sdx = rowShift ? new Float32Array(outW) : null;
+  const sdy = rowShift ? new Float32Array(outW) : null;
   for (let y = 0; y < outH; y += 1) {
     const yc = y + 0.5;
     let X = a * 0.5 + b * yc + c;
     let Y = d * 0.5 + e * yc + f;
     let W = g * 0.5 + hh * yc + i;
     let o = y * outW * 4;
+    if (rowShift) rowShift(y, sdx, sdy);
     for (let x = 0; x < outW; x += 1, X += a, Y += d, W += g, o += 4) {
-      const u = X / W - 0.5;
-      const v = Y / W - 0.5;
+      let u;
+      let v;
+      if (rowShift) {
+        const qx = x + 0.5 + sdx[x];
+        const qy = yc + sdy[x];
+        const Wq = g * qx + hh * qy + i;
+        u = (a * qx + b * qy + c) / Wq - 0.5;
+        v = (d * qx + e * qy + f) / Wq - 0.5;
+      } else {
+        u = X / W - 0.5;
+        v = Y / W - 0.5;
+      }
       if (!(u > -1 && v > -1 && u < w && v < h)) {
         out[o] = 255; out[o + 1] = 255; out[o + 2] = 255; out[o + 3] = 0;
         continue;

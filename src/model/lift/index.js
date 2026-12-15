@@ -9,7 +9,7 @@
 import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from "./homography.js";
 import { detectMarks, markCenters, markRects, readSheetCode } from "./marks.js";
 import { toGray, resizeArea } from "./raster.js";
-import { affineToH, refineRegistration } from "./register.js";
+import { affineToH, alignmentResidual, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT } from "./register.js";
 import { flattenLighting, inkMask } from "./separate.js";
 import { highlightRects, textLines, vectorizePen } from "./vectorize.js";
 
@@ -144,6 +144,34 @@ export async function liftPhoto(photo, opts = {}) {
     flat = flattenLighting(warped);
   }
   lap("register");
+  // Local correction: a smooth shift field over patches (paper curl), measured twice: the second pass on the photo
+  // already re-warped by the first. Off with opts.field === false; opts.fieldPasses (2).
+  let field = null;
+  let residual = registration.residual;
+  if (opts.field !== false) {
+    const fopts = opts.field || {};
+    const origGrad = gradientMagnitude(origGray, W, Hh);
+    field = localField(toGray(flat), origGray, W, Hh, { ...fopts, originalGrad: origGrad });
+    if (!field.ok) {
+      timings.total = Math.round((now() - start) * 10) / 10;
+      return { ok: false, reason: "could not line up", marked, sheetId, codeOk, sheet: { w: sheet.w, h: sheet.h }, corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })), registration, field, timings };
+    }
+    if (field.spread > 0.2) {
+      const shift = (y, dxRow, dyRow) => fieldRow(field, y, dxRow, dyRow);
+      warped = warp(work, Hr, W, Hh, shift);
+      const passes = opts.fieldPasses ?? 2;
+      for (let pass = 1; pass < passes; pass += 1) {
+        const more = localField(toGray(warped), origGray, W, Hh, { ...fopts, patch: field.patch, search: 3, originalGrad: origGrad });
+        if (!more.ok) break;
+        for (let i = 0; i < field.dx.length; i += 1) { field.dx[i] += more.dx[i]; field.dy[i] += more.dy[i]; }
+        field.resid = more.resid;
+        warped = warp(work, Hr, W, Hh, shift);
+      }
+      flat = flattenLighting(warped);
+      residual = alignmentResidual(toGray(flat), origGrad, W, Hh);
+    }
+  }
+  lap("field");
 
   const ignore = marked
     ? markRects(sheet).map((r) => ({ x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy }))
@@ -160,7 +188,7 @@ export async function liftPhoto(photo, opts = {}) {
   timings.total = Math.round((now() - start) * 10) / 10;
   return {
     ok: true,
-    reason: registration.ok ? "" : "not-lined-up",
+    reason: residual <= REGISTER_LIMIT ? "" : "not-lined-up",
     marked,
     markScore,
     sheetId,
@@ -169,8 +197,9 @@ export async function liftPhoto(photo, opts = {}) {
     corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })),
     H: Hn,
     Hinv: invert(Hn),
-    residual: registration.residual,
+    residual,
     registration,
+    field,
     scale,
     size: { w: W, h: Hh },
     strokes,

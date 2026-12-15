@@ -27,6 +27,7 @@ const STALE = "stale";
 const STOP = "stop";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const BUSY_TEXT = "Reading the photo…";
+export const SUSPECT_TEXT = "The photo did not line up with the sheet. Check the result before you apply it.";
 const CORNER_TEXT = "Drag the four handles onto the paper corners, then Retry";
 
 // ---- one render at a time ----------------------------------------------------
@@ -486,8 +487,8 @@ export function openLift(ctx) {
     state.result = res;
     state.options = state.picked || state.guess || !res.codeOk ? pickOptions(records) : [];
     state.texts = keepNoteTexts(state.texts, marksOf(res));
-    state.corners = res.reason === "not-lined-up" || !res.marked ? res.corners : null;
-    state.status = res.reason === "not-lined-up" ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";
+    state.corners = res.suspect ? ((res.corners || []).length === 4 ? res.corners : defaultCorners()) : res.reason === "not-lined-up" || !res.marked ? res.corners : null;
+    state.status = res.suspect ? SUSPECT_TEXT : res.reason === "not-lined-up" ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";
     replan();
     state.busy = false;
     paint();

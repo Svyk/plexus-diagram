@@ -8,7 +8,7 @@ import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { sheetRecord, sheetsOnBoard, recordView } from "../src/model/print-sheet.js";
 import { FOREIGN_TEXT } from "../src/model/lift-apply.js";
-import { countsText, keepNoteTexts, openLift, originalCache, serialRenders } from "../src/view/lift-dialog.js";
+import { SUSPECT_TEXT, countsText, keepNoteTexts, openLift, originalCache, serialRenders } from "../src/view/lift-dialog.js";
 import { isTextEntryTarget } from "../src/view/cards.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -326,5 +326,27 @@ test("the lift gets this board's sheet ids; a guessed code shows the matched she
     assert.doesNotMatch(clean.el.querySelector(".pxd-lift-dialog__sheet").textContent, /partly/);
     clean.close();
     run.close();
+  } finally { restore(); }
+});
+
+test("a suspect result warns, keeps Apply enabled and shows the corner handles; a wide result needs no message", async () => {
+  const env = await setup();
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const corners = [{ x: 10, y: 10 }, { x: 390, y: 10 }, { x: 390, y: 510 }, { x: 10, y: 510 }];
+    const run = start(env, stub, { lift: fakeLift({ extra: { reason: "not-lined-up", suspect: true, corners } }) });
+    await run.ready;
+    assert.equal(SUSPECT_TEXT, "The photo did not line up with the sheet. Check the result before you apply it.");
+    assert.equal(run.el.querySelector(".pxd-lift-dialog__status").textContent, SUSPECT_TEXT);
+    assert.equal(run.el.querySelector(".pxd-lift-dialog__apply").disabled, false, "the ink is kept, Apply stays on");
+    assert.equal(run.el.querySelectorAll("[data-corner]").length, 4, "the corner handles show");
+    assert.equal(run.el.querySelector(".pxd-lift-dialog__retry").hidden, false);
+    run.close();
+    const wide = start(env, stub, { lift: fakeLift({ extra: { wide: true } }) });
+    await wide.ready;
+    assert.equal(wide.el.querySelector(".pxd-lift-dialog__status").textContent, "");
+    assert.equal(wide.el.querySelectorAll("[data-corner]").length, 0);
+    wide.close();
   } finally { restore(); }
 });

@@ -1,0 +1,22 @@
+/* Poster P4: the Lift a photo dialog. The photo shows at half opacity with the lifted marks drawn over it. */
+.pxd-lift-dialog .pxd-lift-dialog__card { max-width: min(760px, 94%); max-height: 92%; overflow: auto; }
+.pxd-lift-dialog__head { margin: 0 0 6px; font-weight: 600; color: var(--pxd-text, #1f2937); }
+.pxd-lift-dialog__sheet { margin: 0 0 6px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-lift-dialog__pick { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-lift-dialog__stage { position: relative; height: 46vh; margin: 0 0 8px; border: 1px solid var(--pxd-border, #d1d5db); border-radius: 6px; background: var(--pxd-surface, #ffffff); }
+.pxd-lift-dialog__photo { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; opacity: 0.5; }
+.pxd-lift-dialog__overlay { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.pxd-lift-dialog__stroke { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.pxd-lift-dialog__band { fill-opacity: 0.45; }
+.pxd-lift-dialog__done { opacity: 0.3; }
+.pxd-lift-dialog__quad { fill: none; stroke: var(--pxd-accent, #2563eb); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.pxd-lift-dialog__corner { fill: var(--pxd-accent, #2563eb); fill-opacity: 0.35; stroke: var(--pxd-accent, #2563eb); stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; }
+.pxd-lift-dialog__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 6px; font-size: 12px; color: var(--pxd-text, #1f2937); }
+.pxd-lift-dialog__toggle, .pxd-lift-dialog__strength { display: flex; align-items: center; gap: 4px; }
+.pxd-lift-dialog__notes { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px; }
+.pxd-lift-dialog__note { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-lift-dialog__note .pxd-input { flex: 1; min-width: 0; }
+.pxd-lift-dialog__counts { margin: 0 0 4px; font-size: 12px; color: var(--pxd-text, #1f2937); }
+.pxd-lift-dialog__status { min-height: 1.4em; margin: 0 0 8px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-lift-dialog__status--error { color: var(--pxd-danger, #b91c1c); }
+.pxd-lift-dialog--busy .pxd-lift-dialog__stage { opacity: 0.7; }

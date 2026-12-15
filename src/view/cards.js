@@ -184,7 +184,7 @@ export function isTextEntryTarget(target) {
   // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included. So is
   // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards. So is every
   // key in the Add panel's calendar (.pxd-lcal, R7 L2): arrows move between days.
-  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes, .pxd-lcal, .pxd-print-dialog");
+  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes, .pxd-lcal, .pxd-print-dialog, .pxd-lift-dialog");
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 
@@ -2719,6 +2719,8 @@ export function createItemRenderer({
     if (item.type !== "section" && item.fontSize) cls.push("pxd-fs");
     if (item.textColor) cls.push("pxd-has-textc");
     if (item.type === "text" && item.ink) cls.push("pxd-item--ink");
+    // Poster P4: what a lift wrote. The raw layer hides unless the board shows lifted ink; a band is translucent.
+    if (item.lift?.layer === "raw" || item.lift?.layer === "band") cls.push(`pxd-item--lift-${item.lift.layer}`);
     if (item.type === "text" && item.shape) cls.push("pxd-item--shape", `pxd-item--shape-${item.shape}`);
     else if (isSticky(item)) cls.push("pxd-item--sticky");
     else if (item.type === "text" && (item.fill || item.border)) cls.push("pxd-text-paint");

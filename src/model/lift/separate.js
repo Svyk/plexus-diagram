@@ -28,6 +28,7 @@ export const SEPARATE_DEFAULTS = Object.freeze({
   penMaxMm: 3, // pen marks are at most this thick; thicker dark ink is "other"
   inHighlight: 50, // inside a highlighter patch, ink must be this much darker than the patch
   highlightAlpha: 96,
+  restoreMm: 0.5, // neighbour restoration bridges gaps in pen strokes up to about twice this, in sheet units
 });
 
 const clamp255 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
@@ -354,13 +355,58 @@ export function inkMask(photoFlat, original, opts = {}) {
     coreSum[id * 5 + 3] += darker[i]; coreSum[id * 5 + 4] += 1;
   }
 
+  // Neighbour restoration (Nakai 2008, step 6): where pen crosses or touches print, the subtraction removed the ink
+  // over the print and the stroke breaks. Pixels the subtraction removed (dark in the photo, print in the window) come
+  // back when they sit in the pen mask's closing (gaps up to about twice opts.restoreMm across), or touch the pen
+  // and, for a coloured pen, share its hue (pen over black print reads black, so a gap is not hue-tested). They take the label of the pen they join; pixels that join no pen stay out.
+  const restored = o.restore === false ? null : new Uint8Array(n);
+  if (restored) {
+    const rr = Math.max(1, Math.round(scale * o.restoreMm));
+    const closed = erodeMask(dilateMask(penMask, w, h, rr), w, h, rr);
+    const ring = dilateMask(penMask, w, h, 1);
+    const list = [];
+    for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+      if (penMask[i] || otherMask[i] || ignore[i] || !(closed[i] || ring[i])) continue;
+      if (255 - Lf[i] <= o.margin || Le[i] >= 255 - o.margin) continue;
+      list.push(i);
+    }
+    const lab = pcc.labels;
+    let pending = list;
+    for (let pass = 0; pass < rr + 2 && pending.length; pass += 1) {
+      const next = [];
+      const took = [];
+      for (const i of pending) {
+        const x = i % w;
+        const j = (x > 0 && penMask[i - 1] && i - 1) || (x < w - 1 && penMask[i + 1] && i + 1) || (i >= w && penMask[i - w] && i - w) || (i + w < n && penMask[i + w] && i + w) || -1;
+        if (j < 0) { next.push(i); continue; }
+        const id = lab[j];
+        const c = coreSum[id * 5 + 4];
+        if (c && !closed[i]) {
+          const cr = coreSum[id * 5] / c, cg = coreSum[id * 5 + 1] / c, cb = coreSum[id * 5 + 2] / c;
+          if (Math.max(cr, cg, cb) - Math.min(cr, cg, cb) > 40) {
+            const k = i * 4;
+            const pr = fd[k], pg = fd[k + 1], pb = fd[k + 2];
+            const d0 = Math.abs(hueOf([pr, pg, pb]) - hueOf([cr, cg, cb]));
+            if (Math.max(pr, pg, pb) - Math.min(pr, pg, pb) < 20 || Math.min(d0, 360 - d0) > 40) continue;
+          }
+        }
+        took.push([i, id]);
+      }
+      for (const [i, id] of took) { penMask[i] = 1; keepInk[i] = 1; lab[i] = id; restored[i] = 1; }
+      pending = next;
+    }
+  }
+
   const inkLayer = new Uint8ClampedArray(n * 4);
   const highlightMasks = new Map();
   for (let i = 0, k = 0; i < n; i += 1, k += 4) {
     if (keepInk[i]) {
       const id = pcc.labels[i];
       const c = coreSum[id * 5 + 4] || 1;
-      if (otherMask[i]) {
+      if (restored && restored[i]) {
+        inkLayer[k] = coreSum[id * 5] / c; inkLayer[k + 1] = coreSum[id * 5 + 1] / c; inkLayer[k + 2] = coreSum[id * 5 + 2] / c;
+        inkLayer[k + 3] = clamp255(255 - Lf[i]);
+      } else if (otherMask[i]) {
         inkLayer[k] = fd[k]; inkLayer[k + 1] = fd[k + 1]; inkLayer[k + 2] = fd[k + 2]; inkLayer[k + 3] = 255;
       } else {
         inkLayer[k] = coreSum[id * 5] / c;
@@ -387,5 +433,5 @@ export function inkMask(photoFlat, original, opts = {}) {
     for (let i = 0; i < n; i += 1) area += mask[i];
     highlights.push({ color: name, mask, area });
   }
-  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker };
+  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker, restored };
 }

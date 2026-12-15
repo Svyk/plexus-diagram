@@ -65,7 +65,9 @@ export function matchEdgeScale(P, O) {
     if (O[i] > 1) { count += 1; sumO += O[i]; }
     if (P[i] > maxP) maxP = P[i];
   }
-  if (!count || !(maxP > 0)) return 1;
+  // A page dense with print needs no matching (both means are set by the print), and ink the original lacks (pen
+  // over highlighter) would skew the photo's strongest pixels: only a sparse original is matched.
+  if (!count || !(maxP > 0) || count >= SPARSE_EDGES * n) return 1;
   const BINS = 2048;
   const hist = new Float64Array(BINS);
   const sums = new Float64Array(BINS);

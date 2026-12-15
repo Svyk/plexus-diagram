@@ -30,15 +30,26 @@ test("the generator's sparse sheet is a ruled table strip and nothing else", () 
 });
 
 test("edge scales: a sparse original comes down to page-of-text scale and the photo is matched to it", () => {
-  const O = new Float32Array(100).fill(0);
+  const O = new Float32Array(200).fill(0);
   for (let i = 0; i < 4; i += 1) O[i * 10] = 25;
   const k = scaleOriginalEdges(O);
   assert.ok(Math.abs(O[0] - 7) < 1e-4 && Math.abs(k - 7 / 25) < 1e-6);
-  const P = new Float32Array(100).fill(0.8);
+  const P = new Float32Array(200).fill(0.8);
   for (let i = 0; i < 4; i += 1) P[i * 10 + 1] = 3.5;
   const g = matchEdgeScale(P, O);
   assert.ok(Math.abs(g - 2) < 1e-3, `gain ${g}`);
   assert.ok(Math.abs(P[1] - 7) < 1e-3);
+});
+
+test("a page dense with print is not matched: ink the original lacks would set the photo's gain", () => {
+  const O = new Float32Array(200).fill(0.5);
+  for (let i = 0; i < 40; i += 1) O[i * 5] = 4;
+  const P = new Float32Array(200).fill(0.5);
+  for (let i = 0; i < 40; i += 1) P[i * 5] = 4;
+  for (let i = 0; i < 10; i += 1) P[i * 5 + 2] = 30;
+  const before = P.slice();
+  assert.equal(matchEdgeScale(P, O), 1);
+  assert.deepEqual(P, before);
 });
 
 test("a lined-up sparse sheet does not warn; the same photo against a shifted original does", async () => {

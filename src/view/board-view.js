@@ -18,6 +18,7 @@ import { addedToast, belowHeader, clearLanding, dropOutcome, gridLayout, landing
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
+import { createQuietAnims } from "./quiet-anims.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, parseLoneImage, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
@@ -1552,6 +1553,9 @@ function buildBoardView(onFail, {
   let disposing = false;
   let released = false;
   let gesturing = false;
+  let quiet = null; // W7 Q1 (quietAnims): endless animations that cannot be seen are paused (src/view/quiet-anims.js)
+  let gestureHeld = false;
+  let zoomAnimLive = false;
   let isFullscreen = false;
   let pointerInside = Boolean(mountEl?.matches?.(":hover"));
   let suppressClick = false;
@@ -5345,7 +5349,7 @@ function buildBoardView(onFail, {
   };
   const clearZoomAnim = () => {
     if (zoomOff) { zoomOff(); zoomOff = null; }
-    setRootFlag("zooming", false);
+    setZooming(false);
     dropZoomLayer();
   };
   const armZoomAnim = () => {
@@ -5353,11 +5357,11 @@ function buildBoardView(onFail, {
     if (zoomOff) { zoomOff(); zoomOff = null; }
     // E3: never start a zoom transition while first-open or settle slices are still attaching on the main thread.
     if (ms <= 0 || edgeSlicing || slicing || queuedOverview()) {
-      setRootFlag("zooming", false);
+      setZooming(false);
       dropZoomLayer();
       return;
     }
-    setRootFlag("zooming", true);
+    setZooming(true);
     zoomLayerWait?.();
     zoomLayerWait = null;
     if (!zoomLayer) {
@@ -5367,7 +5371,7 @@ function buildBoardView(onFail, {
     zoomOff = timers.later(() => {
       zoomOff = null;
       if (disposed) return;
-      setRootFlag("zooming", false);
+      setZooming(false);
       releaseZoomLayerSoon();
     }, ms);
   };
@@ -5485,6 +5489,7 @@ function buildBoardView(onFail, {
     paintInvZoom();
     // A tier held through a big-board gesture flips here, with what the frame-time flip does besides painting.
     if (tier !== was) {
+      quiet?.sweepSoon();
       pdfFlip?.setLod?.(tier);
       // WS10: the dock only changes on the overview tier (chrome.css hides its buttons there), so a detail/map flip
       // does not lay it out again.
@@ -5765,6 +5770,30 @@ function buildBoardView(onFail, {
     edgesR.endDrag(b ? { board: b, rects: paintRects(), zoom: vp.zoom } : null);
   };
   const bgHoldKey = {};
+  // W7 Q1 (quietAnims): the board's endless CSS animations (another extension's task checkbox spins) that cannot be
+  // seen stop ticking. Busy: a gesture or wheel burst, an armed zoom animation, a settle (its timer or its parts).
+  // The box is read fresh at the sweep (an idle slot, layout clean): the cached rootRect goes stale when the Roam page
+  // scrolls under the board, and a stale box would keep a seen checkbox frozen.
+  if (notedSpeedFlags().quietAnims !== false) quiet = createQuietAnims({ root, win, boardRect: () => root.getBoundingClientRect(), isBusy: () => gesturing || wheelLayer || Boolean(zoomOff) || Boolean(settleTimer) || settleLive, schedule: (fn) => timers.bgIdle(fn, "quiet-anims") });
+  // The background hold opening is a gesture's start: pause them all. Its close asks a sweep (a click that moved
+  // nothing has no settle to ask one).
+  function syncGestureHold(on) {
+    if (on === gestureHeld) return;
+    gestureHeld = on;
+    if (on) quiet?.hush();
+    else quiet?.sweepSoon();
+  }
+  // The zoom animation (rail buttons, Fit) arming and clearing, with the root's zooming flag.
+  function setZooming(on) {
+    setRootFlag("zooming", on);
+    if (on === zoomAnimLive) return;
+    zoomAnimLive = on;
+    if (on) quiet?.hush();
+    else quiet?.sweepSoon();
+  }
+  // A card's own scroller can bring a paused checkbox into view without a settle.
+  let quietScroll = null;
+  if (quiet) listen(root, "scroll", () => { quietScroll?.(); quietScroll = timers.later(() => { quietScroll = null; quiet?.sweepSoon(); }, 300); }, { capture: true, passive: true });
   const gestureJobsOn = () => {
     try { return notedSpeedFlags().gestureJobs !== false; } catch { return true; }
   };
@@ -5780,6 +5809,7 @@ function buildBoardView(onFail, {
     try { itemsR.holdShells?.(hold); } catch { /* renderer */ }
     // E5: no background slice while a gesture or a wheel burst is open; the quiet after it starts at its settle.
     try { sharedBgBudget().hold(bgHoldKey, !disposed && !suspended && (gesturing || wheelLayer)); } catch { /* budget */ }
+    syncGestureHold(!disposed && !suspended && (gesturing || wheelLayer));
   };
   // "burst": every unattached item and edge (showUnderlay); "cover": only the overview-fast queue.
   let underlayKind = "";
@@ -6488,6 +6518,7 @@ function buildBoardView(onFail, {
     scheduleSharpCovers();
     considerCoverWarm();
     releaseZoomLayerSoon();
+    quiet?.sweepSoon();
     if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } }
   };
   // stepSettle on: the camera, the grid and the wheel layer end here. Level of detail, attach and content run in <=8ms
@@ -6532,6 +6563,7 @@ function buildBoardView(onFail, {
       () => scheduleSharpCovers(),
       () => considerCoverWarm(),
       () => releaseZoomLayerSoon(),
+      () => quiet?.sweepSoon(),
       () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
     ]);
     // The edge slice is queued inside the parts above. This render has to follow it, or it parks every far edge.
@@ -13260,6 +13292,7 @@ function buildBoardView(onFail, {
             () => considerCoverWarm(),
             () => scheduleSharpCovers(),
             () => releaseZoomLayerSoon(),
+            () => quiet?.sweepSoon(),
             () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
           ]);
           schedule();
@@ -18137,6 +18170,10 @@ function buildBoardView(onFail, {
     underlayStats() {
       return { ...underlay.stats(), cover: { ...coverStats } };
     },
+    // W7 Q1 probe: the quiet animations' counters (null with the flag off).
+    quietAnims() {
+      return quiet ? quiet.stats() : null;
+    },
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {
       return { budgets: sliceLog.slice(), shells: sliceShells };
@@ -18181,6 +18218,7 @@ function buildBoardView(onFail, {
       inputProfile?.dispose();
       inputProfile = null;
       try { sharedBgBudget().hold(bgHoldKey, false); } catch { /* budget */ }
+      try { quietScroll?.(); quiet?.dispose(); } catch { /* gone */ } quiet = null;
       sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
       if (pdfTitleJob) { const stop = pdfTitleJob; pdfTitleJob = null; stop(); }
       if (coverJob) { const stop = coverJob; coverJob = null; stop(); }

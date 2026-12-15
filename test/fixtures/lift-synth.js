@@ -565,8 +565,15 @@ export function renderSheet(desc, W, H, parts = {}) {
     const bits = encodeSheetCode(desc.sheet.id).slice();
     // A damaged code (a smudge or a fold over one cell) for the codeOk-false cases.
     if (Number.isInteger(p.codeFlip)) bits[p.codeFlip] = bits[p.codeFlip] ? 0 : 1;
-    codeCells(desc.sheet).forEach((cell, i) => {
-      if (bits[i]) compositeRect(data, W, H, sx, sy, [cell.x, cell.y, cell.w, cell.h], [0, 0, 0], 1);
+    // A strip drifted off the finders' middle line (opts.codeShift { dx, dyL, dyR } sheet units), as the generated
+    // calibration photos draw it.
+    const shift = p.codeShift || null;
+    const cellsAll = codeCells(desc.sheet);
+    cellsAll.forEach((cell, i) => {
+      const f = i / (cellsAll.length - 1);
+      const dx = shift ? shift.dx || 0 : 0;
+      const dy = shift ? (shift.dyL || 0) + ((shift.dyR || 0) - (shift.dyL || 0)) * f : 0;
+      if (bits[i]) compositeRect(data, W, H, sx, sy, [cell.x + dx, cell.y + dy, cell.w, cell.h], [0, 0, 0], 1);
     });
   }
   const out = new Uint8ClampedArray(W * H * 4);
@@ -775,7 +782,7 @@ export function makePhoto(desc, opts = {}) {
   const sR = Math.min(16, pxPerMm * 1.3);
   const sheetW = Math.round(w * sR);
   const sheetH = Math.round(h * sR);
-  const sheetImg = renderSheet(desc, sheetW, sheetH, { marks: opts.marks !== false, codeFlip: opts.codeFlip });
+  const sheetImg = renderSheet(desc, sheetW, sheetH, { marks: opts.marks !== false, codeFlip: opts.codeFlip, codeShift: opts.codeShift });
   const sd = sheetImg.data;
   const { f, rot, T } = cam;
   const n = [rot[2], rot[5], rot[8]];

@@ -7,7 +7,7 @@
 // DOM or Roam.
 
 import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from "./homography.js";
-import { detectMarks, markCenters, markRects, readSheetCode } from "./marks.js";
+import { QUAD_FIT_LIMIT, detectMarks, markCenters, markRects, quadFit, readSheetCode, searchSheetCode } from "./marks.js";
 import { dilateMask, toGray, resizeArea } from "./raster.js";
 import { affineToH, alignmentCheck, alignmentResidual, edgeFraction, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT, scaleOriginalEdges, SHARP_LIMIT, SPARSE_EDGES } from "./register.js";
 import { flattenLighting, inkMask, matchOriginal, otherRegions, windowRadii } from "./separate.js";
@@ -36,36 +36,64 @@ function sizeList(sheetSize) {
 
 // The printed marks and code on a shrunk photo (the marks step of liftPhoto and probeMarks): the finders, then for
 // each quad of them, best first (L4-5: a quad that fits a size being tried before a larger one that does not), each
-// size and each of four turns until the code reads. opts.found: a detectMarks result to use. Returns { markScore,
-// corners (work px, TL TR BR BL in sheet order when the code read), sheet, H (sheet units to work px), sheetId, codeOk }
-// or null when no finders were found; when no code reads, the best quad and the first size.
+// size and each of four turns until the code reads. When none reads (L4-6), the first two quads are searched
+// (searchSheetCode) at each size and turn they fit; with opts.knownIds and still no read, a guess is taken (codeOk
+// false, codeGuess true). opts.found: a detectMarks result to use. Returns { markScore, corners (work px, TL TR BR BL
+// in sheet order when the code read or was guessed), sheet, H (sheet units to work px), sheetId, codeOk, codeGuess }
+// or null when no finders were found; with no read and no guess, the best quad and the first size.
 export function findSheet(work, gray, sizes, opts = {}) {
   const found = opts.found || detectMarks(work, { gray, sizes });
   if (!found) return null;
   const quads = found.quads && found.quads.length ? found.quads : [{ corners: found.corners }];
+  const turns = (quad, size, fn) => {
+    for (let r = 0; r < 4; r += 1) {
+      const dst = [0, 1, 2, 3].map((k) => quad.corners[(k + r) % 4]);
+      const H = homographyFrom4(markCenters(size), dst);
+      if (!H) continue;
+      const out = fn(H, dst, r);
+      if (out) return out;
+    }
+    return null;
+  };
+  const hit = (code, size, H, dst) => ({ markScore: found.score, corners: dst, sheet: size, H, sheetId: code.id, codeOk: code.ok, codeGuess: !!code.guess });
   for (const quad of quads) {
     for (const size of sizes) {
-      for (let r = 0; r < 4; r += 1) {
-        const dst = [0, 1, 2, 3].map((k) => quad.corners[(k + r) % 4]);
-        const H = homographyFrom4(markCenters(size), dst);
-        if (!H) continue;
+      const got = turns(quad, size, (H, dst) => {
         const code = readSheetCode(work, H, size, { gray });
-        if (code.ok) return { markScore: found.score, corners: dst, sheet: size, H, sheetId: code.id, codeOk: true };
-      }
+        return code.ok ? hit(code, size, H, dst) : null;
+      });
+      if (got) return got;
     }
   }
+  let guess = null;
+  for (const quad of quads.slice(0, 2)) {
+    if (!quad.modules) continue;
+    for (const size of sizes) {
+      const got = turns(quad, size, (H, dst, r) => {
+        const q = dst.map((p, k) => ({ x: p.x, y: p.y, module: quad.modules[(k + r) % 4] }));
+        if (quadFit(q, [size], true) >= QUAD_FIT_LIMIT) return null;
+        const code = searchSheetCode(work, H, size, { gray, knownIds: opts.knownIds });
+        if (code.ok) return hit(code, size, H, dst);
+        if (code.guess && !guess) guess = hit(code, size, H, dst);
+        return null;
+      });
+      if (got) return got;
+    }
+  }
+  if (guess) return guess;
   const corners = quads[0].corners;
-  return { markScore: found.score, corners, sheet: sizes[0], H: homographyFrom4(markCenters(sizes[0]), corners), sheetId: 0, codeOk: false };
+  return { markScore: found.score, corners, sheet: sizes[0], H: homographyFrom4(markCenters(sizes[0]), corners), sheetId: 0, codeOk: false, codeGuess: false };
 }
 
 // A quick look at an image before a full lift (L4-4: a host's "Lift onto board?" prompt on drop): the marks and the
 // code only, no registration and no original. The caller shrinks the image to about 1000 px on the long side first.
-// opts.sheetSize as for liftPhoto. Returns { marked, sheetId (null unless the code read), codeOk, sheet, corners (the
-// finder centres in image px, TL TR BR BL), markScore }.
+// opts.sheetSize and opts.knownIds as for liftPhoto. Returns { marked, sheetId (null unless the code read or was
+// guessed), codeOk, codeGuess, sheet, corners (the finder centres in image px, TL TR BR BL), markScore }.
 export function probeMarks(image, opts = {}) {
-  const found = findSheet(image, toGray(image), sizeList(opts.sheetSize));
-  if (!found) return { marked: false, sheetId: null, codeOk: false, sheet: null, corners: null, markScore: 0 };
-  return { marked: true, sheetId: found.codeOk ? found.sheetId : null, codeOk: found.codeOk, sheet: { w: found.sheet.w, h: found.sheet.h }, corners: found.corners, markScore: found.markScore };
+  const found = findSheet(image, toGray(image), sizeList(opts.sheetSize), { knownIds: opts.knownIds });
+  if (!found) return { marked: false, sheetId: null, codeOk: false, codeGuess: false, sheet: null, corners: null, markScore: 0 };
+  const known = found.codeOk || found.codeGuess;
+  return { marked: true, sheetId: known ? found.sheetId : null, codeOk: found.codeOk, codeGuess: found.codeGuess, sheet: { w: found.sheet.w, h: found.sheet.h }, corners: found.corners, markScore: found.markScore };
 }
 
 // Lift a photo. Options:
@@ -102,11 +130,12 @@ export async function liftPhoto(photo, opts = {}) {
   let marked = false;
   let sheetId = 0;
   let codeOk = false;
+  let codeGuess = false;
   let markScore = 0;
   if (Array.isArray(opts.corners) && opts.corners.length === 4) {
     corners = opts.corners.map((p) => ({ x: p.x / kx, y: p.y / ky }));
   } else {
-    const found = findSheet(work, gray, sizes);
+    const found = findSheet(work, gray, sizes, { knownIds: opts.knownIds });
     if (found) {
       marked = true;
       markScore = found.markScore;
@@ -115,6 +144,7 @@ export async function liftPhoto(photo, opts = {}) {
       Hm = found.H;
       sheetId = found.sheetId;
       codeOk = found.codeOk;
+      codeGuess = found.codeGuess;
     }
   }
   lap("marks");
@@ -150,7 +180,7 @@ export async function liftPhoto(photo, opts = {}) {
   // from the code (null when none read), whether the code passed its check, the page corners in photo pixels
   // (TL TR BR BL) and whether marks were found. It may return a promise.
   const pageCorners = [tl, tr, br, bl].map((p) => ({ x: p.x * kx, y: p.y * ky }));
-  const original = await opts.renderOriginal(W, Hh, { sheetId: codeOk ? sheetId : null, codeOk, corners: pageCorners, marked });
+  const original = await opts.renderOriginal(W, Hh, { sheetId: codeOk || codeGuess ? sheetId : null, codeOk, codeGuess, corners: pageCorners, marked });
   lap("original");
   const origGray = toGray(original);
   let warped = warp(work, Hr, W, Hh);
@@ -243,6 +273,7 @@ export async function liftPhoto(photo, opts = {}) {
     markScore,
     sheetId,
     codeOk,
+    codeGuess,
     sheet: { w: sheet.w, h: sheet.h },
     corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })),
     H: Hn,

@@ -271,3 +271,34 @@ export function clipFaceSvg(shot, b, { inkWidth = 2.2 } = {}) {
   }
   return parts.join("");
 }
+
+// ---- the original a lift compares the photo with (Poster P4) ------------------
+
+// The world rectangle a board record's content box showed: its paper (`rect`) less the marks and the margin the
+// print used ("narrow" for records from before the margin was kept).
+export function recordView(record) {
+  const rect = record?.rect;
+  if (!rectOk(rect) || !(record.w > 0) || !(record.h > 0)) return null;
+  const box = contentBox({ w: record.w, h: record.h }, marginMm(record.print?.margin || "narrow"));
+  const k = rect.w / record.w;
+  return { x: rect.x + box.x * k, y: rect.y + box.y * k, w: box.w * k, h: box.h * k, box };
+}
+
+// A board sheet as printed, without its marks: white paper, the content group cut to the content box. In mm.
+export function boardOriginalSvg(record, content) {
+  const view = recordView(record);
+  if (!view) return "";
+  const { box } = view;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${n2(record.w)}mm" height="${n2(record.h)}mm" viewBox="0 0 ${n2(record.w)} ${n2(record.h)}"><rect width="${n2(record.w)}" height="${n2(record.h)}" fill="#fff"/><svg x="${n2(box.x)}" y="${n2(box.y)}" width="${n2(box.w)}" height="${n2(box.h)}" viewBox="${n2(view.x)} ${n2(view.y)} ${n2(view.w)} ${n2(view.h)}" preserveAspectRatio="xMidYMid meet" overflow="hidden">${content}</svg></svg>`;
+}
+
+// A PDF sheet as printed, without its marks: the page picture in the record's box, and the pen strokes of earlier lifts
+// of this sheet (`strokes`: page-space 0..1000 path data, as clippings.renderImage gives them) over it.
+export function pdfOriginalSvg(record, href, strokes = [], { inkMm = 0.6 } = {}) {
+  const box = record?.box;
+  if (!rectOk(box) || !href) return "";
+  const k = box.w / 1000;
+  const paths = strokes.map((s) => `<path d="${esc(s.d)}" stroke="${colorOf[s.color] || colorOf.red}"/>`).join("");
+  const ink = paths ? `<g transform="translate(${n2(box.x)} ${n2(box.y)}) scale(${n2(k)} ${n2(box.h / 1000)})" fill="none" stroke-width="${n2(inkMm / k)}" stroke-linecap="round" stroke-linejoin="round">${paths}</g>` : "";
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${n2(record.w)}mm" height="${n2(record.h)}mm" viewBox="0 0 ${n2(record.w)} ${n2(record.h)}"><rect width="${n2(record.w)}" height="${n2(record.h)}" fill="#fff"/><image href="${esc(href)}" x="${n2(box.x)}" y="${n2(box.y)}" width="${n2(box.w)}" height="${n2(box.h)}" preserveAspectRatio="none"/>${ink}</svg>`;
+}

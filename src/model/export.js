@@ -5,6 +5,7 @@ import { PALETTE, UNTITLED_BOARD, classifyString, firstLine, itemLabel, parseBoa
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
 import { mindBranchColor, mindLinkPath, nodeLines, resolveBlockRefs } from "./mind-tree.js";
 import { embedRefUid } from "./shortcut.js";
+import { inkFit, inkSvgPaths } from "./ink.js";
 
 export { resolveBlockRefs };
 
@@ -12,6 +13,14 @@ export { resolveBlockRefs };
 const SHAPE_TEXT_PAD = 8;
 // Where a card face starts under the title (the clipping card header, model/clipping.js).
 const FACE_TOP = 40;
+
+// Where a clipping card's page picture sits when the board is drawn for print: under the title, aspect kept, centred.
+export function faceBox(r, aspect) {
+  const area = { x: r.x + 4, y: r.y + FACE_TOP, w: Math.max(1, r.w - 8), h: Math.max(1, r.h - FACE_TOP - 4) };
+  const scale = Math.min(area.w / aspect, area.h);
+  const w = scale * aspect;
+  return { x: area.x + (area.w - w) / 2, y: area.y, w, h: scale };
+}
 
 const HEX = {
   light: {
@@ -188,7 +197,7 @@ export function backdropSvg(bg, box) {
 // background: null draws the plain theme colour (the static picture); "transparent" draws no canvas at all; an object
 // ({ surface, pattern, dot, major }, from the view) draws the board's tone and grid (backdropSvg). blockText(uid) gives
 // a referenced block's string, for text that shows a block ref.
-export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, background = null, blockText = null, faces = null, bodies = null } = {}) {
+export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, background = null, blockText = null, faces = null, bodies = null, rawInk = false } = {}) {
   const mode = dark ? "dark" : "light";
   const theme = THEME[mode];
   const hex = (color) => (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) ? [color, color, color] : HEX[mode][PALETTE.includes(color) ? color : "gray"]);
@@ -312,6 +321,15 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
         const own = bodies?.get?.(item.uid);
         if (own) body.push(own.render({ x: r.x + 12, y: r.y + 8, w: Math.max(1, r.w - 24), h: Math.max(1, r.h - 16) }, { size, color: ink }));
         else body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + size + 8)}" font-size="${size}" fill="${ink}">${esc(shownTitle(item))}</text>`);
+      } else if (item.ink) {
+        // Poster P4: an ink item draws its strokes (a lift's original has to show the ink earlier lifts placed). A
+        // lifted highlighter band is translucent; the raw layer of a lift is drawn only when asked for.
+        if (item.lift?.layer !== "raw" || rawInk) {
+          const fit = inkFit(item.ink, r);
+          const colour = item.ink.color ? hex(item.ink.color)[0] : theme.text;
+          const paths = inkSvgPaths(item.ink).map((d) => `<path d="${d}"/>`).join("");
+          body.push(`<g transform="translate(${n1(fit.ox)} ${n1(fit.oy)}) scale(${Math.round(fit.s * 10000) / 10000})" fill="${colour}"${item.lift?.layer === "band" ? ' fill-opacity="0.4"' : ""}>${paths}</g>`);
+        }
       } else {
         const own = bodies?.get?.(item.uid);
         if (own) body.push(own.render({ x: r.x, y: r.y, w: r.w, h: r.h }, { size, color: theme.text }));
@@ -328,10 +346,8 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
       const face = faces?.get?.(item.uid) || null;
       if (face) {
         body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + 26)}" font-size="14" font-weight="600" fill="${theme.text}" clip-path="url(#${clip})">${esc(face.title || shownTitle(item))}</text>`);
-        const area = { x: r.x + 4, y: r.y + FACE_TOP, w: Math.max(1, r.w - 8), h: Math.max(1, r.h - FACE_TOP - 4) };
-        const scale = Math.min(area.w / face.aspect, area.h);
-        const w = scale * face.aspect;
-        body.push(face.render({ x: n1(area.x + (area.w - w) / 2), y: n1(area.y), w: n1(w), h: n1(scale) }));
+        const b = faceBox(r, face.aspect);
+        body.push(face.render({ x: n1(b.x), y: n1(b.y), w: n1(b.w), h: n1(b.h) }));
       } else if (picture) {
         const ix = r.x + 8;
         const iy = r.y + 8;

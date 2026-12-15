@@ -48,9 +48,9 @@ export function boardAreas(board, rects, { selected = [], viewRect = null } = {}
 const BOARD_RENDER = Object.freeze({ theme: "light", background: "transparent", padding: 0 });
 
 // The content markup every sheet of a board poster shares, in the light theme on white paper.
-export function boardContent({ board, rects, uids = null, blockText = null, faces = null, imageHrefs = null, bodies = null }) {
+export function boardContent({ board, rects, uids = null, blockText = null, faces = null, imageHrefs = null, bodies = null, rawInk = false }) {
   const pictured = uids ? sliceBoard(board, uids) : board;
-  const svg = boardToSvg(pictured, rects, { dark: BOARD_RENDER.theme === "dark", background: BOARD_RENDER.background, padding: BOARD_RENDER.padding, maxItems: Infinity, imageHrefs, blockText, faces, bodies });
+  const svg = boardToSvg(pictured, rects, { dark: BOARD_RENDER.theme === "dark", background: BOARD_RENDER.background, padding: BOARD_RENDER.padding, maxItems: Infinity, imageHrefs, blockText, faces, bodies, rawInk });
   return contentGroup(dropExternalImages(svg));
 }
 
@@ -63,6 +63,42 @@ export function clippingsOn(board, blockText) {
     if (spec) out.push({ uid: item.uid, spec });
   }
   return out;
+}
+
+// Poster P4: the board content a lift's original is drawn from, the same way Print drew it: the clipping faces,
+// the pictures and the card bodies of `items`. { svg (one content group), faces: Map(uid -> aspect of the drawn
+// clipping) }. Clippings that cannot be drawn in time print as titles, as on paper.
+export async function sheetContent({ doc, host, board, rects, items, uids = null, blockText = null, renderImage = null, imageHrefs = null, timeoutMs = DRAW_TIMEOUT_MS, rawInk = false, win = doc?.defaultView || globalThis }) {
+  const faces = new Map();
+  const images = new Map();
+  const bodies = new Map();
+  const list = typeof renderImage === "function" ? clippingsOn(board, blockText).filter((c) => items.some((item) => item.uid === c.uid)) : [];
+  const pictures = items.filter((item) => item.kind === "image").map((item) => item.uid);
+  if (pictures.length && imageHrefs) {
+    try { for (const [uid, href] of (await imageHrefs(pictures)) || []) images.set(uid, href); } catch { /* titles */ }
+  }
+  for (const [uid, body] of await cardBodies(items, {
+    measure: measurerFor(doc),
+    blockText,
+    pullTree: (uid, depth, limit) => host?.pullTree?.(uid, depth, limit),
+    pageOutline: (title, limit) => host?.pageOutline?.(title, limit),
+  })) bodies.set(uid, body);
+  let stopped = false;
+  let timer = 0;
+  const late = new Promise((resolve) => { timer = win.setTimeout(() => { stopped = true; resolve(); }, timeoutMs); });
+  const run = pool(list, PARALLEL, async ({ uid, spec }) => {
+    if (stopped) return;
+    let shot = null;
+    try { shot = await renderImage(spec, { width: DRAWN_AT, waitMs: timeoutMs }); } catch { shot = null; }
+    if (stopped || !shot) return;
+    const title = `p. ${spec.page}${spec.caption ? ` \u00b7 ${spec.caption}` : ""}`;
+    faces.set(uid, { title, aspect: shot.aspect, render: (b) => clipFaceSvg(shot, b) });
+  });
+  await Promise.race([run, late]);
+  win.clearTimeout?.(timer);
+  stopped = true;
+  const svg = boardContent({ board, rects, uids, blockText, faces, imageHrefs: images, bodies, rawInk });
+  return { svg, faces: new Map([...faces].map(([uid, face]) => [uid, face.aspect])) };
 }
 
 async function pool(list, size, run) {
@@ -293,7 +329,7 @@ export function openPosterDialog(ctx) {
         pages.push({ svg: page(sheet, id), w: size.w, h: size.h });
         records.push(sheetRecord({
           id, kind: "board", rect: sheet.rect, paper: key, w: size.w, h: size.h, made: madeAt,
-          print: { area: state.area, ...(made.area.uids ? { uids: made.area.uids } : {}), ...BOARD_RENDER },
+          print: { area: state.area, ...(made.area.uids ? { uids: made.area.uids } : {}), ...BOARD_RENDER, margin: state.margin },
           label: paperLabel({ paper: key, orientation, tile: { col: sheet.col, row: sheet.row, n, m } }),
         }));
       }

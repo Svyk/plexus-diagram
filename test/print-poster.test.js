@@ -183,7 +183,7 @@ test("each board record keeps the options its render used", async () => {
     await f.dialog.print();
     const [record] = sheetsOnBoard(env.host, "b1");
     assert.equal(record.foreign, false);
-    assert.deepEqual(record.print, { area: "selection", uids: ["card1"], theme: "light", background: "transparent", padding: 0 });
+    assert.deepEqual(record.print, { area: "selection", uids: ["card1"], theme: "light", background: "transparent", padding: 0, margin: "narrow" });
   } finally { f.restore(); }
 });
 

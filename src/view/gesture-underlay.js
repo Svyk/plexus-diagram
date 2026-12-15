@@ -51,7 +51,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   let lastUids = null;
   let drawn = null;
   // Probe (E3): bitmap redraws and reallocations (each one is a raster and an upload in the browser).
-  const counts = { draws: 0, resizes: 0, measures: 0, layouts: 0, colorReads: 0 };
+  const counts = { draws: 0, resizes: 0, measures: 0, layouts: 0, colorReads: 0, fits: 0 };
 
   // SW5-A: dropColors (every html/body class change) marks the cache stale; the next read compares a cheap theme
   // signature (theme classes and inline theme tokens, no computed style) and reads the CSS variables again only when it
@@ -389,6 +389,14 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   const WORD_MAX = 8192;
   const wordsByFamily = new Map();
   const ESTIMATE_OFF = /[\u0300-\u036f\u200b-\u200f\u20d0-\u20ff\ufe00-\ufe0f\ud800-\udfff]/;
+  // W7 Z1-2: per font family, texts measured once (in ems), word estimates in ems, and each title's fits by ratio range.
+  const fitCacheOn = () => { try { return notedSpeedFlags().titleFitCache !== false; } catch { return false; } };
+  const emTextsByFamily = new Map();
+  const emWordsByFamily = new Map();
+  const fittedByFamily = new Map();
+  const EM_TEXT_MAX = 16384;
+  const FIT_TITLES_MAX = 8192;
+  const FIT_ENTRIES_MAX = 12;
   // win (W4-A): the drawn window. Cards in the view get their titles first, then the ones in the pad around it (up to
   // TITLE_MAX_CARDS), so a card that slides in from the pad during a pan is not a blank box until the settle.
   const paintTitles = (ctx, { items, c, tier, zoom, view, win = null }) => {
@@ -488,6 +496,140 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     // SW5-A: the advances are in em, so a wrap depends on width / font (in ems) and the row count, not on the font
     // size. Keyed by the em width (1/8 em buckets), a zoom step that changes the map font reuses every wrapped title
     // (keyed by font, each zoom click missed on all 1,579 cards of the stress board: 290 ms self time).
+    // W7 Z1-2 (speed flag titleFitCache, with stepSettle): fitted in ems. Every decision compares a width in ems (an
+    // estimate from the advances, or a text measured once and divided by its font) with width / font, so a title's
+    // lines depend only on that ratio. Each fit records the range of ratios over which every one of its decisions comes
+    // out the same; a later paint whose ratio falls in that range draws the same lines without fitting. The 1/8 em
+    // bucket above missed on every rail step (a new map font each step) and was cleared every few steps on the stress
+    // board (2,000 entries for 1,539 titles): paintTitles was 491 ms self time in a rail-zoom run.
+    if (advances && fitCacheOn()) {
+      const fam = c.family;
+      let emTexts = emTextsByFamily.get(fam);
+      if (!emTexts) { emTexts = new Map(); emTextsByFamily.set(fam, emTexts); }
+      let fitted = fittedByFamily.get(fam);
+      if (!fitted) { fitted = new Map(); fittedByFamily.set(fam, fitted); }
+      let emWords = emWordsByFamily.get(fam);
+      if (!emWords) { emWords = new Map(); emWordsByFamily.set(fam, emWords); }
+      // The advances summed, in ems (font-free: no multiplication by the font).
+      const estimateEm = (text) => {
+        let w = 0;
+        for (let i = 0; i < text.length; i += 1) {
+          const ch = text[i];
+          let a = advances.get(ch);
+          if (a === undefined) {
+            a = measure(ch) / font;
+            if (!Number.isFinite(a) || a < 0) a = 0.55;
+            // A cleared table measures again at another font: the kept fits rest on the old values.
+            if (advances.size >= ADVANCE_MAX) { advances.clear(); fitted.clear(); emWords.clear(); }
+            advances.set(ch, a);
+          }
+          w += a;
+        }
+        return w;
+      };
+      const wordEmOf = (word) => {
+        let e = emWords.get(word);
+        if (e === undefined) {
+          e = estimateEm(word);
+          if (emWords.size >= WORD_MAX) emWords.clear();
+          emWords.set(word, e);
+        }
+        return e;
+      };
+      const measuredEm = (text) => {
+        let e = emTexts.get(text);
+        if (e === undefined) {
+          e = measure(text) / font;
+          if (emTexts.size >= EM_TEXT_MAX) { emTexts.clear(); fitted.clear(); }
+          emTexts.set(text, e);
+        }
+        return e;
+      };
+      // One fit at `ratio` (width / font). lo and hi bound the ratios at which every decision it made comes out the
+      // same: each decision is "ratio >= t" for a threshold t, tested in that form so the bounds are exact.
+      const layoutEm = (title, ratio, room) => {
+        let lo = -Infinity;
+        let hi = Infinity;
+        // e: the estimate in ems, or null (no estimate: always measured). Same three regions as fits() above.
+        const check = (e, text) => {
+          if (e !== null) {
+            const sure = e / (1 - EST_SLACK);
+            if (ratio >= sure) { if (sure > lo) lo = sure; return true; }
+            const never = e / (1 + EST_SLACK);
+            if (!(ratio >= never)) { if (never < hi) hi = never; return false; }
+            const m = measuredEm(text);
+            if (ratio >= m) { const t = m > never ? m : never; if (t > lo) lo = t; return true; }
+            const t = m < sure ? m : sure;
+            if (t < hi) hi = t;
+            return false;
+          }
+          const m = measuredEm(text);
+          if (ratio >= m) { if (m > lo) lo = m; return true; }
+          if (m < hi) hi = m;
+          return false;
+        };
+        const fitsEm = (text) => check(ESTIMATE_OFF.test(text) ? null : estimateEm(text), text);
+        const fitEm = (text) => {
+          if (fitsEm(text)) return text;
+          let a = 0, b = text.length;
+          while (a < b) { const mid = (a + b + 1) >> 1; if (fitsEm(`${text.slice(0, mid)}…`)) a = mid; else b = mid - 1; }
+          return `${text.slice(0, a)}…`;
+        };
+        const words = title.split(/\s+/);
+        const out = [];
+        let row = 0;
+        let line = "";
+        const additive = !ESTIMATE_OFF.test(title);
+        const space = additive ? wordEmOf(" ") : 0;
+        let lineEm = 0;
+        for (let i = 0; i < words.length && row < room; i += 1) {
+          const next = line ? `${line} ${words[i]}` : words[i];
+          const nextEm = additive ? (line ? lineEm + space + wordEmOf(words[i]) : wordEmOf(words[i])) : 0;
+          if (!line || (additive ? check(nextEm, next) : fitsEm(next))) { line = next; lineEm = nextEm; continue; }
+          const last = row === room - 1;
+          out.push(last ? fitEm(`${line} ${words.slice(i).join(" ")}`) : line);
+          row += 1;
+          line = last ? "" : words[i];
+          lineEm = last || !additive ? 0 : wordEmOf(words[i]);
+          if (last) break;
+        }
+        if (line && row < room) out.push(fitEm(line));
+        return { room, lo, hi, lines: out };
+      };
+      const fitTitle = (title, width, room) => {
+        const ratio = width / font;
+        let entries = fitted.get(title);
+        if (entries) {
+          for (let i = 0; i < entries.length; i += 1) {
+            const hit = entries[i];
+            if (hit.room === room && ratio >= hit.lo && ratio < hit.hi) return hit.lines;
+          }
+        }
+        counts.layouts += 1;
+        counts.fits += 1;
+        const out = layoutEm(title, ratio, room);
+        if (!entries) {
+          if (fitted.size >= FIT_TITLES_MAX) fitted.clear();
+          entries = [];
+          fitted.set(title, entries);
+        }
+        // Two ranges that give the same lines and touch are one range with those lines (each held for every ratio in it).
+        for (let i = 0; i < entries.length; i += 1) {
+          const e = entries[i];
+          if (e.room !== room || e.lo > out.hi || out.lo > e.hi || e.lines.length !== out.lines.length) continue;
+          let same = true;
+          for (let k = 0; k < out.lines.length && same; k += 1) same = e.lines[k] === out.lines[k];
+          if (!same) continue;
+          if (out.lo < e.lo) e.lo = out.lo;
+          if (out.hi > e.hi) e.hi = out.hi;
+          return e.lines;
+        }
+        if (entries.length >= FIT_ENTRIES_MAX) entries.shift();
+        entries.push(out);
+        return out.lines;
+      };
+      return paintTitleLines(ctx, { items, c, view, win, font, lines, lineH, laidOut: fitTitle });
+    }
     const laidOut = (title, width, room) => {
       if (!cached) return layout(title, width, room);
       const key = `${Math.round((width / font) * 8)}|${room}|${title}`;
@@ -498,7 +640,10 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       titleLines.set(key, out);
       return out;
     };
-    const meets = (r, box) => r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y;
+    return paintTitleLines(ctx, { items, c, view, win, font, lines, lineH, laidOut });
+  };
+  const meets = (r, box) => r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y;
+  const paintTitleLines = (ctx, { items, c, view, win, font, lines, lineH, laidOut }) => {
     let n = 0;
     // One pass: false when TITLE_MAX_CARDS is reached.
     // SW5-A: the view test and the width test run before any string work, and fillStyle is set only when the colour

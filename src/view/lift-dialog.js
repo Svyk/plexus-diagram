@@ -354,6 +354,22 @@ export function countsText(c, already = 0) {
   return already ? `${head}. Already lifted: ${already}` : head;
 }
 
+// F2-4: what names a lifted photo on its print record: the SHA-256 of its bytes and, for a picture already in the
+// graph, its URL. Either one seen again means the same photo.
+const SEEN_TEXT = "This photo was lifted onto this sheet before";
+async function photoKeysOf(ctx, win) {
+  const keys = [];
+  try {
+    const subtle = win?.crypto?.subtle || globalThis.crypto?.subtle;
+    if (subtle && typeof ctx.photo?.arrayBuffer === "function") {
+      const hash = new Uint8Array(await subtle.digest("SHA-256", await ctx.photo.arrayBuffer()));
+      keys.push("sha256:" + Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join(""));
+    }
+  } catch { /* no hash: the URL, then fingerprints */ }
+  if (typeof ctx.photoUrl === "string" && ctx.photoUrl) keys.push("url:" + ctx.photoUrl);
+  return keys;
+}
+
 // ---- the run -------------------------------------------------------------------
 
 // ctx: { doc, win, host, kind: "board" | "pdf", targetUid, photo (Blob), photoUrl (a picture already in the graph,
@@ -374,7 +390,7 @@ export function openLift(ctx) {
   const state = {
     picked: "", corners: null, strength: 50, toggles: { pen: true, highlighter: true, other: false }, texts: new Map(),
     result: null, record: null, plan: null, error: "", status: "", options: [], busy: true, seq: 0, applying: false,
-    faces: new Map(), guess: false, userCorners: null,
+    faces: new Map(), guess: false, userCorners: null, photoKeys: [],
   };
   let closed = false;
   let settle = null;
@@ -537,7 +553,7 @@ export function openLift(ctx) {
     state.corners = res.suspect ? paperCornersOf(res) || defaultCorners() : shouldWarnLineUp(res) || !res.marked ? paperCornersOf(res) : null;
     // The handles keep showing where the user put them.
     if (state.corners && state.userCorners) state.corners = state.userCorners;
-    state.status = res.suspect ? SUSPECT_TEXT : shouldWarnLineUp(res) ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";
+    state.status = photoSeen(state.record) ? SEEN_TEXT : res.suspect ? SUSPECT_TEXT : shouldWarnLineUp(res) ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";
     replan();
     state.busy = false;
     paint();
@@ -589,9 +605,16 @@ export function openLift(ctx) {
     }
     return { clips: out, cards };
   }
+  // F2-4: this photo (same bytes, or the same picture in the graph) was lifted onto this sheet before, and what it
+  // lifted still stands (deleting every lifted mark makes the photo liftable again, as with fingerprints).
+  const photoSeen = (record) => Array.isArray(record?.photos) && state.photoKeys.some((k) => record.photos.includes(k)) && existing(record).length > 0;
   function replan() {
     const record = state.record;
     if (!record || !state.result?.ok) { state.plan = null; return; }
+    if (photoSeen(record)) {
+      state.plan = { ink: [], highlights: [], penNotes: [], textNotes: [], notes: [], edges: [], already: marksOf(state.result).map((m) => m.id), later: [], writes: 0 };
+      return;
+    }
     const args = { record, result: state.result, toggles: state.toggles, texts: state.texts, existing: existing(record) };
     state.plan = record.kind === "pdf" ? planPdfLift(args) : planBoardLift({ ...args, ...boardClips() });
   }
@@ -639,6 +662,7 @@ export function openLift(ctx) {
       }
       // An image card's picture is already in the graph: its URL is kept, the photo is not uploaded again.
       if (ctx.keepPhotos !== false) spec.photo = ctx.photoUrl ? { url: ctx.photoUrl } : ctx.photo ? { file: ctx.photo } : null;
+      spec.photoKeys = state.photoKeys;
       if (closed) return null;
       const res = await ctx.session.writeLift(spec);
       if (!res?.ok) { state.applying = false; state.error = "Couldn't write the lifted marks"; paint(); return res; }
@@ -756,7 +780,7 @@ export function openLift(ctx) {
     ui.focus();
     paint();
     try {
-      photo = await decode(ctx.photo, { win });
+      [photo, state.photoKeys] = await Promise.all([decode(ctx.photo, { win }), photoKeysOf(ctx, win)]);
     } catch (err) {
       if (closed) return;
       state.busy = false;

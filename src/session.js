@@ -7,6 +7,8 @@ import { SHEET_CONTAINER, SHEET_TYPE } from "./model/sheet-block.js";
 
 // Poster P4: a sheet record lists at most this many lifted marks (roam-plexus uses the same cap).
 const LIFT_CAP = 4000;
+// How many lifted photos' keys a print record remembers.
+const PHOTO_KEYS_CAP = 40;
 import { PIN_REFS_PULL, clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
@@ -4452,7 +4454,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // order: one whose parent failed is skipped. landing: [{ uid, fp }]: the external blocks that carry a fingerprint;
     // the record's `lifted` gets only those that landed. photo: { file } to upload and keep under the record, or
     // { url } of a picture already in the graph. Returns { ok, landed: [uid], keys: { key: uid }, failed }.
-    writeLift({ sheetUid, items = [], edges = [], external = [], landing = [], photo = null, dateTitle = "" } = {}) {
+    writeLift({ sheetUid, items = [], edges = [], external = [], landing = [], photo = null, photoKeys = [], dateTitle = "" } = {}) {
       if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
       if (!sheetUid) return Promise.resolve({ ok: false, reason: "empty" });
       return runParsed(async () => {
@@ -4502,12 +4504,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const plexus = readPlexus(host.pullProps?.(sheetUid)) || {};
         const sheet = plexus.sheet && typeof plexus.sheet === "object" ? plexus.sheet : null;
         const fresh = landing.filter((l) => landed.has(l.uid) && l.fp);
-        if (sheet && (fresh.length || Array.isArray(sheet.lifted))) {
+        // F2-4: the photo's keys (content hash, URL) go on the record, so the same photo lifted again adds nothing.
+        const keysIn = (photoKeys || []).filter((k) => typeof k === "string" && k);
+        if (sheet && (fresh.length || Array.isArray(sheet.lifted) || keysIn.length)) {
           const exists = (id) => { try { return host.blockExists?.(id) !== false; } catch { return true; } };
           const before = (Array.isArray(sheet.lifted) ? sheet.lifted : []).filter((e) => typeof e?.uid === "string" && exists(e.uid));
           const half = (n) => Math.round(n * 2) / 2;
           const lifted = [...before, ...fresh.map((l) => ({ k: l.fp.k, b: l.fp.b.map(half), uid: l.uid }))].slice(-LIFT_CAP);
-          try { await host.updateProps(sheetUid, { ...plexus, sheet: { ...sheet, lifted } }); } catch { failed += 1; }
+          const had = Array.isArray(sheet.photos) ? sheet.photos.filter((k) => typeof k === "string") : [];
+          const photos = [...had, ...keysIn.filter((k) => !had.includes(k))].slice(-PHOTO_KEYS_CAP);
+          try { await host.updateProps(sheetUid, { ...plexus, sheet: { ...sheet, lifted, ...(photos.length ? { photos } : {}) } }); } catch { failed += 1; }
         }
         let photoUid = "";
         if (photo) {

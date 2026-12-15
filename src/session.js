@@ -4,6 +4,9 @@ import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING, serializeRegion } from "./model/regions.js";
 import { SHEET_CONTAINER, SHEET_TYPE } from "./model/sheet-block.js";
+
+// Poster P4: a sheet record lists at most this many lifted marks (roam-plexus uses the same cap).
+const LIFT_CAP = 4000;
 import { clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
@@ -4407,6 +4410,104 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         }
         if (targetUid === uid) repull();
         return { ok: true, uids, boxUid: box };
+      });
+    },
+
+    // Poster P4: the fingerprints earlier lifts of one sheet (its record uid) left on this board: every block of the
+    // board tree, items and connections alike, whose plexus carries a lift tag for that sheet, with that block's uid
+    // (the caller checks the block still exists: an Undo may not have reached this tree yet). Reads only.
+    liftedOnBoard(sheetUid) {
+      const out = [];
+      if (!sheetUid || !raw) return out;
+      const walk = (node, depth) => {
+        if (depth > 40) return;
+        for (const kid of kidsOf(node)) {
+          const lift = readPlexus(kid[PROPS])?.lift;
+          if (lift && lift.sheet === sheetUid) {
+            for (const f of Array.isArray(lift.fp) ? lift.fp : lift.fp ? [lift.fp] : []) out.push({ k: f.k, b: f.b, uid: kid[UID] });
+          }
+          walk(kid, depth + 1);
+        }
+      };
+      walk(raw, 0);
+      return out;
+    },
+
+    // Poster P4: everything one Apply of a lift writes, as ONE undo step. items: [{ key, string, rect (world),
+    // layout (serializeItemLayout fields), lift }] (ink and note cards); edges: [{ from: { uid } | { key }, to, lift }];
+    // external: [{ uid, parentUid, string, order, props }] creates outside the board (highlights on a PDF's page), in
+    // order: one whose parent failed is skipped. landing: [{ uid, fp }]: the external blocks that carry a fingerprint;
+    // the record's `lifted` gets only those that landed. photo: { file } to upload and keep under the record, or
+    // { url } of a picture already in the graph. Returns { ok, landed: [uid], keys: { key: uid }, failed }.
+    writeLift({ sheetUid, items = [], edges = [], external = [], landing = [], photo = null, dateTitle = "" } = {}) {
+      if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!sheetUid) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const keys = new Map();
+        const landed = new Set();
+        let failed = 0;
+        for (const item of items) {
+          const r = item.rect;
+          const { parent, rel } = placeParsed(r.x, r.y, r.w, r.h);
+          const id = host.generateUid();
+          const plexus = { ...serializeItemLayout({ ...item.layout, x: round1(rel.x), y: round1(rel.y), w: round1(r.w), h: round1(r.h) }), ...(item.lift ? { lift: item.lift } : {}) };
+          try {
+            await host.createBlock({ parentUid: parent, order: "last", uid: id, string: item.string, props: { plexus } });
+            keys.set(item.key, id);
+          } catch { failed += 1; }
+        }
+        const endOf = (end) => (end?.uid && board.items.has(end.uid) ? end.uid : end?.key ? keys.get(end.key) || "" : "");
+        let box = "";
+        for (const edge of edges) {
+          const from = endOf(edge.from);
+          const to = endOf(edge.to);
+          if (!from || !to || from === to) { failed += 1; continue; }
+          try {
+            if (!box) {
+              box = board.containerUid || kidsOf(raw).find((k) => readPlexus(k[PROPS])?.type === "edges")?.[UID] || "";
+              if (!box) {
+                box = host.generateUid();
+                await host.createBlock({ parentUid: uid, order: "last", uid: box, string: "Connections", open: false, props: { plexus: { type: "edges" } } });
+              }
+            }
+            const props = serializeEdge({ from, to, dir: "one" });
+            await host.createBlock({ parentUid: box, order: "last", string: edgeStringFor(from, to, "one", "", undefined, undefined), props: { plexus: { ...props, ...(edge.lift ? { lift: edge.lift } : {}) } } });
+          } catch { failed += 1; }
+        }
+        const dead = new Set();
+        for (const op of external) {
+          if (dead.has(op.parentUid)) { dead.add(op.uid); continue; }
+          try {
+            await host.createBlock({ parentUid: op.parentUid, order: op.order ?? "last", uid: op.uid, string: op.string, ...(op.props ? { props: op.props } : {}) });
+            landed.add(op.uid);
+          } catch {
+            dead.add(op.uid);
+            failed += 1;
+          }
+        }
+        // The record: what earlier lifts listed and still exists, plus what landed now (never a failed write).
+        const plexus = readPlexus(host.pullProps?.(sheetUid)) || {};
+        const sheet = plexus.sheet && typeof plexus.sheet === "object" ? plexus.sheet : null;
+        const fresh = landing.filter((l) => landed.has(l.uid) && l.fp);
+        if (sheet && (fresh.length || Array.isArray(sheet.lifted))) {
+          const exists = (id) => { try { return host.blockExists?.(id) !== false; } catch { return true; } };
+          const before = (Array.isArray(sheet.lifted) ? sheet.lifted : []).filter((e) => typeof e?.uid === "string" && exists(e.uid));
+          const half = (n) => Math.round(n * 2) / 2;
+          const lifted = [...before, ...fresh.map((l) => ({ k: l.fp.k, b: l.fp.b.map(half), uid: l.uid }))].slice(-LIFT_CAP);
+          try { await host.updateProps(sheetUid, { ...plexus, sheet: { ...sheet, lifted } }); } catch { failed += 1; }
+        }
+        let photoUid = "";
+        if (photo) {
+          try {
+            const url = photo.url || (photo.file ? await host.uploadFile(photo.file) : "");
+            if (url) {
+              photoUid = host.generateUid();
+              await host.createBlock({ parentUid: sheetUid, order: "last", uid: photoUid, string: `![Lifted photo](${url})${dateTitle ? ` [[${dateTitle}]]` : ""}` });
+            }
+          } catch { failed += 1; photoUid = ""; }
+        }
+        repull();
+        return { ok: true, landed: [...landed], keys: Object.fromEntries(keys), failed, photoUid };
       });
     },
 

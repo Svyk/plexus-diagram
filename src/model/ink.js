@@ -402,3 +402,19 @@ export function inkToExcalidrawElements(strokes, { color = "", width = INK_DEFAU
   }
   return out;
 }
+
+// Poster P4: what a lift wrote, on the item it wrote: { sheet (record uid), layer, fp: [{ k, b }] }. layer is "ink"
+// (pen ink), "band" (a highlighter stroke away from a clipping), "raw" (the photo's own ink under a mark that became
+// something else; hidden unless shown) or "note" (a note card). null when it is not a lift tag.
+export const LIFT_LAYERS = Object.freeze(["ink", "band", "raw", "note", "edge"]);
+export function readLift(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  if (typeof raw.sheet !== "string" || !raw.sheet) return null;
+  const layer = LIFT_LAYERS.includes(raw.layer) ? raw.layer : "ink";
+  const fp = [];
+  for (const f of Array.isArray(raw.fp) ? raw.fp : raw.fp ? [raw.fp] : []) {
+    if (typeof f?.k === "string" && Array.isArray(f.b) && f.b.length === 4 && f.b.every(finite)) fp.push({ k: f.k, b: f.b.slice() });
+    if (fp.length >= 400) break;
+  }
+  return { sheet: raw.sheet, layer, fp };
+}

@@ -199,6 +199,7 @@ export function createReadPane({
   onPlace,
   onClip,
   onPrintPages,
+  onLiftPhoto,
   clips: clipsOf = null,
   onNote,
   onAskHighlight,
@@ -278,6 +279,13 @@ export function createReadPane({
   printBtn.setAttribute("aria-label", "Print pages for markup…");
   printBtn.setAttribute("title", "Print pages for markup…");
   printBtn.hidden = typeof onPrintPages !== "function";
+  // Poster P4: a photo of printed pages, lifted back onto this PDF.
+  const liftBtn = el("button", "pxd-read__lift pxd-chrome", head);
+  liftBtn.type = "button";
+  liftBtn.textContent = "\u21e7";
+  liftBtn.setAttribute("aria-label", "Lift a photo…");
+  liftBtn.setAttribute("title", "Lift a photo…");
+  liftBtn.hidden = typeof onLiftPhoto !== "function";
   const toolsBtn = el("button", "pxd-read__tools pxd-chrome", head);
   toolsBtn.type = "button";
   toolsBtn.textContent = "⚙";
@@ -2314,6 +2322,11 @@ export function createReadPane({
     event.preventDefault?.();
     event.stopPropagation?.();
     if (current.blockUid) onPrintPages?.(current.blockUid, current.source || "");
+  });
+  listen(liftBtn, "click", (event) => {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    if (current.blockUid) onLiftPhoto?.(current.blockUid, current.source || "");
   });
   listen(zoomOutBtn, "click", (event) => { event.stopPropagation(); proxyPill("zoomOut"); });
   listen(zoomInBtn, "click", (event) => { event.stopPropagation(); proxyPill("zoomIn"); });

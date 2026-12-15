@@ -219,6 +219,8 @@ import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfM
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
 import { openPdfPrintDialog, openPosterDialog } from "./print-dialog.js";
+import { openLift } from "./lift-dialog.js";
+import { quickLook } from "../host/lift-photo.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
 import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
@@ -2902,6 +2904,7 @@ function buildBoardView(onFail, {
     onNote: (row) => { void openHighlightNote(row?.uid); },
     onClip: (spec) => { void placeClipping(spec); },
     onPrintPages: (pdfUid, source) => { openPdfPrint(pdfUid, source); },
+    onLiftPhoto: (pdfUid) => { void liftPdfPhoto(pdfUid); },
     clips: (blockUid) => clipsOnBoard(blockUid),
     graph,
     storage,
@@ -3360,6 +3363,119 @@ function buildBoardView(onFail, {
       write: (records) => context.write(records, pdfUid),
     }));
   };
+  // ---- lift a photo back (Poster P4) ----
+  // One lift at a time. Nothing is written until its Apply; closing the board or opening another lift ends the run.
+  let liftRun = null;
+  // Image cards whose quick look found corner marks: their card menu offers "Lift onto board…".
+  const liftOffers = new Map();
+  const LIFT_AUTHOR_QUERY = "[:find ?title :in $ ?uid :where [?u :user/uid ?uid] [?u :user/display-page ?p] [?p :node/title ?title]]";
+  const LIFT_HASH_QUERY = "[:find ?h :in $ ?u :where [?p :block/uid ?u] [?p :pdf/content-hash ?h]]";
+  const closeLift = () => {
+    const open = liftRun;
+    liftRun = null;
+    try { open?.close?.(); } catch { /* gone */ }
+  };
+  const liftInkKey = () => `plexus-diagram:lift-ink:${graph}:${boardUid}`;
+  const liftInkShown = () => { try { return storage?.getItem?.(liftInkKey()) === "1"; } catch { return false; } };
+  const showLiftInk = (on) => {
+    try { if (on) storage?.setItem?.(liftInkKey(), "1"); else storage?.removeItem?.(liftInkKey()); } catch { /* private mode */ }
+    root.classList?.toggle?.("pxd-root--lift-ink", on);
+  };
+  const hasRawLift = (b) => { for (const item of b?.items?.values?.() || []) if (item.lift?.layer === "raw") return true; return false; };
+  root.classList?.toggle?.("pxd-root--lift-ink", liftInkShown());
+  const pickPhoto = () => new Promise((resolve) => {
+    if (disposed) { resolve(null); return; }
+    const input = doc.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.setAttribute("accept", "image/*");
+    input.className = "pxd-upload-input";
+    input.style.display = "none";
+    let settled = false;
+    const done = (file) => { if (settled) return; settled = true; input.remove(); resolve(file || null); };
+    input.addEventListener("change", () => done(input.files?.[0] || null), { once: true });
+    input.addEventListener("cancel", () => done(null), { once: true });
+    doc.body.append(input);
+    try { input.click(); } catch { done(null); }
+  });
+  const liftAuthor = () => {
+    try {
+      const userUid = String(win?.roamAlphaAPI?.user?.uid?.() || "");
+      const rows = userUid && typeof host?.q === "function" ? host.q(LIFT_AUTHOR_QUERY, userUid) : null;
+      return rows?.[0]?.[0] ? String(rows[0][0]) : "";
+    } catch { return ""; }
+  };
+  const liftContext = (kind, targetUid, photo, photoUrl = "") => ({
+    doc,
+    win,
+    host,
+    kind,
+    targetUid,
+    photo,
+    photoUrl,
+    session,
+    board: () => board(),
+    rects: () => rects(),
+    blockText: readBlock,
+    renderImage: (spec, opts) => clippings().renderImage(spec, opts),
+    pageText: (pdfUid, n) => clippings().pageText(pdfUid, n, { waitMs: 15000 }),
+    imageHrefs: async (uids) => {
+      const hrefs = new Map();
+      for (const item of board()?.items?.values?.() || []) {
+        if (item.kind !== "image" || (uids && !uids.includes(item.uid))) continue;
+        const data = await dataUrlFor(imageSrc(item.string));
+        if (data) hrefs.set(item.uid, data);
+      }
+      return hrefs;
+    },
+    pdfPageUid: (pdfUid) => { try { return host?.pdfCover?.(host?.blockString?.(pdfUid) || "", { fresh: true })?.pageUid || ""; } catch { return ""; } },
+    authorTitle: liftAuthor,
+    contentHash: (pageUid) => { try { const rows = host?.q?.(LIFT_HASH_QUERY, pageUid); return typeof rows?.[0]?.[0] === "string" ? rows[0][0] : ""; } catch { return ""; } },
+    refreshClips: (pdfUid) => clippings().refresh(pdfUid),
+    readHandwriting: async (blob) => {
+      const text = await imageHelperOcr().readImageBlob({ blob });
+      if (text === null && !disposed) toast("Turn on the image helper to read handwriting");
+      return text;
+    },
+    keepPhotos: readSetting("keep-lifted-photos") !== false,
+    toast: (message) => { if (!disposed) toast(message); },
+    mount: (el) => root.append(el),
+    onClose: () => { liftRun = null; },
+  });
+  const startLift = (kind, targetUid, photo, photoUrl = "") => {
+    if (!photo || !targetUid || disposed) return null;
+    closeLift();
+    liftRun = openLift(liftContext(kind, targetUid, photo, photoUrl));
+    return liftRun;
+  };
+  const liftBoardPhoto = async () => {
+    const photo = await pickPhoto();
+    return photo ? startLift("board", boardUid, photo) : null;
+  };
+  const liftPdfPhoto = async (pdfUid) => {
+    if (!pdfUid) return null;
+    const photo = await pickPhoto();
+    return photo ? startLift("pdf", pdfUid, photo) : null;
+  };
+  // An image card's picture, lifted: its bytes are read again, and the picture already in the graph is the kept photo.
+  const liftImageCard = async (item) => {
+    const src = imageSrc(item?.string || (item?.target?.uid ? readBlock(item.target.uid) : "") || "");
+    const known = liftOffers.get(item?.uid);
+    let photo = known?.file || null;
+    if (!photo && src && typeof host?.getFile === "function") { try { photo = await host.getFile(src); } catch { photo = null; } }
+    if (!photo) { toast("Couldn't read that picture"); return null; }
+    return startLift("board", boardUid, photo, src);
+  };
+  // A picture dropped or pasted on its own: a quick look for corner marks (decoded small, given up after 1.5 s). With
+  // marks the new card offers a lift; without, nothing changes.
+  const offerLift = (file, cardUid) => {
+    void Promise.resolve(quickLook(file, { win })).then((look) => {
+      if (disposed || !look?.marked || !cardUid) return;
+      liftOffers.set(cardUid, { file });
+      chrome.toast.show({ message: "This looks like a printed sheet", action: { label: "Lift onto board?", run: () => { void liftImageCard(board()?.items?.get?.(cardUid) || { uid: cardUid }); } } });
+    }).catch(() => {});
+  };
+
   // ---- PDFs on their own pages ----
   // "Move PDFs to their own pages": dry run in a dialog, then one undo group. This board only.
   let pdfPagesDialog = null;
@@ -7935,6 +8051,7 @@ function buildBoardView(onFail, {
     const made = await Promise.resolve(session.addRefCards?.(stackAt(uploaded, at.x, at.y, h, w))).catch(() => null);
     if (disposed) return;
     if (Array.isArray(made) && made.length) { ctl.select(made); toast(failed ? `Added ${made.length} of ${files.length} images` : `Added ${made.length} ${made.length === 1 ? "image" : "images"}`, true); }
+    if (files.length === 1 && Array.isArray(made) && made.length === 1 && String(files[0]?.type || "").startsWith("image/")) offerLift(files[0], made[0]);
   };
   const editorTextarea = (node) => {
     if (!node) return null;
@@ -8103,7 +8220,7 @@ function buildBoardView(onFail, {
     switch (kind) {
       case "add":
       case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { commands: typeof onOpenCommands === "function", canStudy: true, boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "board-menu": return { hasLiftedInk: hasRawLift(b), liftInkShown: liftInkShown(), commands: typeof onOpenCommands === "function", canStudy: true, boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -8144,7 +8261,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && liftOffers.has(item.uid), isHighlight: item?.kind === "highlight", clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8908,6 +9025,10 @@ function buildBoardView(onFail, {
         break;
       }
       case "print-poster": openPosterPrint(); break;
+      case "lift-photo": void liftBoardPhoto(); break;
+      case "lift-pdf": if (item?.kind === "pdf") void liftPdfPhoto(pdfBlockUid(item)); break;
+      case "lift-image": if (item?.kind === "image") void liftImageCard(item); break;
+      case "lift-ink": showLiftInk(!liftInkShown()); break;
       case "print-pdf": if (item?.kind === "pdf") openPdfPrint(pdfBlockUid(item), pdfSourceOfItem(item)); break;
       case "web-read": if (isWebItem(item)) {
         if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
@@ -17766,6 +17887,7 @@ function buildBoardView(onFail, {
       guardSelection(false);
       closePdfPagesDialog();
       closePrintDialog();
+      closeLift();
       closeCalendarDialog();
       dropUploadInput?.();
       if (getFigureImages() === figureImages) setFigureImages(null);

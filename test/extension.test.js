@@ -64,7 +64,7 @@ test("settings panel follows spec section 6 ids, defaults and row types", () => 
     "look-canvas", "look-sections", "look-highlights", "theme",
     "parse-helper-url", "parse-engine-default", "parse-formula", "parse-ocr", "parse-page-reader", "parse-auto-read", "keep-reads", "ask-figure-images", "ask-model", "link-answer-sources", "parse-link-safe", "parse-numbered", "parse-footnotes", "parse-footnote-format",
     "image-index-colors", "image-proxy-read", "image-read-text", "image-vectors",
-    "export-background",
+    "export-background", "keep-lifted-photos",
     "comma-refs", "remote-proxies", "shape-card-look",
   ].sort());
   assert.equal(settingsDefaults()["auto-enhance"], true);
@@ -176,7 +176,7 @@ test("UI-10: settings are grouped, described in plain language, and reset applie
     }
   }
   assert.deepEqual(groups, ["Cards", "PDF reader", "Integrations", "Sections", "Connections", "Board", "Performance", "PDF parse", "Image search", "Advanced"]);
-  assert.deepEqual(members.Cards, ["default-card-look", "default-card-width", "default-card-height", "one-click-edit", "enter-in-card", "show-card-badges", "space-out", "pdf-cover", "pdf-cover-warm", "highlight-open", "pdf-dark"]);
+  assert.deepEqual(members.Cards, ["default-card-look", "default-card-width", "default-card-height", "one-click-edit", "enter-in-card", "show-card-badges", "space-out", "pdf-cover", "pdf-cover-warm", "highlight-open", "pdf-dark", "keep-lifted-photos"]);
   assert.deepEqual(members.Integrations, [
     "status-better-tasks", "better-tasks", "status-task-status-tags", "task-tool", "task-chips", "task-default-project",
     "status-roam-plexus", "status-compass", "interop", "status-highlighter", "card-chips", "resurface", "regions-inline",

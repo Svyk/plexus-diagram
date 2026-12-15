@@ -82,6 +82,8 @@ export const SETTING_IDS = Object.freeze({
   imageProxyRead: "image-proxy-read",
   imageText: "image-read-text",
   imageVectors: "image-vectors",
+  // Poster P4: a lifted photo is uploaded and kept under its sheet's record.
+  keepLiftedPhotos: "keep-lifted-photos",
   // R7 X1: what a picture export draws under the board.
   exportBackground: "export-background",
   // R7 F1.
@@ -168,6 +170,7 @@ const DEFAULTS = Object.freeze({
   [SETTING_IDS.parseFootnotes]: "inline",
   [SETTING_IDS.parseFootnoteFormat]: "extension",
   [SETTING_IDS.imageColors]: true,
+  [SETTING_IDS.keepLiftedPhotos]: true,
   [SETTING_IDS.imageProxyRead]: false,
   [SETTING_IDS.imageText]: false,
   [SETTING_IDS.imageVectors]: false,
@@ -771,6 +774,7 @@ const SETTING_ROWS = {
   [SETTING_IDS.parseFormula]: () => switchRow(SETTING_IDS.parseFormula, "Formula enrichment", "Ask Docling to read formulas as LaTeX. Off leaves a formula as a crop. This is the slow part of a Docling parse."),
   [SETTING_IDS.parseOcr]: () => selectRow(SETTING_IDS.parseOcr, "Parse OCR", "Auto lets the helper decide. On forces OCR. Off skips it. Scanned pages need OCR.", ["auto", "on", "off"]),
   [SETTING_IDS.parsePageReader]: () => selectRow(SETTING_IDS.parsePageReader, "High accuracy page reader", "All (default) reads every scanned page with the page model: better on photographed, handwritten and old printed pages, about ten times slower per scanned page. Doubtful reads only the scanned pages the recogniser is unsure of.", ["doubtful", "all"]),
+  [SETTING_IDS.keepLiftedPhotos]: () => switchRow(SETTING_IDS.keepLiftedPhotos, "Keep lifted photos", "On. When a photo of a printed sheet is lifted back, the photo is uploaded to Roam and kept under that sheet's print record, so you can look at the paper again later."),
   [SETTING_IDS.imageColors]: () => switchRow(SETTING_IDS.imageColors, "Index image colours", "On. While the board search panel lists Image or Figure cards, Plexus reads each picture once, in the background, to find its main colours so you can search by colour. Nothing leaves this device."),
   [SETTING_IDS.imageProxyRead]: () => switchRow(SETTING_IDS.imageProxyRead, "Read pictures other sites block", "Off. When a picture's host blocks direct reading, Plexus sends the picture's address to Roam's own proxy so its colours and text can be indexed. Nothing else is sent."),
   [SETTING_IDS.imageText]: () => switchRow(SETTING_IDS.imageText, "Read text in images", DEPOT_BUILD
@@ -799,7 +803,7 @@ const SETTING_ROWS = {
 const SETTING_GROUPS = [
   ["group-cards", "Cards", "How new cards look, and the marks on them.", [
     SETTING_IDS.defaultCardLook, SETTING_IDS.defaultCardWidth, SETTING_IDS.defaultCardHeight, DEVICE_SETTING_IDS.oneClickEdit, SETTING_IDS.enterInCard, SETTING_IDS.showCardBadges, SETTING_IDS.spaceOut,
-    SETTING_IDS.pdfCover, SETTING_IDS.pdfCoverWarm, SETTING_IDS.highlightOpen, SETTING_IDS.pdfDark,
+    SETTING_IDS.pdfCover, SETTING_IDS.pdfCoverWarm, SETTING_IDS.highlightOpen, SETTING_IDS.pdfDark, SETTING_IDS.keepLiftedPhotos,
   ]],
   ["group-pdf-reader", "PDF reader", "Roam's PDF window, in the sidebar and in the main view.", [
     SETTING_IDS.pdfReaderDark,

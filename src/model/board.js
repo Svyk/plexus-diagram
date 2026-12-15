@@ -29,6 +29,7 @@ import { drawingRefModel, isDrawingString } from "./drawing-card.js";
 import { shapeRefModel } from "./plexus-library.js";
 import { isContainerString, parseRegion } from "./regions.js";
 import { SHEET_TYPE, isSheetString } from "./sheet-block.js";
+import { readLift } from "./ink.js";
 import { listFromNodes } from "./snapshots.js";
 import { parseTrails } from "./trails.js";
 import { imageSrc } from "./export.js";
@@ -356,6 +357,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(type === "text" && layout.shape && layout.borderWidth ? { borderWidth: layout.borderWidth } : {}),
         ...(type === "text" && layout.shape && layout.borderStyle ? { borderStyle: layout.borderStyle } : {}),
         ...(type === "text" && layout.ink ? { ink: layout.ink } : {}),
+        ...(readLift(cplexus?.lift) ? { lift: readLift(cplexus.lift) } : {}),
         open: type === "card" ? child[":block/open"] !== false : undefined,
         autofit: !(type === "section" && layout.fit === false),
         keepOrder: type === "section" && layout.keepOrder === true,

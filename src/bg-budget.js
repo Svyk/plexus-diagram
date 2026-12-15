@@ -1,4 +1,5 @@
 import { sharedTaskProbe } from "./long-tasks.js";
+import { frameSliceMs } from "./frame-clock.js";
 
 // P8 U2. One background budget for the work that follows an open (links, ref and stat priming, PDF title repaints,
 // snapshot capture). A job runs in requestIdleCallback slices that stop at the idle deadline and at BG_SLICE_MS of
@@ -61,6 +62,9 @@ export function createBgBudget({
   starveMs = STARVE_MS,
   starveSliceMs = STARVE_SLICE_MS,
   inputPending = defaultInputPending(win),
+  // W7 Z1-4: a slice that runs while a gesture is held or the camera moved within cameraQuietMs (a starved slice, a
+  // direct job) is cut to the display's frame. Idle slices with no gesture live keep their budget.
+  liveSlice = (ms) => ms,
 } = {}) {
   let lastInput = -Infinity;
   let liveAt = -Infinity;
@@ -168,7 +172,9 @@ export function createBgBudget({
       done();
       const t0 = now();
       const real = typeof d?.timeRemaining === "function" && !(starved && d.fallback === true) ? d : null;
-      const sliceCap = starved ? Math.min(cap, starveSliceMs) : gated ? Math.min(cap, gateSliceMs) : cap;
+      const baseCap = starved ? Math.min(cap, starveSliceMs) : gated ? Math.min(cap, gateSliceMs) : cap;
+      let sliceCap = baseCap;
+      if (holds.size || now() - lastCamera < cameraQuietMs) { try { sliceCap = Number(liveSlice(baseCap)) || baseCap; } catch { sliceCap = baseCap; } }
       const deadline = {
         didTimeout: false,
         timeRemaining: () => {
@@ -270,7 +276,7 @@ export function bindBgBudgetFlag(fn) { flagOn = typeof fn === "function" ? fn : 
 export function bindBgGestureFlag(fn) { quietFlag = typeof fn === "function" ? fn : () => false; }
 export function bindBgGateFlag(fn) { gateFlag = typeof fn === "function" ? fn : () => false; }
 export function sharedBgBudget() {
-  if (!shared) shared = createBgBudget({ enabled: () => flagOn(), gestureQuiet: () => quietFlag(), gate: () => gateFlag() });
+  if (!shared) shared = createBgBudget({ enabled: () => flagOn(), gestureQuiet: () => quietFlag(), gate: () => gateFlag(), liveSlice: frameSliceMs });
   return shared;
 }
 export function resetSharedBgBudget() {

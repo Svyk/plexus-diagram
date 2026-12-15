@@ -11,6 +11,7 @@ import { deskTargetOf } from "../model/desk.js";
 import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
+import { frameSliceMs } from "../frame-clock.js";
 import { createLibraryPreview } from "../host/library-preview.js";
 import { createPlexusLibrary } from "../host/roam-plexus.js";
 import { addedToast, belowHeader, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
@@ -4154,7 +4155,30 @@ function buildBoardView(onFail, {
     const item = cardUid ? board()?.items.get(cardUid) : null;
     return item?.kind === "pdf" ? pdfBlockUid(item) : (cardUid || "");
   };
-  const coverUrlOf = (item) => coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+  // W7 Z1-1 (speed flag coverKeyMemo): a PDF card that points at another block read that block's string from Roam
+  // (a pull) for its cover key on every canvas paint, cover warm and sharp-cover pass: 343 ms of Roam pull in a
+  // rail-zoom run on the stress board. The key is kept per card while the board object and the card's own string
+  // are the same (a data change rebuilds the board), and at most COVER_ROWS_TTL_MS, like coverRowsIndex.
+  const coverKeyMemo = new Map();
+  const coverKeyStats = { reads: 0, hits: 0 };
+  const coverKeyMemoOn = () => { try { return notedSpeedFlags().coverKeyMemo !== false; } catch { return false; } };
+  const coverUrlOf = (item) => {
+    if (!item || !coverKeyMemoOn()) return coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    const current = board();
+    const at = Date.now();
+    const memo = typeof item.uid === "string" ? coverKeyMemo.get(item.uid) : null;
+    if (memo && memo.board === current && memo.string === item.string && memo.target === (item.target?.uid || "") && Math.abs(at - memo.at) < COVER_ROWS_TTL_MS) {
+      coverKeyStats.hits += 1;
+      return memo.key;
+    }
+    coverKeyStats.reads += 1;
+    const key = coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    if (typeof item.uid === "string") {
+      if (memo?.board !== current && coverKeyMemo.size > 4096) coverKeyMemo.clear();
+      coverKeyMemo.set(item.uid, { board: current, string: item.string, target: item.target?.uid || "", at, key });
+    }
+    return key;
+  };
   const wholePage = (value) => {
     const n = Number(value);
     return Number.isInteger(n) && n >= 1 ? n : null;
@@ -4373,7 +4397,8 @@ function buildBoardView(onFail, {
     try { if (notedSpeedFlags().canvasCovers === false) return null; } catch { return null; }
     let src = null;
     if (item.kind === "pdf") {
-      const key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
+      let key = "";
+      if (coverKeyMemoOn()) { try { key = coverUrlOf(item); } catch { key = ""; } } else key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
       if (!key) return null;
       const face = coverFaces.get(key);
       // A card never built (overview canvas) asks the cover store once; the load redraws the canvas.
@@ -5256,6 +5281,8 @@ function buildBoardView(onFail, {
   let settleFrame = null;
   let settleLive = false;
   let settleYield = false;
+  // W7 Z1-3: the settle's animation-frame parts (applyLod .. settleAttach) are still running.
+  let settleFramesLive = false;
   // A settle that fired during a gesture is not done. A quiet click does not start one, but it does not drop this one.
   let settleOwed = false;
   let gestureSnap = "";
@@ -5267,6 +5294,7 @@ function buildBoardView(onFail, {
     const stopFrame = settleFrame;
     settleFrame = null;
     settleLive = false;
+    settleFramesLive = false;
     try { stop?.(); } catch { /* gone */ }
     try { stopFrame?.(); } catch { /* gone */ }
   };
@@ -5757,6 +5785,29 @@ function buildBoardView(onFail, {
   let underlayKind = "";
   // The tier the boxes were drawn for: a burst canvas kept through a settle that flipped the tier is drawn again.
   let underlayTier = "";
+  // W7 Z1-5 (wheelNoAlloc): the burst underlay's box for each card and the [from, to] pair for each edge are kept per
+  // board and updated in place, so a burst redraw (each time the camera leaves the drawn window) builds no new object
+  // per card and edge. Off, every redraw built them all again (stress board: ~6,400 objects a redraw).
+  const burstEntries = new Map();
+  const burstPairs = new Map();
+  let burstBoard = null;
+  const wheelNoAllocOn = () => { try { return notedSpeedFlags().wheelNoAlloc !== false; } catch { return false; } };
+  const burstEntry = (item, rect) => {
+    let entry = burstEntries.get(item.uid);
+    if (!entry) { entry = { uid: item.uid, rect, color: "", title: "", cover: "", coverFit: "cover" }; burstEntries.set(item.uid, entry); }
+    entry.rect = rect;
+    entry.color = item.color || "";
+    entry.title = item.title || "";
+    entry.cover = canvasCoverOf(item);
+    entry.coverFit = item.kind === "image" ? "contain" : "cover";
+    const shape = item.type === "text" && item.shape ? item.shape : undefined;
+    if (shape !== undefined || "shape" in entry) entry.shape = shape;
+    if (item.mind && item.mindLayout) {
+      const m = entry.mind;
+      if (!m || m.layout !== item.mindLayout || m.dx !== item.mindDx || m.dy !== item.mindDy) entry.mind = { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy };
+    } else if ("mind" in entry) entry.mind = undefined;
+    return entry;
+  };
   const showUnderlay = () => {
     // C2: the overview canvas is the underlay already. A pan or a zoom burst does not redraw it (unless it no longer
     // covers the view sharply, E2-1).
@@ -5770,17 +5821,25 @@ function buildBoardView(onFail, {
     if (!b) return;
     const r = paintRects();
     const items = [];
+    const keep = wheelNoAllocOn();
+    if (!keep || burstBoard !== b) { burstEntries.clear(); burstPairs.clear(); burstBoard = keep ? b : null; }
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
-      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
+      if (!rect || itemsR.attachedUid(item.uid)) continue;
+      if (!keep) { items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) }); continue; }
+      items.push(burstEntry(item, rect));
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
       for (const e of b.edges.values()) {
         if (edgesR.edgeShown(e.uid)) continue;
         const a = r.get(e.from), c = r.get(e.to);
-        if (a && c) edges.push([a, c]);
+        if (!a || !c) continue;
+        if (!keep) { edges.push([a, c]); continue; }
+        let pair = burstPairs.get(e.uid);
+        if (!pair || pair[0] !== a || pair[1] !== c) { pair = [a, c]; burstPairs.set(e.uid, pair); }
+        edges.push(pair);
       }
     }
     underlayTier = tier;
@@ -5794,6 +5853,10 @@ function buildBoardView(onFail, {
   // when it settles; draw the queue again afterwards. A zoom from that cover into detail keeps the boxes
   // until the queue is empty. Opening already at detail does not paint them.
   let coverUids = new Set();
+  // W7 Z1-3: see releaseUnderlay.
+  const coverOnceOn = () => { try { return notedSpeedFlags().coverOncePerSettle !== false; } catch { return false; } };
+  const coverStats = { released: 0, painted: 0, held: 0, skipped: 0 };
+  let coverReleaseFrame = null;
   // A card counts as drawn when its shell exists. A parked or detached shell was painted and then
   // taken out of the document, so it still counts. Map-zoom cover boxes are the same card colour as
   // the board, so they do not. Overview still releases an edge onto those boxes (3.31.0). An end
@@ -5822,6 +5885,10 @@ function buildBoardView(onFail, {
   };
   paintOverviewCover = ({ quiet = false } = {}) => {
     if (disposed) return;
+    // W7 Z1-3: a quiet repaint (the shell queue or the attached shells changed) while the settle's frame parts or its
+    // slices run, or while its hand-off paint is queued, is the paint that hand-off makes anyway: the burst canvas or
+    // the cover already up shows every unattached card until then.
+    if (quiet && coverOnceOn() && (coverReleaseFrame || settleFramesLive || slicing) && !overviewCanvasOn()) { coverStats.held += 1; return; }
     if (overviewCanvasOn()) {
       ovDirty = true;
       if (!wheelLayer) paintOverviewCanvas({ band: !gesturing });
@@ -5857,14 +5924,33 @@ function buildBoardView(onFail, {
     underlayTier = tier;
     underlay.draw({ items, edges, zoom: vp.zoom, dpr: win?.devicePixelRatio || 1, styled: styledUnderlay(), tier, view: underlayView() });
   };
-  const releaseUnderlay = () => {
-    if (overviewCanvasOn() && paintOverviewCanvas()) return;
+  const releaseNow = () => {
     // E2-2: the cover that follows is drawn here; with underlayDrawn still set it returned at once, and an in-view card
     // still queued for its shell (a zoom into a part of the board the open had not built yet) showed nothing until the
     // pump built it (QA3 zoom-in: 123 of 139 cards for ~0.6 s).
     underlayDrawn = false;
     underlay.hide();
+    coverStats.painted += 1;
     paintOverviewCover();
+  };
+  // W7 Z1-3 (speed flag coverOncePerSettle): the hand-off cover was painted in the task that had just attached shells
+  // and flipped the tier, so its canvas calls (the title font, the first draw into a resized bitmap) forced the style
+  // recalc of the whole board: 504 ms of a rail-zoom run in paintOverviewCover under settleAttach, 80-100 ms a paint.
+  // It is painted once, at the start of the next frame, after the browser has done that style pass in its own frame;
+  // the canvas up now (the burst at the new zoom, or the last cover) stays until then. Requests in between share it.
+  const releaseUnderlay = () => {
+    if (overviewCanvasOn() && paintOverviewCanvas()) return;
+    coverStats.released += 1;
+    if (!coverOnceOn()) { releaseNow(); return; }
+    if (coverReleaseFrame) return;
+    coverReleaseFrame = timers.frame(() => {
+      coverReleaseFrame = null;
+      if (disposed || suspended) return;
+      // A gesture or a new settle's slices own the canvas now; their own hand-off paints the cover.
+      if (gesturing || wheelLayer || slicing) { coverStats.skipped += 1; return; }
+      if (overviewCanvasOn() && paintOverviewCanvas()) return;
+      releaseNow();
+    }, "cover-release");
   };
   // E2-2 (styledUnderlay): the in-view cards with no shell in the DOM (queued for a build, or built and not attached
   // yet), as boxes. Drawn after a settle hands off at detail, and redrawn as shells are built until none is left.
@@ -6023,7 +6109,11 @@ function buildBoardView(onFail, {
   const adaptiveOn = () => { try { return notedSpeedFlags().adaptiveSlices !== false; } catch { return false; } };
   const growOn = () => { try { return notedSpeedFlags().sliceGrow !== false; } catch { return false; } };
   const sliceEdgeBudget = () => (adaptiveOn() ? Math.round((SETTLE_EDGES * sliceShells) / SETTLE_SHELLS) : SETTLE_EDGES);
-  const sliceMs = () => (adaptiveOn() && growOn() && sliceShells > SETTLE_SHELLS ? Math.min(SLICE_MS_MAX, (SETTLE_SLICE_MS * sliceShells) / SETTLE_SHELLS) : SETTLE_SLICE_MS);
+  // W7 Z1-4 (hzBudget): the slice is scaled to the display's frame (frame-clock.js); at 60 Hz it is SETTLE_SLICE_MS.
+  const sliceMs = () => {
+    const base = frameSliceMs(SETTLE_SLICE_MS);
+    return adaptiveOn() && growOn() && sliceShells > SETTLE_SHELLS ? Math.min(SLICE_MS_MAX, (base * sliceShells) / SETTLE_SHELLS) : base;
+  };
   const adaptSlice = () => {
     const gap = sliceAt ? perfNow() - sliceAt : 0;
     const used = sliceShells;
@@ -6336,14 +6426,17 @@ function buildBoardView(onFail, {
     }
     if (disposed) return;
     settleLive = true;
+    settleFramesLive = true;
     const step = () => {
       settleFrame = null;
       if (gen !== settleGen || disposed) { settleLive = false; return; }
       const start = perfNow();
+      // W7 Z1-4 (hzBudget): a frame part's budget follows the display's frame.
+      const partMs = frameSliceMs(SETTLE_PART_MS);
       let ran = 0;
       while (list.length) {
         if (gen !== settleGen || disposed) { settleLive = false; return; }
-        if (ran > 0 && perfNow() - start >= SETTLE_PART_MS) {
+        if (ran > 0 && perfNow() - start >= partMs) {
           settleFrame = timers.frame(step, "settle-frame");
           return;
         }
@@ -6351,6 +6444,7 @@ function buildBoardView(onFail, {
         ran += 1;
         try { fn(); } catch { /* one part must not drop the rest */ }
       }
+      if (gen === settleGen) settleFramesLive = false;
       if (tail.length && gen === settleGen && !disposed) {
         queueSettleParts(tail);
         return;
@@ -18041,7 +18135,7 @@ function buildBoardView(onFail, {
     },
     // E3 probe: underlay bitmap redraws and reallocations since the mount.
     underlayStats() {
-      return underlay.stats();
+      return { ...underlay.stats(), cover: { ...coverStats } };
     },
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {

@@ -871,8 +871,8 @@ export function bandSheet(seed, { y0 = 121, y1 = 138, dens = 3 } = {}) {
 }
 
 // The Roam Plexus L4 live case (L5): a landscape Letter sheet (id 817890) with two table clippings side by side in one
-// band and nothing else printed; a yellow band over a row of the left table, two handwritten wavy lines above it
-// (one note, one stroke a line), an arrow from them towards the table and a pen ellipse around two numbers of the
+// band and nothing else printed; a yellow band over a row of the left table, two wavy lines above it (one note, each
+// line traced twice), an arrow from them towards the table and a pen ellipse traced twice around two numbers of the
 // right table. opts.ellipse false leaves the ellipse out; opts.wavy false the two lines; opts.arrow false the arrow;
 // opts.highlight false the band; opts.rows (3) the rows of each table; opts.bottomLine a pen line 10 mm inside the
 // bottom edge.
@@ -938,17 +938,22 @@ export function rpSheet(seed = 3, opts = {}) {
     return pts;
   };
   const blue = [28, 48, 150];
+  const dark = [32, 42, 110];
+  const light = [70, 110, 205];
   if (opts.wavy !== false) {
+    // Each wavy line traced twice, as in the live photo: a dark line and a lighter one 1.7 mm below it at the start,
+    // drifting to 1.1 mm at the end, where the two touch.
     const ids = [];
     for (const [x0, y0, len] of [[40, 48, 44], [40, 56.5, 34]]) {
-      const om = 1.9 + R() * 0.3;
       const ph = R() * 6;
-      ids.push(pens.length);
-      pens.push({ color: blue, width: 0.55, points: sample((t) => {
-        const u = t * len;
-        const tall = 1.4 * Math.max(0, Math.sin(u * 0.9 + ph)) ** 8;
-        return { x: x0 + u - 0.75 * Math.sin(om * u), y: y0 - 1.15 * Math.cos(om * u) - tall + 0.2 * Math.sin(u * 2.3 + ph) };
-      }, len * 4, 0.15) });
+      const lam = 5.6 + R() * 0.6;
+      for (const [dx, dy, color, width] of [[0, 0, dark, 0.5], [0.3, 1.7, light, 0.6]]) {
+        ids.push(pens.length);
+        pens.push({ color, width, points: sample((t) => {
+          const u = t * len;
+          return { x: x0 + dx + u, y: y0 + dy * (1 - 0.35 * t) + 1.5 * Math.sin((2 * Math.PI * u) / lam + ph) + 0.25 * Math.sin(u * 0.3 + ph) };
+        }, len * 3, 0.1) });
+      }
     }
     drawn.push({ kind: "note", pens: ids, text: [], rows: 2 });
   }
@@ -975,12 +980,17 @@ export function rpSheet(seed = 3, opts = {}) {
     const rx = (Math.max(a.x1, b.x1) - Math.min(a.x0, b.x0)) / 2 + 4;
     const ry = (b.y1 - a.y0) / 2 + 3;
     const t0 = 2.2 + R() * 0.5;
-    pens.push({ color: blue, width: 0.6, points: sample((u) => {
-      const ang = t0 + u * 6.28 * 1.06;
-      const jr = 1 + 0.05 * Math.sin(ang * 3 + t0);
-      return { x: cx + rx * jr * Math.cos(ang), y: cy + ry * jr * Math.sin(ang) };
-    }, 2 * Math.PI * Math.max(rx, ry)) });
-    drawn.push({ kind: "drawing", pens: [pens.length - 1], text: [a, b], circle: true });
+    // Traced twice, the second loop a little larger and lower (the live photo's).
+    const ring = [];
+    for (const [ox, oy, gx, gy, color, width] of [[0, 0, 1, 1, dark, 0.55], [0.6, 2, 1.04, 1.12, light, 0.7]]) {
+      ring.push(pens.length);
+      pens.push({ color, width, points: sample((u) => {
+        const ang = t0 + u * 6.28 * 1.06;
+        const jr = 1 + 0.05 * Math.sin(ang * 3 + t0);
+        return { x: cx + ox + gx * rx * jr * Math.cos(ang), y: cy + oy + gy * ry * jr * Math.sin(ang) };
+      }, 2 * Math.PI * Math.max(rx, ry)) });
+    }
+    drawn.push({ kind: "drawing", pens: ring, text: [a, b], circle: true });
   }
   if (opts.bottomLine) {
     // A real pen line 10 mm inside the bottom edge, across most of the sheet.

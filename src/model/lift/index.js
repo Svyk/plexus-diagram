@@ -7,7 +7,7 @@
 // DOM or Roam.
 
 import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from "./homography.js";
-import { QUAD_FIT_LIMIT, detectMarks, markCenters, markRects, quadFit, readSheetCode, searchSheetCode } from "./marks.js";
+import { QUAD_FIT_LIMIT, detectMarks, markCenters, markZones, quadFit, readSheetCode, searchSheetCode } from "./marks.js";
 import { dilateMask, toGray, resizeArea } from "./raster.js";
 import { affineToH, alignmentCheck, alignmentResidual, edgeFraction, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT, scaleOriginalEdges, SHARP_LIMIT, SPARSE_EDGES } from "./register.js";
 import { flattenLighting, inkMask, matchOriginal, otherRegions, windowRadii } from "./separate.js";
@@ -39,8 +39,8 @@ function sizeList(sheetSize) {
 // size and each of four turns until the code reads. When none reads (L4-6), the first two quads are searched
 // (searchSheetCode) at each size and turn they fit; with opts.knownIds and still no read, a guess is taken (codeOk
 // false, codeGuess true). opts.found: a detectMarks result to use. Returns { markScore, corners (work px, TL TR BR BL
-// in sheet order when the code read or was guessed), sheet, H (sheet units to work px), sheetId, codeOk, codeGuess }
-// or null when no finders were found; with no read and no guess, the best quad and the first size.
+// in sheet order when the code read or was guessed), sheet, H (sheet units to work px), sheetId, codeOk, codeGuess,
+// place (where a search found the strip, else null) } or null when no finders were found; with no read and no guess, the best quad and the first size.
 export function findSheet(work, gray, sizes, opts = {}) {
   const found = opts.found || detectMarks(work, { gray, sizes });
   if (!found) return null;
@@ -55,7 +55,7 @@ export function findSheet(work, gray, sizes, opts = {}) {
     }
     return null;
   };
-  const hit = (code, size, H, dst) => ({ markScore: found.score, corners: dst, sheet: size, H, sheetId: code.id, codeOk: code.ok, codeGuess: !!code.guess });
+  const hit = (code, size, H, dst) => ({ markScore: found.score, corners: dst, sheet: size, H, sheetId: code.id, codeOk: code.ok, codeGuess: !!code.guess, place: code.place || null });
   for (const quad of quads) {
     for (const size of sizes) {
       const got = turns(quad, size, (H, dst) => {
@@ -82,7 +82,7 @@ export function findSheet(work, gray, sizes, opts = {}) {
   }
   if (guess) return guess;
   const corners = quads[0].corners;
-  return { markScore: found.score, corners, sheet: sizes[0], H: homographyFrom4(markCenters(sizes[0]), corners), sheetId: 0, codeOk: false, codeGuess: false };
+  return { markScore: found.score, corners, sheet: sizes[0], H: homographyFrom4(markCenters(sizes[0]), corners), sheetId: 0, codeOk: false, codeGuess: false, place: null };
 }
 
 // A quick look at an image before a full lift (L4-4: a host's "Lift onto board?" prompt on drop): the marks and the
@@ -131,6 +131,7 @@ export async function liftPhoto(photo, opts = {}) {
   let sheetId = 0;
   let codeOk = false;
   let codeGuess = false;
+  let place = null;
   let markScore = 0;
   if (Array.isArray(opts.corners) && opts.corners.length === 4) {
     corners = opts.corners.map((p) => ({ x: p.x / kx, y: p.y / ky }));
@@ -145,6 +146,7 @@ export async function liftPhoto(photo, opts = {}) {
       sheetId = found.sheetId;
       codeOk = found.codeOk;
       codeGuess = found.codeGuess;
+      place = found.place;
     }
   }
   lap("marks");
@@ -228,9 +230,23 @@ export async function liftPhoto(photo, opts = {}) {
   }
   lap("field");
 
-  const ignore = marked
-    ? markRects(sheet).map((r) => ({ x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy }))
-    : [];
+  // The marks and the code strip are never ink (L4-7), read or not: their zones (markZones; every side's strip when no
+  // code read or was guessed) placed where the marks are in the photo, through the marks' own homography and back
+  // through the raster's, so registration moving the content does not move them off the marks.
+  let ignore = [];
+  if (marked) {
+    const toRaster = invert(Hr);
+    const viaMarks = toRaster ? multiply(toRaster, Hm) : null;
+    ignore = markZones(sheet, { place, anySide: !codeOk && !codeGuess }).map((r) => {
+      if (!viaMarks) return { x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy };
+      const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]].map(([x, y]) => apply(viaMarks, { x, y }));
+      const xs = pts.map((p) => p.x);
+      const ys = pts.map((p) => p.y);
+      const x0 = Math.min(...xs, r.x * sx);
+      const y0 = Math.min(...ys, r.y * sy);
+      return { x: x0, y: y0, w: Math.max(...xs, (r.x + r.w) * sx) - x0, h: Math.max(...ys, (r.y + r.h) * sy) - y0 };
+    });
+  }
   // Match the original to the photo (blur and tone) before subtracting. Off with opts.match === false.
   const matched = opts.match === false ? null : matchOriginal(toGray(flat), origGray, W, Hh);
   // Subtraction window per patch from the field's residual (opts.windowOpts); with no field, a fixed 2 px one.

@@ -69,6 +69,35 @@ export function markRects(sheet, pad = 1.5) {
   return out;
 }
 
+// Areas a lift must leave out (L4-7): the four finders and the code strip, padded by opts.pad (1.5) sheet units, as
+// { x, y, w, h } in sheet units. opts.place ({ dxL, dyL, dxR, dyR }, sheet units, from searchSheetCode) moves the strip
+// where the code was found; opts.anySide (the code did not read, so which side holds it is not known) gives a strip
+// on every side, each sized for that side's length.
+export function markZones(sheet, opts = {}) {
+  const pad = opts.pad ?? 1.5;
+  const out = markCenters(sheet).map((c) => ({ x: c.x - HALF - pad, y: c.y - HALF - pad, w: SIZE + 2 * pad, h: SIZE + 2 * pad }));
+  const cells = codeCells(sheet);
+  const a = cells[0];
+  const b = cells[cells.length - 1];
+  const pl = opts.place || { dxL: 0, dyL: 0, dxR: 0, dyR: 0 };
+  const x0 = a.x + Math.min(pl.dxL, 0) - pad;
+  const x1 = b.x + b.w + Math.max(pl.dxR, 0) + pad;
+  const y0 = a.y + Math.min(pl.dyL, pl.dyR) - pad;
+  const y1 = a.y + a.h + Math.max(pl.dyL, pl.dyR) + pad;
+  out.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+  if (opts.anySide) {
+    const turned = codeCells({ w: sheet.h, h: sheet.w });
+    const ta = turned[0];
+    const tb = turned[turned.length - 1];
+    const c = MARK_LAYOUT.inset + HALF;
+    const len = tb.x + tb.w - ta.x;
+    // Top: the bottom strip mirrored; left and right: the turned sheet's strip along the long sides.
+    out.push({ x: a.x - pad, y: c - a.h / 2 - pad, w: b.x + b.w - a.x + 2 * pad, h: a.h + 2 * pad });
+    for (const x of [c, sheet.w - c]) out.push({ x: x - ta.h / 2 - pad, y: (sheet.h - len) / 2 - pad, w: ta.h + 2 * pad, h: len + 2 * pad });
+  }
+  return out;
+}
+
 function crc4(bits) {
   let reg = 0;
   for (const bit of bits) {
@@ -431,7 +460,8 @@ export function readSheetCode(img, H, sheet, opts = {}) {
 // the bottom finders give (a fifth of their contrast) and its bits pass the CRC; the id most placements read wins
 // when at least three read it and no other id has a third as many. With opts.knownIds and no such read, the known id
 // nearest any clear placement holding four or more black cells, at most two bits away and alone at that distance, is
-// returned as a guess. Returns { id, ok, bits, guess, votes, distance }.
+// returned as a guess. Returns { id, ok, bits, guess, votes, distance, place } (place: where the strip was found,
+// { dxL, dyL, dxR, dyR } in sheet units, the median of the placements that read it; null on no read).
 export function searchSheetCode(img, H, sheet, opts = {}) {
   const w = img.width;
   const h = img.height;
@@ -440,7 +470,7 @@ export function searchSheetCode(img, H, sheet, opts = {}) {
   const reachX = opts.reachX ?? 2;
   const reachY = opts.reachY ?? 3;
   const step = opts.step || 0.5;
-  const none = { id: 0, ok: false, bits: null, guess: false, votes: 0, distance: null };
+  const none = { id: 0, ok: false, bits: null, guess: false, votes: 0, distance: null, place: null };
   const refs = finderRefs(gray, w, h, H, sheet);
   if (!refs) return none;
   const cells = codeCells(sheet);
@@ -487,6 +517,7 @@ export function searchSheetCode(img, H, sheet, opts = {}) {
   const movesY = [];
   for (let v = -reachY; v <= reachY + 1e-9; v += step) movesY.push(v);
   const votes = new Map();
+  const places = new Map();
   const bits = new Array(n);
   const hw = 0.3 * first.w;
   const hh = 0.3 * first.h;
@@ -504,23 +535,34 @@ export function searchSheetCode(img, H, sheet, opts = {}) {
     }
     if (!clear) continue;
     const dec = decodeSheetCode(bits);
-    if (dec.ok) votes.set(dec.id, (votes.get(dec.id) || 0) + 1);
-    else if (known.length && black >= 4) {
+    if (dec.ok) {
+      votes.set(dec.id, (votes.get(dec.id) || 0) + 1);
+      if (!places.has(dec.id)) places.set(dec.id, []);
+      places.get(dec.id).push([dxL, dyL, dxR, dyR]);
+    } else if (known.length && black >= 4) {
       for (const k of known) {
         let d = 0;
         for (let i = 0; i < n; i += 1) if (bits[i] !== k.code[i]) d += 1;
-        if (d < k.best) { k.best = d; k.count = 1; } else if (d === k.best) k.count += 1;
+        if (d < k.best) { k.best = d; k.count = 1; k.places = [[dxL, dyL, dxR, dyR]]; } else if (d === k.best) { k.count += 1; k.places.push([dxL, dyL, dxR, dyR]); }
       }
     }
   }
+  // Where the strip sits: the median of the placements that read it, per end.
+  const median = (list) => {
+    const at = (k) => {
+      const v = list.map((p) => p[k]).sort((u, q) => u - q);
+      return v[v.length >> 1];
+    };
+    return { dxL: at(0), dyL: at(1), dxR: at(2), dyR: at(3) };
+  };
   const ranked = [...votes.entries()].sort((a, b) => b[1] - a[1]);
   if (ranked.length && ranked[0][1] >= 3 && (ranked.length < 2 || ranked[1][1] * 3 <= ranked[0][1])) {
-    return { id: ranked[0][0], ok: true, bits: encodeSheetCode(ranked[0][0]), guess: false, votes: ranked[0][1], distance: 0 };
+    return { id: ranked[0][0], ok: true, bits: encodeSheetCode(ranked[0][0]), guess: false, votes: ranked[0][1], distance: 0, place: median(places.get(ranked[0][0])) };
   }
   if (!ranked.length && known.length) {
     known.sort((a, b) => a.best - b.best);
     const k = known[0];
-    if (k.best <= 2 && (known.length < 2 || known[1].best > k.best)) return { id: k.id, ok: false, bits: k.code.slice(), guess: true, votes: 0, distance: k.best };
+    if (k.best <= 2 && (known.length < 2 || known[1].best > k.best)) return { id: k.id, ok: false, bits: k.code.slice(), guess: true, votes: 0, distance: k.best, place: median(k.places) };
   }
   return none;
 }

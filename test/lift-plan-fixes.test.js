@@ -31,3 +31,12 @@ test("LA-7: an underline or side bar found again 0.1 mm off is already lifted; o
   assert.equal(plan.highlights.length, 0);
 });
 
+test("LA-4: highlighter bands of different heights in one cluster keep their own heights", () => {
+  // Two highlights side by side (2 mm apart), 2 mm and 8 mm tall, away from any clipping.
+  const res = result({ highlights: [{ color: "yellow", x: 0.1, y: 0.2, w: 0.1, h: 0.02 }, { color: "yellow", x: 0.21, y: 0.2, w: 0.1, h: 0.08 }] });
+  const plan = planBoardLift({ record: RECORD, result: res });
+  const bands = plan.ink.filter((g) => g.layer === "band");
+  assert.deepEqual(bands.map((g) => g.width).sort((a, b) => a - b), [10, 40], "2 mm and 8 mm at 5 world units a mm");
+  assert.equal(planCounts(plan).highlights, 2);
+});
+

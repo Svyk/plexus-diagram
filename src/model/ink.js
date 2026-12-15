@@ -20,13 +20,15 @@ export const INK_PAD = 6;
 export const INK_MAX_PATHS = 300;
 export const INK_MAX_CHARS = 60000;
 export const INK_MAX_POINTS = 2000;
+// The widest stroke an ink item stores (world units in its box).
+export const INK_MAX_WIDTH = 64;
 export const INK_STRING = "Ink sketch";
 export const INK_ERASER_RADIUS = 10;
 // Pressure scales the half width between 0.4x and 1.6x: 0.5 (a mouse) draws the chosen width.
 const P_MIN = 0.4;
 const P_SPAN = 1.2;
 const MIN_WIDTH = 0.5;
-const MAX_WIDTH = 64;
+const MAX_WIDTH = INK_MAX_WIDTH;
 
 const finite = (n) => typeof n === "number" && Number.isFinite(n);
 const clamp01 = (n) => (finite(n) ? Math.max(0, Math.min(1, n)) : INK_DEFAULT_PRESSURE);

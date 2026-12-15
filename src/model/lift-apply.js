@@ -11,6 +11,7 @@ import {
   ANNOT_COLORS, INK_KEY, NOTE_KEY, annotColor, cleanStrokes, hashProps, highlightProps, highlightString, inkPaths,
   notesAnchorPlan, strokesBox, validHighlightProps,
 } from "./pdf-annotate.js";
+import { INK_MAX_WIDTH, INK_PAD, normalizeInkItem } from "./ink.js";
 
 export const LIFT_CAP = 4000;
 export const FINGERPRINT_IOU = 0.6;
@@ -318,6 +319,25 @@ function clusters(boxes, gap) {
   return boxes.map((_, i) => find(i));
 }
 
+// ---- ink items ----
+
+// A band's height class: bands within about a quarter of each other's height share an ink item (one item, one width).
+const heightClass = (w) => Math.round(Math.log(Math.max(0.5, w)) / Math.log(1.25));
+
+// The ink item for lifted strokes (world units). A pen's width cap would flatten a highlighter band or an Other region,
+// whose stroke width is its box height: a wider stroke is stored scaled down, and the item keeps its world size (the
+// card scales its ink into its box).
+export function liftInkItem(strokes, { color = "", width } = {}) {
+  const w = Number(width);
+  if (!(w > INK_MAX_WIDTH)) return normalizeInkItem(strokes, { color, width });
+  const s = INK_MAX_WIDTH / w;
+  const scaled = (strokes || []).map((st) => ({ points: (st?.points || []).map((p) => ({ x: p.x * s, y: p.y * s, p: p.p })) }));
+  const made = normalizeInkItem(scaled, { color, width: INK_MAX_WIDTH, pad: INK_PAD * s, tolerance: 0.35 * s });
+  if (!made) return null;
+  const r = made.rect;
+  return { rect: { x: r.x / s, y: r.y / s, w: r.w / s, h: r.h / s }, ink: made.ink };
+}
+
 // ---- the board plan ----
 
 // planBoardLift({ record, result, toggles, texts, clips, cards, existing, cap }):
@@ -432,7 +452,8 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     inkMarks.push({ mark: m, layer: BAND_LAYER, strokes: band, world: true, color: boardInkColor(m.color), other: true });
   }
 
-  // Ink items: per card the ink sits over, else per cluster of nearby marks; one item per area, layer and colour.
+  // Ink items: per card the ink sits over, else per cluster of nearby marks; one item per area, layer and colour, and
+  // for bands per height class (one ink item has one width).
   const groups = new Map();
   const free = inkMarks.map((x) => {
     const world = worldOf(x.mark);
@@ -450,7 +471,7 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     for (const s of x.strokes.map(toWorld)) {
       if (!s.points.length) continue;
       const color = x.layer === BAND_LAYER ? x.color : boardInkColor(x.strokes[0]?.color || x.mark.color);
-      const key = `${area}|${x.layer}|${color}${x.other ? "|other" : ""}`;
+      const key = `${area}|${x.layer}|${color}${x.other ? "|other" : ""}${x.layer === BAND_LAYER ? `|h${heightClass(s.width)}` : ""}`;
       let g = groups.get(key);
       if (!g) {
         g = { key, layer: x.layer, color, widths: [], strokes: [], fps: [], marks: [], other: x.other === true };
@@ -511,9 +532,11 @@ function dropFrom(list, pick, later, ids = null) {
 
 // What Apply would add, for the dialog: { pen, highlights, notes, arrows, total }.
 export function planCounts(plan) {
-  const ink = (plan.ink || []).filter((g) => g.layer === INK_LAYER).reduce((n, g) => n + g.marks.length, 0);
-  const bands = (plan.ink || []).filter((g) => g.layer === BAND_LAYER && !g.other).reduce((n, g) => n + g.marks.length, 0);
-  const other = (plan.ink || []).filter((g) => g.other).reduce((n, g) => n + g.marks.length, 0) + (plan.highlights || []).filter((h) => h.other).length;
+  // A mark split over several items (an item cap, or bands of two heights) counts once.
+  const marksIn = (pick) => new Set((plan.ink || []).filter(pick).flatMap((g) => g.marks)).size;
+  const ink = marksIn((g) => g.layer === INK_LAYER);
+  const bands = marksIn((g) => g.layer === BAND_LAYER && !g.other);
+  const other = marksIn((g) => g.other) + (plan.highlights || []).filter((h) => h.other).length;
   const pen = ink + (plan.penNotes || []).reduce((n, p) => n + p.marks.length, 0);
   const highlights = (plan.highlights || []).filter((h) => !h.other).length + bands;
   const notes = (plan.notes || []).length + (plan.highlights || []).reduce((n, h) => n + h.notes.length, 0) + (plan.textNotes || []).length;

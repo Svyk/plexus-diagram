@@ -196,3 +196,22 @@ test("LA-3: corners the user dragged carry into a Strength re-run, a sheet pick 
   } finally { restore(); }
 });
 
+test("LA-4: an Other region on a large poster keeps its height on the board", async () => {
+  // 15 world units a mm: a region 0.1 of the sheet tall is about 419 world units.
+  const env = await boardSetup({ scale: 15 });
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const other = [{ box: { x: 0.5, y: 0.5, w: 0.1, h: 0.1 }, color: "#d83b3b", area: 40 }];
+    const run = startBoard(env, stub, { lift: fakeLift({ strokes: [], extra: { other } }) });
+    await run.ready;
+    run.change({ reason: "toggles", toggles: { other: true } });
+    await run.apply();
+    const band = [...env.session.board.items.values()].find((i) => i.lift?.layer === "band");
+    assert.ok(band);
+    const want = 0.1 * SHEET.h * 15;
+    assert.ok(band.h >= want && band.h < want + 40, `height ${band.h}, about ${want}`);
+    assert.ok(Math.abs(band.w - (0.1 * SHEET.w * 15 + want)) < 40, "the band's round ends add its height to its width");
+    assert.ok(Math.abs(band.ink.width * (band.h / band.ink.vh) - want) < 1, "the stroke is as tall as the region");
+  } finally { restore(); }
+});

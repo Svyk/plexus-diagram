@@ -11,11 +11,11 @@ import { boardOriginalSvg, pdfOriginalSvg, recordView, sheetsOnBoard } from "../
 import { sheetContent } from "./print-dialog.js";
 import { faceBox } from "../model/export.js";
 import { clippingOfString } from "../model/clipping.js";
-import { normalizeInkItem, INK_STRING } from "../model/ink.js";
+import { INK_STRING } from "../model/ink.js";
 import { dailyTitle } from "../model/journal.js";
 import {
   FOREIGN_TEXT, INK_LAYER, NOTE_LAYER, NO_SHEETS_TEXT, RAW_LAYER, GUESS_NOTE, cleanFingerprints, noteString, couldNotLineUp, knownSheetIds, lookupSheet,
-  marksOf, noteCropBox, overlayShapes, pdfWriteOps, pickOptions, planBoardLift, planCounts, planPdfLift,
+  liftInkItem, marksOf, noteCropBox, overlayShapes, pdfWriteOps, pickOptions, planBoardLift, planCounts, planPdfLift,
   separateOptionsFor, sheetLabel, sheetSizes, standingFingerprints, textInRects,
 } from "../model/lift-apply.js";
 import { liftedHighlightRows } from "../model/hl-rules.js";
@@ -632,7 +632,7 @@ export function openLift(ctx) {
 
   function boardWrites(record, plan, spec) {
     for (const g of plan.ink) {
-      const made = normalizeInkItem(g.strokes.map((s) => ({ points: s.points })), { color: g.color, width: g.width });
+      const made = liftInkItem(g.strokes.map((s) => ({ points: s.points })), { color: g.color, width: g.width });
       if (!made) continue;
       spec.items.push({ key: g.key, string: INK_STRING, rect: made.rect, layout: { type: "text", fixedH: true, ink: made.ink }, lift: { sheet: record.uid, layer: g.layer, fp: g.fps } });
     }

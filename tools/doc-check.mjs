@@ -38,6 +38,7 @@ export const MODULE_FILES = [
   "src/model/lift/homography.js",
   "src/model/lift/register.js",
   "src/model/lift/separate.js",
+  "src/model/lift/vectorize.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";

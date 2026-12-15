@@ -171,25 +171,53 @@ function endDirection(pix, w, atStart, reach) {
   return [dx / len, dy / len];
 }
 
+// Junction folding limits (L6-3): a crossing holds at most FOLD_MAX junction clusters, its folded bridges span at
+// most FOLD_SPAN bridge lengths, and at most PAIR_ENDS ends (those nearest its middle) are paired at it. Real ink
+// (bench and calib) folds up to 15 junctions over 5.4 bridge lengths and pairs up to 10 ends at one crossing; noise
+// thins to one web of junctions, and folding it all into one crossing paired every end against every other.
+export const FOLD_MAX = 24;
+export const FOLD_SPAN = 8;
+export const PAIR_ENDS = 16;
+
 // Join paths through crossings: at each junction cluster, pair the ends that continue each other most straight
 // (outward directions within 60 degrees of opposite), then chain the pairs into longer paths.
 function joinPaths(paths, w, dist, bridgeMax = 0) {
   // A crossing of two thick strokes thins to two junctions and a short bridge: fold the bridge into one crossing.
   const root = new Map();
   const find = (j) => {
-    while (root.has(j) && root.get(j) !== j) j = root.get(j);
-    return j;
+    let r = j;
+    while (root.has(r) && root.get(r) !== r) r = root.get(r);
+    while (j !== r) { const next = root.get(j); root.set(j, r); j = next; }
+    return r;
   };
+  // Per crossing: how many junction clusters it holds and the box of its folded bridges' pixels.
+  const fold = new Map();
   const kept = [];
   for (const p of paths) {
     if (p.ja && p.jb && p.ja !== p.jb) {
       let r = 0;
       for (const i of p.pix) if (dist[i] > r) r = dist[i];
-      if (p.pix.length <= 2 * Math.sqrt(r) + 3) {
+      const len = 2 * Math.sqrt(r) + 3;
+      if (p.pix.length <= len) {
         const a = find(p.ja);
         const b = find(p.jb);
-        if (a !== b) root.set(a, b);
-        continue;
+        if (a === b) continue;
+        const fa = fold.get(a) || { n: 1, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+        const fb = fold.get(b) || { n: 1, x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+        const f = { n: fa.n + fb.n, x0: Math.min(fa.x0, fb.x0), y0: Math.min(fa.y0, fb.y0), x1: Math.max(fa.x1, fb.x1), y1: Math.max(fa.y1, fb.y1) };
+        for (const i of p.pix) {
+          const x = i % w;
+          const y = (i - x) / w;
+          if (x < f.x0) f.x0 = x;
+          if (x > f.x1) f.x1 = x;
+          if (y < f.y0) f.y0 = y;
+          if (y > f.y1) f.y1 = y;
+        }
+        if (f.n <= FOLD_MAX && Math.max(f.x1 - f.x0, f.y1 - f.y0) <= FOLD_SPAN * len) {
+          root.set(a, b);
+          fold.set(b, f);
+          continue;
+        }
       }
     }
     kept.push(p);
@@ -206,9 +234,19 @@ function joinPaths(paths, w, dist, bridgeMax = 0) {
       const j = atStart ? p.ja : p.jb;
       if (!j) continue;
       if (!ends.has(j)) ends.set(j, []);
-      ends.get(j).push({ idx, atStart, dir: endDirection(p.pix, w, atStart, 8) });
+      ends.get(j).push({ idx, atStart, dir: endDirection(p.pix, w, atStart, 8), at: atStart ? p.pix[0] : p.pix[p.pix.length - 1] });
     }
   });
+  for (const [j, list] of ends) {
+    if (list.length <= PAIR_ENDS) continue;
+    let mx = 0;
+    let my = 0;
+    for (const e of list) { mx += e.at % w; my += Math.floor(e.at / w); }
+    mx /= list.length;
+    my /= list.length;
+    const d = (e) => ((e.at % w) - mx) ** 2 + (Math.floor(e.at / w) - my) ** 2;
+    ends.set(j, list.map((e) => ({ e, d: d(e) })).sort((a, b) => a.d - b.d).slice(0, PAIR_ENDS).map((x) => x.e));
+  }
   const link = new Map();
   const key = (idx, atStart) => idx * 2 + (atStart ? 0 : 1);
   for (const list of ends.values()) {
@@ -439,21 +477,39 @@ export function joinStrokes(strokes, opts = {}) {
       if (dir) ends.push({ i, atStart, p: atStart ? pts[0] : pts[pts.length - 1], dir });
     }
   });
+  // Ends on a grid of gap-sized cells (L6-3): only ends in a cell and the eight around it can be within gap. A noisy
+  // photo traces thousands of pieces, and testing every pair of ends took seconds.
+  const cell = gap > 0 ? gap : 1;
+  const grid = new Map();
+  const cellKey = (gx, gy) => `${gx},${gy}`;
+  ends.forEach((e, a) => {
+    const k = cellKey(Math.floor(e.p.x / cell), Math.floor(e.p.y / cell));
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push(a);
+  });
   const cands = [];
-  for (let a = 0; a < ends.length; a += 1) for (let b = a + 1; b < ends.length; b += 1) {
+  for (let a = 0; a < ends.length; a += 1) {
+    const gx = Math.floor(ends[a].p.x / cell);
+    const gy = Math.floor(ends[a].p.y / cell);
+    for (let dy = -1; dy <= 1; dy += 1) for (let dx = -1; dx <= 1; dx += 1) for (const b of grid.get(cellKey(gx + dx, gy + dy)) || []) {
+      if (b > a) pair(a, b);
+    }
+  }
+  function pair(a, b) {
     const A = ends[a], B = ends[b];
-    if (A.i === B.i) continue;
+    if (A.i === B.i) return;
     const ca = rgbs[A.i], cb = rgbs[B.i];
-    if (ca && cb && (ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2 > 90 * 90) continue;
+    if (ca && cb && (ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2 > 90 * 90) return;
     const dx = B.p.x - A.p.x, dy = B.p.y - A.p.y;
     const g = Math.hypot(dx, dy);
-    if (g > gap) continue;
+    if (g > gap) return;
     const opp = -(A.dir.x * B.dir.x + A.dir.y * B.dir.y);
-    if (opp < cosMax) continue;
-    if (g > unit && ((dx * A.dir.x + dy * A.dir.y) / g < cosMax || -(dx * B.dir.x + dy * B.dir.y) / g < cosMax)) continue;
-    cands.push({ A, B, cost: g / gap + (1 - opp) });
+    if (opp < cosMax) return;
+    if (g > unit && ((dx * A.dir.x + dy * A.dir.y) / g < cosMax || -(dx * B.dir.x + dy * B.dir.y) / g < cosMax)) return;
+    cands.push({ A, B, a, b, cost: g / gap + (1 - opp) });
   }
-  cands.sort((p, q) => p.cost - q.cost || p.A.i - q.A.i || p.B.i - q.B.i);
+  // Ties keep the order of the pair of ends (a, b), as a test of every pair in order gave them.
+  cands.sort((p, q) => p.cost - q.cost || p.A.i - q.A.i || p.B.i - q.B.i || p.a - q.a || p.b - q.b);
   const parent = strokes.map((_, i) => i);
   const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
   const link = new Map();
@@ -500,12 +556,20 @@ export function joinStrokes(strokes, opts = {}) {
   }
   // Specks on another stroke's ink.
   const olens = out.map((s) => strokeLength(s.points || []));
+  const boxes = out.map((s) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of s.points || []) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    return { x0, y0, x1, y1 };
+  });
   return out.filter((s, i) => {
     if (olens[i] > Math.max(s.width || 0, unit)) return true;
     for (let j = 0; j < out.length; j += 1) {
       if (j === i || olens[j] <= olens[i]) continue;
       const o = out[j].points || [];
       const lim = (out[j].width || 0) / 2;
+      // Every point of the speck lies within lim of out[j]'s polyline, so inside its box grown by lim.
+      const bi = boxes[i], bj = boxes[j];
+      if ((s.points || []).length && (bi.x0 < bj.x0 - lim || bi.x1 > bj.x1 + lim || bi.y0 < bj.y0 - lim || bi.y1 > bj.y1 + lim)) continue;
       const on = (s.points || []).every((p) => {
         for (let k = 0; k + 1 < o.length; k += 1) if (segmentDistance(p, o[k], o[k + 1]) <= lim) return true;
         return o.length === 1 && Math.hypot(p.x - o[0].x, p.y - o[0].y) <= lim;

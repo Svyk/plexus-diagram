@@ -119,14 +119,19 @@ export function clusterStrokes(strokes, opts = {}) {
     const id = next;
     next += 1;
     label[i] = id;
-    const queue = nb;
+    // A point is labelled when it is queued (L6-3), so it is queued once: labelled on taking it off the queue, every
+    // core neighbour queued it again, and a dense noisy photo grew the queue past memory.
+    const queue = [];
+    const take = (list) => {
+      for (const m of list) {
+        if (label[m] === -1) label[m] = id;
+        else if (label[m] === -2) { label[m] = id; queue.push(m); }
+      }
+    };
+    take(nb);
     for (let q = 0; q < queue.length; q += 1) {
-      const j = queue[q];
-      if (label[j] === -1) label[j] = id;
-      if (label[j] !== -2) continue;
-      label[j] = id;
-      const nj = neighbours(j);
-      if (nj.length >= o.minPts) for (const m of nj) if (label[m] === -2 || label[m] === -1) queue.push(m);
+      const nj = neighbours(queue[q]);
+      if (nj.length >= o.minPts) take(nj);
     }
   }
   // Each stroke takes the cluster most of its points fell in.
@@ -355,6 +360,19 @@ function strokeInfo(st, step) {
   return { pts, len, turn: turning(st.points || []), straight: len > 0 ? chord / len : 0, ends: [a, b], dirs: [dir(a, pts[back] || a), dir(b, pts[pts.length - 1 - back] || b)], rgb: parseColor(st.color), halfWidth: (st.width || 0) / 2 };
 }
 
+// The work budget (L6-3): classifyMarks counts the pair tests of its merge loops in opts.work ({ used, max }); past max
+// it throws an error with code "too-much-ink". The loops restart after each merge, so on dense noise (thousands of
+// specks) they run for minutes; real markup uses a small fraction of the budget liftPhoto gives (MAX_CLASSIFY_WORK).
+export function spendWork(work, n) {
+  if (!work) return;
+  work.used += n;
+  if (work.used > work.max) {
+    const err = new Error("too-much-ink");
+    err.code = "too-much-ink";
+    throw err;
+  }
+}
+
 const colorNear = (a, b, eps) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 <= eps * eps;
 
 // After DBSCAN: (a) a long straight stroke in a cluster with other ink (an arrow shaft touching its note, a line
@@ -419,9 +437,11 @@ function refineGroups(strokes, groups, o, segs = []) {
   };
   for (let changed = true; changed;) {
     changed = false;
+    spendWork(o.work, out.reduce((t, g) => t + g.length * g.length, 0));
     const ls = out.map(lineOf);
     outer: for (let i = 0; i < out.length; i += 1) {
       if (!ls[i]) continue;
+      spendWork(o.work, out.length);
       for (let j = 0; j < out.length; j += 1) {
         if (i === j || !ls[j] || !colorNear(ls[i].rgb, ls[j].rgb, o.epsColor)) continue;
         for (let a = 0; a < 2; a += 1) for (let b = 0; b < 2; b += 1) {
@@ -461,9 +481,11 @@ function refineGroups(strokes, groups, o, segs = []) {
     };
     for (let changed = true; changed;) {
       changed = false;
+      spendWork(o.work, out.reduce((t, g) => t + g.length * g.length, 0));
       const bits = out.map(bitOf);
       search: for (let i = 0; i < out.length; i += 1) {
         if (!bits[i]) continue;
+        spendWork(o.work, out.length);
         for (let j = 0; j < out.length; j += 1) {
           if (i === j || !bits[j] || !colorNear(bits[i].rgb, bits[j].rgb, o.epsColor)) continue;
           const dx = bits[j].cx - bits[i].cx, dy = bits[j].cy - bits[i].cy;
@@ -471,9 +493,11 @@ function refineGroups(strokes, groups, o, segs = []) {
           if (dl < 1 || dl > o.bridgeOverPrintMm) continue;
           const u = { x: dx / dl, y: dy / dl };
           const on = [];
+          spendWork(o.work, out.length);
           for (let k = 0; k < out.length; k += 1) {
             const b = bits[k];
             if (!b || !colorNear(bits[i].rgb, b.rgb, o.epsColor)) continue;
+            spendWork(o.work, b.pts.length);
             let ok = true;
             let t0 = Infinity, t1 = -Infinity;
             for (const p of b.pts) {
@@ -534,13 +558,17 @@ function refineGroups(strokes, groups, o, segs = []) {
   };
   for (let changed = true; changed;) {
     changed = false;
+    spendWork(o.work, out.reduce((t, g) => t + g.length * g.length, 0));
     const ls = out.map(lineOf);
     for (let i = 0; i < out.length && !changed; i += 1) {
       const sz = sizeOf(out[i]);
       // A blob of at most 3 mm is a head drawn round; anything bigger needs straight pieces.
       if (sz.len > 10 || sz.span > 8 || (sz.span > 3 && !headLike(out[i]))) continue;
+      spendWork(o.work, out.length);
       for (let j = 0; j < out.length && !changed; j += 1) {
         if (i === j || !ls[j] || ls[j].len < 8 || !colorNear(info[out[i][0]].rgb, ls[j].rgb, o.epsColor)) continue;
+        // Five passes over the points, each with a square root: weighted 8.
+        spendWork(o.work, 8 * out[i].reduce((t, s) => t + info[s].pts.length, 0));
         let near = Infinity;
         for (const s of out[i]) for (const p of info[s].pts) for (const e of ls[j].ends) near = Math.min(near, Math.hypot(p.x - e.x, p.y - e.y));
         // Or lying on the line between its ends (a bit of shaft print cut off on both sides).
@@ -645,7 +673,10 @@ function ringGroups(strokes, groups, o, segs = []) {
   };
   const parent = groups.map((_, i) => i);
   const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
-  for (let a = 0; a < groups.length; a += 1) for (let b = a + 1; b < groups.length; b += 1) if (find(a) !== find(b) && near(a, b)) parent[find(a)] = find(b);
+  for (let a = 0; a < groups.length; a += 1) {
+    spendWork(o.work, groups.length - a);
+    for (let b = a + 1; b < groups.length; b += 1) if (find(a) !== find(b) && near(a, b)) parent[find(a)] = find(b);
+  }
   const comps = new Map();
   groups.forEach((_, i) => {
     const r = find(i);

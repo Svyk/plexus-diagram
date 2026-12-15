@@ -115,6 +115,14 @@ function clearStrokes(mask, W, Hh, sx, sy, strokes) {
   }
 }
 
+// The work budget (L6-3): ink (pen and other) over MAX_INK_SHARE of the sheet, or more than MAX_STROKES pen strokes, is
+// far beyond any real markup (a textured photo, a photo that is not of the sheet): the lift stops with
+// { ok: false, reason: "too-much-ink" } instead of vectorising and classing it.
+export const MAX_INK_SHARE = 0.35;
+export const MAX_STROKES = 3000;
+// The classify step's work budget (classify.js spendWork): pair tests in its merge loops.
+export const MAX_CLASSIFY_WORK = 150e6;
+
 // Pen over print share above which a lift is suspect (L4-8).
 export const SUSPECT_SHARE = 0.25;
 
@@ -454,8 +462,18 @@ export async function liftPhoto(photo, opts = {}) {
   const { sep, matched, lined, alignment, printShare, suspect } = pass;
   residual = pass.residual;
   lap("separate");
+  const tooMuch = (inkShare, strokeCount) => {
+    timings.total = Math.round((now() - start) * 10) / 10;
+    return { ok: false, reason: "too-much-ink", inkShare, strokeCount, marked, sheetId, codeOk, sheet: { w: sheet.w, h: sheet.h }, corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })), pageCorners: pageCorners.map((p) => ({ x: p.x, y: p.y })), timings };
+  };
+  let inkPx = 0;
+  for (let i = 0; i < sep.penMask.length; i += 1) if (sep.penMask[i] || sep.otherMask[i]) inkPx += 1;
+  const inkShare = Math.round((inkPx / (W * Hh)) * 1000) / 1000;
+  if (inkShare > (opts.maxInkShare ?? MAX_INK_SHARE)) return tooMuch(inkShare, null);
   // Ink along the sheet's edge over most of a side is the paper edge or its shadow, never a mark (L5-1: borderInk).
-  const edge = borderInk(vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer }), sheet, opts.borderInk);
+  const pen = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
+  if (pen.length > (opts.maxStrokes ?? MAX_STROKES)) return tooMuch(inkShare, pen.length);
+  const edge = borderInk(pen, sheet, opts.borderInk);
   const strokes = edge.strokes;
   if (edge.dropped.length) clearStrokes(sep.penMask, W, Hh, sx, sy, edge.dropped);
   const other = otherRegions(sep.otherMask, W, Hh, { sx, sy, colors: sep.inkLayer });
@@ -464,7 +482,14 @@ export async function liftPhoto(photo, opts = {}) {
   lap("vectorize");
   // Marks as structure (spec P6): the strokes and rectangles grouped and classed against the original's text lines.
   const textBoxes = textLineBoxes(origGray, W, Hh, { pxPerMm: sx, bands: lines });
-  const marks = classifyMarks({ strokes, highlights, sheet }, { lines: textBoxes, sheet });
+  const budget = { used: 0, max: opts.maxClassifyWork ?? MAX_CLASSIFY_WORK };
+  let marks;
+  try {
+    marks = classifyMarks({ strokes, highlights, sheet }, { lines: textBoxes, sheet, work: budget });
+  } catch (err) {
+    if (err && err.code === "too-much-ink") return tooMuch(inkShare, strokes.length);
+    throw err;
+  }
   lap("classify");
 
   const H = multiply([kx, 0, 0, 0, ky, 0, 0, 0, 1], multiply(Hr, [sx, 0, 0, 0, sy, 0, 0, 0, 1]));
@@ -486,6 +511,8 @@ export async function liftPhoto(photo, opts = {}) {
     sheet: { w: sheet.w, h: sheet.h },
     corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })),
     pageCorners: pageCorners.map((p) => ({ x: p.x, y: p.y })),
+    inkShare,
+    classifyWork: budget.used,
     H: Hn,
     Hinv: invert(Hn),
     residual,

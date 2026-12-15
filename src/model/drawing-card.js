@@ -1,4 +1,6 @@
 // ECO-4. The card is a ref. Create writes the macro string and no props.
+import { trim, trimStart } from "../text-fast.js";
+import { memoOf } from "./parse-memo.js";
 
 export const DRAWING_STRING = "{{[[excalidraw]]}}";
 const ALT_DRAWING_STRING = "{{excalidraw}}";
@@ -6,11 +8,11 @@ const ALT_DRAWING_STRING = "{{excalidraw}}";
 // Roam uids and dashed UUIDs. 36 is the dashed-UUID length.
 const UID_RE = /^[A-Za-z0-9_-]{1,36}$/;
 
-export function isDrawingString(value) {
+export const isDrawingString = memoOf((value) => {
   if (typeof value !== "string") return false;
-  const text = value.trim();
+  const text = trimStart(value);
   return text.startsWith(DRAWING_STRING) || text.startsWith(ALT_DRAWING_STRING);
-}
+});
 
 export function drawingRefString(uid) {
   return typeof uid === "string" && UID_RE.test(uid) ? `((${uid}))` : null;
@@ -37,7 +39,7 @@ const REF_ONLY = /^\(\(([^)]+)\)\)$/;
 export function droppedDrawingUids(strings, blockString) {
   const out = [];
   for (const string of strings || []) {
-    const match = String(string ?? "").trim().match(REF_ONLY);
+    const match = trim(String(string ?? "")).match(REF_ONLY);
     if (!match) continue;
     let text = "";
     try { text = blockString?.(match[1]) || ""; } catch { text = ""; }

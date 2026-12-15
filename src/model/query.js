@@ -1,16 +1,18 @@
 // Query cards. A block whose whole string is a Roam query stays a live renderBlock.
 // "Add results as cards" reads the uids Roam rendered and places ref cards around it.
+import { trim } from "../text-fast.js";
+import { memoOf } from "./parse-memo.js";
 
 export const QUERY_CARD_CAP = 45;
 const CARD_W = 280;
 const CARD_H = 160;
 const UID_RE = /^[A-Za-z0-9_-]{9}$/;
 
-export function isQueryString(s) {
-  const t = String(s ?? "").trim();
+export const isQueryString = memoOf((s) => {
+  const t = trim(String(s ?? ""));
   return /^\{\{\s*\[\[query\]\]\s*(?::[\s\S]*)?\}\}$/.test(t)
     || /^\{\{\s*query\s*(?::[\s\S]*)?\}\}$/.test(t);
-}
+});
 
 // Roam block ids end in -<uid>. Outline editors use -body-outline-<page>-<uid>.
 // Query result rows use -roam-query-<queryUid>-<uid>. A uuid's last segment is

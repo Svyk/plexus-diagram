@@ -85,7 +85,7 @@ const intIn = (v, lo, hi) => (Number.isInteger(v) && v >= lo && v <= hi ? v : un
 // Lowercase #rrggbb only. Shorthand, alpha, and named CSS colors are rejected.
 export function hexColor(v) {
   if (typeof v !== "string") return undefined;
-  const s = v.trim().toLowerCase();
+  const s = trim(v).toLowerCase();
   return HEX_RE.test(s) ? s : undefined;
 }
 
@@ -252,7 +252,7 @@ const round1 = (n) => Math.round(n * 10) / 10;
 
 // One emoji is one element. Two is the cap. Stored only while the item is a landmark.
 function clampGlyph(v) {
-  const chars = Array.from(String(v ?? "").trim());
+  const chars = Array.from(trim(String(v ?? "")));
   if (!chars.length) return "";
   return chars.slice(0, 2).join("");
 }
@@ -464,7 +464,7 @@ export function parseBoardTitle(s) {
   return ref && !ref.colon ? ref.title : "";
 }
 
-const cleanBoardTitle = (title) => String(title ?? "").replace(/\s*[\r\n]+\s*/g, " ").split("}}").join("").trim();
+const cleanBoardTitle = (title) => trim(String(title ?? "").replace(/\s*[\r\n]+\s*/g, " ").split("}}").join(""));
 
 export function boardString(title) {
   return `{{[[diagram]]:${cleanBoardTitle(title) || UNTITLED_BOARD}}}`;
@@ -499,12 +499,12 @@ export function boardLabel(s, resolve) {
     const ref = parseBoardRef(s);
     return (ref && line(ref.uid)) || UNTITLED_BOARD;
   }
-  const out = title.replace(/\(\(([\w-]+)\)\)/g, (_, uid) => line(uid)).replace(/\s+/g, " ").trim();
+  const out = trim(title.replace(/\(\(([\w-]+)\)\)/g, (_, uid) => line(uid)).replace(/\s+/g, " "));
   return out || UNTITLED_BOARD;
 }
 
 export function isUntitledBoard(title) {
-  const t = String(title ?? "").trim().toLowerCase();
+  const t = trim(String(title ?? "")).toLowerCase();
   return t === "" || t === UNTITLED_BOARD.toLowerCase();
 }
 
@@ -561,7 +561,7 @@ export function firstLine(s) {
 // Text to show for a card outside the canvas. Ref cards use the first line of the block they point at,
 // image cards their alt text, so lists and graphs never show "((uid))" or markdown.
 export function itemLabel(item, resolve) {
-  const own = String(item?.title ?? "").trim();
+  const own = trim(String(item?.title ?? ""));
   if (own) return own;
   if (item?.kind === "block" && item.target?.uid) {
     let text = null;
@@ -575,7 +575,7 @@ export function itemLabel(item, resolve) {
   }
   if (item?.kind === "image") {
     const alt = /^\s*!\[([^\]]*)\]/.exec(String(item.string ?? ""));
-    return alt?.[1]?.trim() || "Image";
+    return trim(alt?.[1]) || "Image";
   }
   return "";
 }

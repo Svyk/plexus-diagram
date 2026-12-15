@@ -50,7 +50,7 @@ const TASK_RE = /^\s*\{\{\[\[(TODO|DONE)\]\]\}\}/;
 export const taskState = (string) => TASK_RE.exec(String(string ?? ""))?.[1] ?? "";
 export const isTaskString = (string) => TASK_RE.test(String(string ?? ""));
 // A task block that holds no text yet: the marker alone, a status tag at most.
-export const isBareTask = (string) => isTaskString(string) && !String(string).replace(TASK_RE, "").replace(/#\[\[task-status\/[^\]]*\]\]/g, "").trim();
+export const isBareTask = (string) => isTaskString(string) && !trim(String(string).replace(TASK_RE, "").replace(/#\[\[task-status\/[^\]]*\]\]/g, ""));
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const DAILY_RE = new RegExp(`^(${MONTHS.join("|")}) (\\d{1,2})(st|nd|rd|th), (\\d{4})$`);

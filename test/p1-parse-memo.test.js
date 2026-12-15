@@ -69,3 +69,30 @@ test("renamed Better Tasks attributes clear the task memo", () => {
   setTaskAttrNames(null);
   assert.equal(taskAttrId("Deadline:: x"), null);
 });
+
+// P2-1: the string classifiers the shell build calls for every card answer from the memo, and still answer as before.
+import { isDrawingString } from "../src/model/drawing-card.js";
+import { isQueryString } from "../src/model/query.js";
+import { isRoamTableString } from "../src/model/roam-table.js";
+import { isSheetString } from "../src/model/sheet-block.js";
+
+test("P2-1: drawing, query, table and sheet classifiers are memoised and unchanged", () => {
+  setParseMemo(true);
+  const cases = [
+    [isDrawingString, "  {{[[excalidraw]]}}", true], [isDrawingString, "{{excalidraw}} x", true], [isDrawingString, "plain", false],
+    [isQueryString, " {{[[query]]: {and: [[a]]}}} ", true], [isQueryString, "{{query}}", true], [isQueryString, "no", false],
+    [isRoamTableString, "{{[[table]]}}", true], [isRoamTableString, "table", false],
+    [isSheetString, "\n{{[[plexus-sheet]]}}", true], [isSheetString, "x", false],
+  ];
+  for (const [fn, input, want] of cases) {
+    assert.equal(fn(input), want, `${fn.name || "fn"} ${JSON.stringify(input)}`);
+    const hits = memoStats.hits;
+    assert.equal(fn(input), want);
+    assert.equal(memoStats.hits, hits + 1, "the second call is a memo hit");
+  }
+  setParseMemo(false);
+  const misses = memoStats.misses;
+  assert.equal(isQueryString("{{query}}"), true);
+  assert.equal(memoStats.misses, misses, "flag off computes without the memo");
+  setParseMemo(true);
+});

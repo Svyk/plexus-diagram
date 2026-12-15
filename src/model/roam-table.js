@@ -2,6 +2,8 @@
 // src/model/table.js for its attribute table, so this file is the block table.
 // Keyboard ownership is explicit: a key is yielded only while focus, a verified
 // portal, or the pointer is inside a table or grid that belongs to this board.
+import { trim } from "../text-fast.js";
+import { memoOf } from "./parse-memo.js";
 
 export const TABLE_ROOT = "{{[[table]]}}";
 export const TABLE_ROWS = 3;
@@ -135,9 +137,7 @@ function cardHeight(rows) {
 
 const TABLE_RE = /^\{\{\s*(?:\[\[table\]\]|table)\s*\}\}$/i;
 
-export function isRoamTableString(value) {
-  return TABLE_RE.test(String(value ?? "").trim());
-}
+export const isRoamTableString = memoOf((value) => TABLE_RE.test(trim(String(value ?? ""))));
 
 // widths is null unless grid.xs gives column boundaries. Each width is in [56, 640].
 // The sum is at most 1200 unless every column is already at the 56px floor.

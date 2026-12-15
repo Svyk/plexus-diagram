@@ -308,7 +308,8 @@ function closeInBoxes(mask, w, h, r, boxes, closed, ring) {
 
 // Split ink from print. photoFlat and original are images of one size; opts.scale is raster pixels per sheet unit
 // (default 8); opts.ignore lists { x, y, w, h } rectangles in raster pixels (the marks). Returns
-// { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker }.
+// { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker, restored, fringe, marker }; marker is
+// every pixel that reads as highlighter over plain paper, before the opening drops thin slivers (between glyphs).
 export function inkMask(photoFlat, original, opts = {}) {
   const o = { ...SEPARATE_DEFAULTS, ...opts };
   const scale = o.scale || 8;
@@ -560,5 +561,39 @@ export function inkMask(photoFlat, original, opts = {}) {
     for (let i = 0; i < n; i += 1) area += mask[i];
     highlights.push({ color: name, mask, area });
   }
-  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker, restored, fringe };
+  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker, restored, fringe, marker: hl };
+}
+
+// Other ink (L4-3): one entry per 8-connected component of inkMask's otherMask (dark ink thicker than penMaxMm: a
+// filled shape, a heavy marker, a stamp), in reading order (top, then left): { box: { x, y, w, h } sheet fractions,
+// color "#rrggbb" (the mean of opts.colors, the ink layer, which holds other ink as photographed), area (sheet units
+// squared) }. opts.sx, opts.sy: px per sheet unit across and down; components under opts.minAreaMm (4) are dropped.
+export function otherRegions(mask, w, h, opts = {}) {
+  const sx = opts.sx || opts.scale || 1;
+  const sy = opts.sy || opts.scale || 1;
+  const minPx = (opts.minAreaMm ?? 4) * sx * sy;
+  const cc = components(mask, w, h);
+  if (!cc.count) return [];
+  const sum = new Float64Array((cc.count + 1) * 3);
+  const col = opts.colors && opts.colors.data;
+  if (col) {
+    for (let i = 0; i < cc.labels.length; i += 1) {
+      const id = cc.labels[i];
+      if (!id || cc.area[id] < minPx) continue;
+      sum[id * 3] += col[i * 4]; sum[id * 3 + 1] += col[i * 4 + 1]; sum[id * 3 + 2] += col[i * 4 + 2];
+    }
+  }
+  const hex = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
+  const out = [];
+  for (let id = 1; id <= cc.count; id += 1) {
+    const a = cc.area[id];
+    if (a < minPx) continue;
+    const color = col ? `#${hex(sum[id * 3] / a)}${hex(sum[id * 3 + 1] / a)}${hex(sum[id * 3 + 2] / a)}` : "#000000";
+    out.push({
+      box: { x: cc.x0[id] / w, y: cc.y0[id] / h, w: (cc.x1[id] + 1 - cc.x0[id]) / w, h: (cc.y1[id] + 1 - cc.y0[id]) / h },
+      color,
+      area: Math.round((a / (sx * sy)) * 100) / 100,
+    });
+  }
+  return out.sort((p, q) => p.box.y - q.box.y || p.box.x - q.box.x);
 }

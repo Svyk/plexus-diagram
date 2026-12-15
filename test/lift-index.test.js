@@ -3,16 +3,18 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
 
-import { LIFT_WORK_SIZE, PAPER_SIZES, liftPhoto } from "../src/model/lift/index.js";
+import { LIFT_WORK_SIZE, PAPER_SIZES, findSheet, liftPhoto, probeMarks } from "../src/model/lift/index.js";
+import { detectMarks } from "../src/model/lift/marks.js";
+import { toGray } from "../src/model/lift/raster.js";
 import { apply } from "../src/model/lift/homography.js";
-import { cornerError, highlightF1, makeCase, maskIoU, printMask, renderPenMask } from "./fixtures/lift-synth.js";
+import { cornerError, highlightF1, makeCase, makePhoto, makeSheet, maskIoU, originalRenderer, paintFinder, printMask, renderPenMask } from "./fixtures/lift-synth.js";
 import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const DIR = "src/model/lift";
 
 test("every lift file says it is shared and imports only ./ files, so the folder stands alone", () => {
   const files = readdirSync(DIR).filter((f) => f.endsWith(".js"));
-  assert.deepEqual(files.sort(), ["homography.js", "index.js", "marks.js", "raster.js", "register.js", "separate.js", "shared.js", "vectorize.js"]);
+  assert.deepEqual(files.sort(), ["classify.js", "homography.js", "index.js", "marks.js", "raster.js", "register.js", "separate.js", "shared.js", "vectorize.js"]);
   for (const f of files) {
     const src = readFileSync(`${DIR}/${f}`, "utf8");
     assert.match(src.split("\n")[0], /^\/\/ Shared with roam-plexus/, f);
@@ -108,4 +110,73 @@ test("a 4000 x 3000 photo lifts well inside the 3 s budget", async () => {
   console.log(`liftPhoto 4000x3000: ${Math.round(ms)} ms (timings ${JSON.stringify(r.timings)})`);
   // Generous ceiling so a loaded runner does not fail; the bench reports the real number.
   assert.ok(ms < 12000, `${ms} ms`);
+});
+
+// Poster L4-3: dark ink thicker than a pen (a filled blob) comes back in result.other and otherMask, not as strokes.
+test("a filled 6 mm blob lifts as other ink, not as a pen stroke", async () => {
+  const desc = makeSheet(51, { pens: 0, highlights: 0 });
+  const cx = 150, cy = 230;
+  desc.pens.push({ color: [30, 30, 30], width: 6, points: [{ x: cx, y: cy, p: 0.5 }, { x: cx + 0.01, y: cy, p: 0.5 }] });
+  const { photo } = makePhoto(desc, { seed: 51, width: 1350, height: 1800 });
+  const r = await liftPhoto(photo, { renderOriginal: originalRenderer({ ...desc, pens: [] }), sheetSize: desc.sheet });
+  assert.equal(r.ok, true);
+  const hit = r.other.filter((o) => {
+    const x = (o.box.x + o.box.w / 2) * desc.sheet.w, y = (o.box.y + o.box.h / 2) * desc.sheet.h;
+    return Math.hypot(x - cx, y - cy) < 2;
+  });
+  assert.equal(hit.length, 1, JSON.stringify(r.other));
+  assert.ok(hit[0].area > 18 && hit[0].area < 40, `area ${hit[0].area}`);
+  assert.ok(hit[0].box.w * desc.sheet.w > 4.5 && hit[0].box.w * desc.sheet.w < 7.5);
+  assert.match(hit[0].color, /^#[0-9a-f]{6}$/);
+  assert.equal(r.otherMask.length, r.penMask.length);
+  for (const s of r.strokes) for (const p of s.points) assert.ok(Math.hypot(p.x - cx, p.y - cy) > 3.5, `stroke at ${p.x} ${p.y}`);
+});
+
+// Poster L4-4: the drop probe reads marks and code on a 1000 px copy, fast enough for a prompt on drop.
+test("probeMarks reads the sheet id from a 1000 x 750 photo in under 40 ms; an unmarked photo has no marks", () => {
+  const c = makeCase(21, { long: 1000, landscape: true });
+  assert.equal(c.photo.width, 1000);
+  assert.equal(c.photo.height, 750);
+  probeMarks(c.photo);
+  let best = Infinity;
+  let r = null;
+  for (let k = 0; k < 3; k += 1) {
+    const stop = stopwatch();
+    r = probeMarks(c.photo);
+    best = Math.min(best, stop());
+  }
+  assert.equal(r.marked, true);
+  assert.equal(r.codeOk, true);
+  assert.equal(r.sheetId, c.desc.sheet.id);
+  assert.ok(Math.abs(r.sheet.w - c.desc.sheet.w) < 0.5 && Math.abs(r.sheet.h - c.desc.sheet.h) < 0.5);
+  assert.equal(r.corners.length, 4);
+  console.log(`probeMarks 1000x750: ${best.toFixed(1)} ms`);
+  assert.ok(best < 40, `${best} ms`);
+  const u = makeCase(22, { long: 1000, landscape: true, marks: false });
+  const none = probeMarks(u.photo);
+  assert.equal(none.marked, false);
+  assert.equal(none.sheetId, null);
+});
+
+// Poster L4-5: a finder-like spot off the sheet (a knot in a wooden table) that makes a larger quad with three real
+// finders is not taken as a corner: quads that fit the sheet size come first, and the next quad is tried when the
+// code does not read.
+test("a decoy finder outside the sheet is not taken as a corner", () => {
+  const c = makeCase(31, { long: 1600, fill: 0.62, tiltMax: 6, landscape: false });
+  const tr = c.truth.corners[1];
+  const m = 1.5 * c.truth.pxPerMm;
+  const decoy = { x: tr.x + 6 * c.truth.pxPerMm, y: tr.y - 28 * c.truth.pxPerMm };
+  paintFinder(c.photo, decoy.x, decoy.y, m);
+  const gray = toGray(c.photo);
+  // Largest first (no sizes), the decoy wins: this is the photo that fooled the old detector.
+  const byArea = detectMarks(c.photo, { gray });
+  assert.ok(Math.hypot(byArea.corners[1].x - decoy.x, byArea.corners[1].y - decoy.y) < 3, JSON.stringify(byArea.corners));
+  const r = probeMarks(c.photo, { sheetSize: c.desc.sheet });
+  assert.equal(r.codeOk, true);
+  assert.equal(r.sheetId, c.desc.sheet.id);
+  assert.ok(cornerError(r.corners, c.truth.corners) < 2, JSON.stringify(r.corners));
+  // With the decoy's quad tried first, the code does not read there and the next quad is taken.
+  const s = findSheet(c.photo, gray, [c.desc.sheet], { found: byArea });
+  assert.equal(s.codeOk, true);
+  assert.ok(cornerError(s.corners, c.truth.corners) < 2);
 });

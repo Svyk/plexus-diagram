@@ -69,6 +69,35 @@ export function markRects(sheet, pad = 1.5) {
   return out;
 }
 
+// Areas a lift must leave out (L4-7): the four finders and the code strip, padded by opts.pad (1.5) sheet units, as
+// { x, y, w, h } in sheet units. opts.place ({ dxL, dyL, dxR, dyR }, sheet units, from searchSheetCode) moves the strip
+// where the code was found; opts.anySide (the code did not read, so which side holds it is not known) gives a strip
+// on every side, each sized for that side's length.
+export function markZones(sheet, opts = {}) {
+  const pad = opts.pad ?? 1.5;
+  const out = markCenters(sheet).map((c) => ({ x: c.x - HALF - pad, y: c.y - HALF - pad, w: SIZE + 2 * pad, h: SIZE + 2 * pad }));
+  const cells = codeCells(sheet);
+  const a = cells[0];
+  const b = cells[cells.length - 1];
+  const pl = opts.place || { dxL: 0, dyL: 0, dxR: 0, dyR: 0 };
+  const x0 = a.x + Math.min(pl.dxL, 0) - pad;
+  const x1 = b.x + b.w + Math.max(pl.dxR, 0) + pad;
+  const y0 = a.y + Math.min(pl.dyL, pl.dyR) - pad;
+  const y1 = a.y + a.h + Math.max(pl.dyL, pl.dyR) + pad;
+  out.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0 });
+  if (opts.anySide) {
+    const turned = codeCells({ w: sheet.h, h: sheet.w });
+    const ta = turned[0];
+    const tb = turned[turned.length - 1];
+    const c = MARK_LAYOUT.inset + HALF;
+    const len = tb.x + tb.w - ta.x;
+    // Top: the bottom strip mirrored; left and right: the turned sheet's strip along the long sides.
+    out.push({ x: a.x - pad, y: c - a.h / 2 - pad, w: b.x + b.w - a.x + 2 * pad, h: a.h + 2 * pad });
+    for (const x of [c, sheet.w - c]) out.push({ x: x - ta.h / 2 - pad, y: (sheet.h - len) / 2 - pad, w: ta.h + 2 * pad, h: len + 2 * pad });
+  }
+  return out;
+}
+
 function crc4(bits) {
   let reg = 0;
   for (const bit of bits) {
@@ -259,8 +288,40 @@ export function binarize(gray, w, h, radius = Math.max(8, Math.round(Math.max(w,
   return bin;
 }
 
-// Find the four corner finders. img is an image, or pass opts.gray (a plane of img's size). Returns
-// { corners: [TL, TR, BR, BL] in image pixels, module (px), score 0..1, candidates } or null.
+// How well a quad of finders fits a sheet (L4-5): each side's length in modules (over the mean module of its two
+// finders, which perspective scales alike) against the sheet's finder spacing in modules, worst side, as a relative
+// error; the smaller of the two ways round (the photo may be turned), or only as given when oneWay. Each corner of q
+// carries its module (px). Infinity when no size is given.
+export function quadFit(q, sizes, oneWay = false) {
+  let best = Infinity;
+  if (!sizes || !sizes.length) return best;
+  const side = (i) => {
+    const p = q[i];
+    const r = q[(i + 1) % 4];
+    return Math.hypot(p.x - r.x, p.y - r.y) / ((p.module + r.module) / 2);
+  };
+  const s = [0, 1, 2, 3].map(side);
+  for (const size of sizes) {
+    const c = markCenters(size);
+    const ex = (c[1].x - c[0].x) / MARK_LAYOUT.module;
+    const ey = (c[3].y - c[0].y) / MARK_LAYOUT.module;
+    for (const [a, b] of oneWay ? [[ex, ey]] : [[ex, ey], [ey, ex]]) {
+      const err = Math.max(Math.abs(s[0] / a - 1), Math.abs(s[2] / a - 1), Math.abs(s[1] / b - 1), Math.abs(s[3] / b - 1));
+      if (err < best) best = err;
+    }
+  }
+  return best;
+}
+
+// A quad fits a sheet size when every side is within this share of its length in modules.
+export const QUAD_FIT_LIMIT = 0.25;
+
+// Find the four corner finders. img is an image, or pass opts.gray (a plane of img's size); opts.sizes, the sheet
+// sizes being tried ({ w, h } in sheet units). Returns { corners: [TL, TR, BR, BL] in image pixels, module (px),
+// score 0..1, candidates, quads } or null. quads (L4-5) are the convex quads of consistent finders, best first, at
+// most six, as { corners, modules (each corner's), module, fit (quadFit), area }: with sizes, those that fit one (fit under QUAD_FIT_LIMIT)
+// come first, closest fit first, so a finder-like spot off the sheet that makes a larger quad is not taken over the
+// sheet's own; the rest (and every quad when no size is given) follow, largest first. corners is quads[0]'s.
 export function detectMarks(img, opts = {}) {
   const w = img.width;
   const h = img.height;
@@ -276,7 +337,7 @@ export function detectMarks(img, opts = {}) {
   const all = cluster(hits).filter((c) => c.hits >= 3 && c.module >= minModule).sort((a, b) => b.hits - a.hits);
   const cands = all.slice(0, 10);
   if (cands.length < 4) return null;
-  let best = null;
+  const quads = [];
   const n = cands.length;
   for (let a = 0; a < n; a += 1) for (let b = a + 1; b < n; b += 1) for (let c = b + 1; c < n; c += 1) for (let d = c + 1; d < n; d += 1) {
     const set = [cands[a], cands[b], cands[c], cands[d]];
@@ -298,24 +359,29 @@ export function detectMarks(img, opts = {}) {
       if (side < 60 || side > 300) bad = true;
     }
     if (bad) continue;
-    if (!best || area > best.area) best = { q, area, meanMod };
+    quads.push({ q, area, meanMod, fit: quadFit(q, opts.sizes) });
   }
-  if (!best) return null;
+  if (!quads.length) return null;
+  quads.sort((u, v) => {
+    const fu = u.fit < QUAD_FIT_LIMIT, fv = v.fit < QUAD_FIT_LIMIT;
+    if (fu !== fv) return fu ? -1 : 1;
+    return fu ? u.fit - v.fit : v.area - u.area;
+  });
+  const best = quads[0];
   const score = best.q.reduce((s, p) => s + Math.min(1, p.hits / (3 * p.module)), 0) / 4;
   return {
     corners: best.q.map((p) => ({ x: p.x, y: p.y })),
     module: best.meanMod,
     score,
     candidates: all.length,
+    quads: quads.slice(0, 6).map((u) => ({ corners: u.q.map((p) => ({ x: p.x, y: p.y })), modules: u.q.map((p) => p.module), module: u.meanMod, fit: u.fit, area: u.area })),
   };
 }
 
-// Read the sheet code through H (sheet units to image pixels). Black and white references come from each bottom
-// finder's core and ring, interpolated along the strip. Returns { id, ok, bits }.
-export function readSheetCode(img, H, sheet, opts = {}) {
-  const w = img.width;
-  const h = img.height;
-  const gray = opts.gray || toGray(img);
+// Black and white references from the two bottom finders through H: each finder's core and the ring two modules out,
+// { x, t (mid grey), contrast }, left then right, with r (a third of a module in image px); null when either contrast
+// is under 20.
+function finderRefs(gray, w, h, H, sheet) {
   const sampleAt = (x, y, r) => {
     const p = apply(H, { x, y });
     const cx = Math.floor(p.x);
@@ -342,7 +408,35 @@ export function readSheetCode(img, H, sheet, opts = {}) {
     const white = (sampleAt(c.x - 2 * m, c.y, r) + sampleAt(c.x + 2 * m, c.y, r) + sampleAt(c.x, c.y - 2 * m, r) + sampleAt(c.x, c.y + 2 * m, r)) / 4;
     return { x: c.x, t: (black + white) / 2, contrast: white - black };
   });
-  if (refs[0].contrast < 20 || refs[1].contrast < 20) return { id: 0, ok: false, bits: null };
+  if (refs[0].contrast < 20 || refs[1].contrast < 20) return null;
+  refs.r = r;
+  return refs;
+}
+
+// Read the sheet code through H (sheet units to image pixels). Black and white references come from each bottom
+// finder's core and ring, interpolated along the strip. Returns { id, ok, bits }.
+export function readSheetCode(img, H, sheet, opts = {}) {
+  const w = img.width;
+  const h = img.height;
+  const gray = opts.gray || toGray(img);
+  const sampleAt = (x, y, r) => {
+    const p = apply(H, { x, y });
+    const cx = Math.floor(p.x);
+    const cy = Math.floor(p.y);
+    let sum = 0;
+    let cnt = 0;
+    for (let dy = -r; dy <= r; dy += 1) for (let dx = -r; dx <= r; dx += 1) {
+      const xx = cx + dx;
+      const yy = cy + dy;
+      if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+      sum += gray[yy * w + xx];
+      cnt += 1;
+    }
+    return cnt ? sum / cnt : 255;
+  };
+  const refs = finderRefs(gray, w, h, H, sheet);
+  if (!refs) return { id: 0, ok: false, bits: null };
+  const r = refs.r;
   const cells = codeCells(sheet);
   const bits = cells.map((cell) => {
     const cx = cell.x + cell.w / 2;
@@ -356,4 +450,119 @@ export function readSheetCode(img, H, sheet, opts = {}) {
   });
   const { id, ok } = decodeSheetCode(bits);
   return { id, ok, bits };
+}
+
+// Read the sheet code with a search (L4-6), for when readSheetCode fails: a photo at low resolution under perspective,
+// or one whose strip has drifted off the finders' middle line. The strip is resampled through H at opts.res (4)
+// samples per sheet unit; each cell's mean is taken over its middle (60 % of its width and height); the cell grid is
+// moved at each end by up to opts.reachX (2) across and opts.reachY (3) down, in opts.step (0.5) sheet units, the
+// moves between the ends interpolated. A placement counts when every cell sits clearly either side of the threshold
+// the bottom finders give (a fifth of their contrast) and its bits pass the CRC; the id most placements read wins
+// when at least three read it and no other id has a third as many. With opts.knownIds and no such read, the known id
+// nearest any clear placement holding four or more black cells, at most two bits away and alone at that distance, is
+// returned as a guess. Returns { id, ok, bits, guess, votes, distance, place } (place: where the strip was found,
+// { dxL, dyL, dxR, dyR } in sheet units, the median of the placements that read it; null on no read).
+export function searchSheetCode(img, H, sheet, opts = {}) {
+  const w = img.width;
+  const h = img.height;
+  const gray = opts.gray || toGray(img);
+  const res = opts.res || 4;
+  const reachX = opts.reachX ?? 2;
+  const reachY = opts.reachY ?? 3;
+  const step = opts.step || 0.5;
+  const none = { id: 0, ok: false, bits: null, guess: false, votes: 0, distance: null, place: null };
+  const refs = finderRefs(gray, w, h, H, sheet);
+  if (!refs) return none;
+  const cells = codeCells(sheet);
+  const n = cells.length;
+  const first = cells[0];
+  const lastCell = cells[n - 1];
+  const x0 = first.x - reachX - 1;
+  const y0 = first.y - reachY - 1;
+  const SW = Math.ceil((lastCell.x + lastCell.w + reachX + 1 - x0) * res);
+  const SH = Math.ceil((first.h + 2 * reachY + 2) * res);
+  const S1 = SW + 1;
+  const I = new Float64Array(S1 * (SH + 1));
+  for (let j = 0; j < SH; j += 1) {
+    let row = 0;
+    for (let i = 0; i < SW; i += 1) {
+      const p = apply(H, { x: x0 + (i + 0.5) / res, y: y0 + (j + 0.5) / res });
+      let v = 255;
+      const fx = Math.floor(p.x - 0.5);
+      const fy = Math.floor(p.y - 0.5);
+      if (fx >= 0 && fy >= 0 && fx + 1 < w && fy + 1 < h) {
+        const ax = p.x - 0.5 - fx;
+        const ay = p.y - 0.5 - fy;
+        const k = fy * w + fx;
+        v = (gray[k] * (1 - ax) + gray[k + 1] * ax) * (1 - ay) + (gray[k + w] * (1 - ax) + gray[k + w + 1] * ax) * ay;
+      }
+      row += v;
+      I[(j + 1) * S1 + i + 1] = I[j * S1 + i + 1] + row;
+    }
+  }
+  const boxMean = (ax, ay, bx, by) => {
+    const i0 = Math.max(0, Math.min(SW, Math.round((ax - x0) * res)));
+    const i1 = Math.max(i0 + 1, Math.min(SW, Math.round((bx - x0) * res)));
+    const j0 = Math.max(0, Math.min(SH, Math.round((ay - y0) * res)));
+    const j1 = Math.max(j0 + 1, Math.min(SH, Math.round((by - y0) * res)));
+    return (I[j1 * S1 + i1] - I[j0 * S1 + i1] - I[j1 * S1 + i0] + I[j0 * S1 + i0]) / ((i1 - i0) * (j1 - j0));
+  };
+  const known = (opts.knownIds || []).map((id) => ({ id, code: encodeSheetCode(id), best: Infinity, count: 0 })).filter((k) => k.code);
+  const thr = cells.map((cell) => {
+    const f = (cell.x + cell.w / 2 - refs[0].x) / (refs[1].x - refs[0].x);
+    return { t: refs[0].t + (refs[1].t - refs[0].t) * f, c: refs[0].contrast + (refs[1].contrast - refs[0].contrast) * f };
+  });
+  const moves = [];
+  for (let v = -reachX; v <= reachX + 1e-9; v += step) moves.push(v);
+  const movesY = [];
+  for (let v = -reachY; v <= reachY + 1e-9; v += step) movesY.push(v);
+  const votes = new Map();
+  const places = new Map();
+  const bits = new Array(n);
+  const hw = 0.3 * first.w;
+  const hh = 0.3 * first.h;
+  for (const dyL of movesY) for (const dyR of movesY) for (const dxL of moves) for (const dxR of moves) {
+    let clear = true;
+    let black = 0;
+    for (let i = 0; i < n && clear; i += 1) {
+      const f = i / (n - 1);
+      const cx = cells[i].x + cells[i].w / 2 + dxL + (dxR - dxL) * f;
+      const cy = cells[i].y + cells[i].h / 2 + dyL + (dyR - dyL) * f;
+      const m = (thr[i].t - boxMean(cx - hw, cy - hh, cx + hw, cy + hh)) / thr[i].c;
+      if (Math.abs(m) < 0.2) clear = false;
+      bits[i] = m > 0 ? 1 : 0;
+      black += bits[i];
+    }
+    if (!clear) continue;
+    const dec = decodeSheetCode(bits);
+    if (dec.ok) {
+      votes.set(dec.id, (votes.get(dec.id) || 0) + 1);
+      if (!places.has(dec.id)) places.set(dec.id, []);
+      places.get(dec.id).push([dxL, dyL, dxR, dyR]);
+    } else if (known.length && black >= 4) {
+      for (const k of known) {
+        let d = 0;
+        for (let i = 0; i < n; i += 1) if (bits[i] !== k.code[i]) d += 1;
+        if (d < k.best) { k.best = d; k.count = 1; k.places = [[dxL, dyL, dxR, dyR]]; } else if (d === k.best) { k.count += 1; k.places.push([dxL, dyL, dxR, dyR]); }
+      }
+    }
+  }
+  // Where the strip sits: the median of the placements that read it, per end.
+  const median = (list) => {
+    const at = (k) => {
+      const v = list.map((p) => p[k]).sort((u, q) => u - q);
+      return v[v.length >> 1];
+    };
+    return { dxL: at(0), dyL: at(1), dxR: at(2), dyR: at(3) };
+  };
+  const ranked = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+  if (ranked.length && ranked[0][1] >= 3 && (ranked.length < 2 || ranked[1][1] * 3 <= ranked[0][1])) {
+    return { id: ranked[0][0], ok: true, bits: encodeSheetCode(ranked[0][0]), guess: false, votes: ranked[0][1], distance: 0, place: median(places.get(ranked[0][0])) };
+  }
+  if (!ranked.length && known.length) {
+    known.sort((a, b) => a.best - b.best);
+    const k = known[0];
+    if (k.best <= 2 && (known.length < 2 || known[1].best > k.best)) return { id: k.id, ok: false, bits: k.code.slice(), guess: true, votes: 0, distance: k.best, place: median(k.places) };
+  }
+  return none;
 }

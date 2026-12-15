@@ -48,6 +48,100 @@ const GLYPHS = [
 
 function pushRect(list, x, y, w, h) { list.push(x, y, w, h); }
 
+// Link distances the truth uses (mm), the classifier's base distances: an arrow end within LINK_MM of a mark's
+// ink or of the text it marks joins it; a note with no arrow anchors to the nearest highlight, underline or sidebar
+// whose text lies within ANCHOR_Y_MM above or below the note and ANCHOR_X_MM across.
+export const TRUTH_LINK_MM = 3;
+export const TRUTH_ANCHOR_Y_MM = 6;
+export const TRUTH_ANCHOR_X_MM = 70;
+
+function boxDist(p, b) {
+  const dx = Math.max(b.x0 - p.x, 0, p.x - b.x1);
+  const dy = Math.max(b.y0 - p.y, 0, p.y - b.y1);
+  return Math.hypot(dx, dy);
+}
+function inkDist(p, pens, ids) {
+  let best = Infinity;
+  for (const id of ids) for (const q of pens[id].points) {
+    const d = Math.hypot(q.x - p.x, q.y - p.y) - pens[id].width / 2;
+    if (d < best) best = d;
+  }
+  return Math.max(0, best);
+}
+function inkBox(pens, ids) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const id of ids) for (const q of pens[id].points) {
+    x0 = Math.min(x0, q.x); y0 = Math.min(y0, q.y); x1 = Math.max(x1, q.x); y1 = Math.max(y1, q.y);
+  }
+  return { x0, y0, x1, y1 };
+}
+
+// The true marks: highlights first, then the drawn pen marks, with arrow ends and note anchors resolved on the true
+// geometry. Each mark: { kind, color, pens, highlight, text, box, tail, head, from, to, anchor } (indices into the
+// list; from / to / anchor null when none).
+function markTruth(highlights, drawn, pens) {
+  const marks = highlights.map((hl, k) => ({
+    kind: "highlight", color: hl.color, pens: [], highlight: k,
+    text: hl.line ? [{ x0: hl.x0, x1: hl.x1, y0: hl.line.top, y1: hl.line.bottom }] : [],
+    box: { x0: hl.x0, y0: hl.y0, x1: hl.x1, y1: hl.y1 }, tail: null, head: null, from: null, to: null, anchor: null,
+  }));
+  for (const d of drawn) {
+    marks.push({ kind: d.kind, color: null, pens: d.pens, highlight: null, text: d.text, box: inkBox(pens, d.pens), tail: d.tail || null, head: d.head || null, target: d.target || null, from: d.from ?? null, to: d.to ?? null, anchor: d.anchor ?? null, linked: d.linked || null, rows: d.rows ?? null });
+  }
+  const dist = (p, m) => {
+    let d = m.pens.length ? inkDist(p, pens, m.pens) : boxDist(p, m.box);
+    for (const t of m.text) d = Math.min(d, boxDist(p, t));
+    return d;
+  };
+  const near = (p, self) => {
+    let best = null;
+    let bd = TRUTH_LINK_MM;
+    marks.forEach((m, j) => {
+      if (j === self || m.kind === "arrow") return;
+      const d = dist(p, m);
+      if (d <= bd) { bd = d; best = j; }
+    });
+    return best;
+  };
+  const specific = { highlight: 0, underline: 0, drawing: 1, note: 1, sidebar: 2 };
+  marks.forEach((m, i) => {
+    if (m.kind !== "arrow" || m.linked) return;
+    // The head: the mark whose text holds the target word (the most specific one), else whatever ink is near it.
+    let to = null;
+    marks.forEach((o, j) => {
+      if (o.kind === "arrow" || j === i) return;
+      const holds = o.text.some((t) => Math.abs((t.y0 + t.y1) / 2 - (m.target.y0 + m.target.y1) / 2) < 1.5
+        && Math.min(t.x1, m.target.x1) - Math.max(t.x0, m.target.x0) > 0.5 * (m.target.x1 - m.target.x0));
+      if (holds && (to === null || specific[o.kind] < specific[marks[to].kind])) to = j;
+    });
+    m.to = to ?? near(m.head, i);
+    m.from = near(m.tail, i);
+  });
+  const anchorable = (k) => k === "highlight" || k === "underline" || k === "sidebar";
+  marks.forEach((m, i) => {
+    if (m.kind !== "note" || m.anchor !== null) return;
+    for (const a of marks) {
+      if (a.kind !== "arrow") continue;
+      if (a.from === i && a.to !== null && anchorable(marks[a.to].kind)) { m.anchor = a.to; return; }
+      if (a.to === i && a.from !== null && anchorable(marks[a.from].kind)) { m.anchor = a.from; return; }
+    }
+    let best = null;
+    let score = Infinity;
+    marks.forEach((o, j) => {
+      if (!anchorable(o.kind)) return;
+      for (const t of o.text) {
+        const gy = Math.max(t.y0 - m.box.y1, 0, m.box.y0 - t.y1);
+        const gx = Math.max(t.x0 - m.box.x1, 0, m.box.x0 - t.x1);
+        if (gy > TRUTH_ANCHOR_Y_MM || gx > TRUTH_ANCHOR_X_MM) continue;
+        const sc = gy + 0.1 * gx;
+        if (sc < score) { score = sc; best = j; }
+      }
+    });
+    m.anchor = best;
+  });
+  return marks;
+}
+
 // A sheet: text lines, words, glyph rectangles, an optional grey figure, pen strokes and highlighter bands, in mm.
 export function makeSheet(seed, opts = {}) {
   const R = rng(seed * 7919 + 17);
@@ -69,7 +163,48 @@ export function makeSheet(seed, opts = {}) {
   let y = top;
   let lineInPara = 0;
   let paraLen = 4 + Math.floor(R() * 6);
-  while (y + pitch < bottom) {
+  // opts.sparse: no body text, only the table (opts.table, default on when sparse): a thin strip of small text.
+  // opts.table: { y, rows, cols } in mm / counts: a ruled table (0.25 mm rules around every cell) of small text;
+  // each row is one entry of `lines`, its cells the `words`. desc.table keeps the geometry.
+  let table = null;
+  const tableOpt = opts.table || (opts.sparse ? {} : null);
+  if (tableOpt) {
+    const rows = tableOpt.rows ?? 3;
+    const cols = tableOpt.cols ?? 5;
+    const rowH = 5;
+    const ty = tableOpt.y ?? 120;
+    const tx0 = left + 8;
+    const tx1 = right - 8;
+    const colW = (tx1 - tx0) / cols;
+    const rule = 0.25;
+    const sxh = 1.3;
+    table = { x0: tx0, x1: tx1, y0: ty, y1: ty + rows * rowH, rows, cols, rowH, rule, colX: [], lines: [] };
+    for (let c = 0; c <= cols; c += 1) {
+      table.colX.push(tx0 + c * colW);
+      pushRect(rects, tx0 + c * colW - rule / 2, ty - rule / 2, rule, rows * rowH + rule);
+    }
+    for (let r = 0; r <= rows; r += 1) pushRect(rects, tx0, ty + r * rowH - rule / 2, tx1 - tx0, rule);
+    for (let r = 0; r < rows; r += 1) {
+      const base = ty + r * rowH + rowH / 2 + sxh / 2;
+      const words = [];
+      for (let c = 0; c < cols; c += 1) {
+        let x = tx0 + c * colW + 1.2;
+        const end = x + (colW - 2.4) * (0.45 + R() * 0.5);
+        const wx0 = x;
+        while (x < end) {
+          const gw = 0.9 + R() * 0.4;
+          for (const [gx, gy, ww, hh] of GLYPHS[Math.floor(R() * GLYPHS.length)]) {
+            pushRect(rects, x + gx * gw * 0.85, base - sxh + gy * sxh, Math.max(0.25, ww * gw * 0.85), Math.max(0.22, hh * sxh));
+          }
+          x += gw + 0.2;
+        }
+        words.push({ x0: wx0, x1: x - 0.2 });
+      }
+      table.lines.push({ top: base - sxh * 1.6, base, bottom: base + sxh * 0.6, words, row: r });
+    }
+  }
+  while (!opts.sparse && y + pitch < bottom) {
+    if (table && y + pitch > table.y0 - 4 && y < table.y1 + 4) { y = table.y1 + 6; continue; }
     if (figure && y + pitch > figure.y - 3 && y < figure.y + figure.h + 3) { y = figure.y + figure.h + 6; continue; }
     const base = y + 3.6;
     const short = lineInPara === paraLen - 1;
@@ -95,9 +230,19 @@ export function makeSheet(seed, opts = {}) {
     if (lineInPara >= paraLen) { lineInPara = 0; paraLen = 4 + Math.floor(R() * 6); y += pitch * 0.8; }
   }
 
+  if (table) {
+    lines.push(...table.lines);
+    lines.sort((a, b) => a.base - b.base);
+  }
   // Highlighter bands over runs of words.
   const highlights = [];
   const names = Object.keys(MARKERS);
+  // opts.table.band (row index): one band across that whole table row, over every vertical rule.
+  if (table && Number.isInteger(tableOpt.band)) {
+    const r0 = table.y0 + tableOpt.band * table.rowH;
+    const tl = table.lines[tableOpt.band];
+    highlights.push({ color: tableOpt.bandColor || "yellow", x0: table.x0 + 0.6, x1: table.x1 - 0.6, y0: r0 + 0.7, y1: r0 + table.rowH - 0.7, wobble: R() * 1000, table: true, line: tl });
+  }
   const nh = opts.highlights ?? 2 + Math.floor(R() * 3);
   const usedLines = new Set();
   for (let k = 0; k < nh && lines.length; k += 1) {
@@ -116,6 +261,8 @@ export function makeSheet(seed, opts = {}) {
       y0: line.base - xh * 1.9,
       y1: line.base + xh * 0.75,
       wobble: R() * 1000,
+      line,
+      words: [a, b],
     });
   }
 
@@ -129,6 +276,11 @@ export function makeSheet(seed, opts = {}) {
     for (let i = 0; i <= n; i += 1) pts.push(fn(i / n));
     return pts;
   };
+  // Ground truth for the classifier (desc.marks, built after the strokes): each drawn mark's kind, its pens, the text
+  // it marks ({ x0, x1, y0, y1 } in mm) and, for arrows, the tail, the head and the target text. No random draws, so
+  // the strokes are the same as before the truth was kept.
+  const drawn = [];
+  const lineBox = (ln, x0, x1) => ({ x0, x1, y0: ln.top, y1: ln.bottom });
   for (let k = 0; k < np; k += 1) {
     const color = pick(PENS);
     const width = 0.6 + R() * 0.5;
@@ -143,6 +295,7 @@ export function makeSheet(seed, opts = {}) {
       const tilt = (R() - 0.5) * 1.2;
       const ph = R() * 6;
       pts = sample((t) => ({ x: x0 + (x1 - x0) * t, y: y0 + tilt * t + 0.25 * Math.sin(ph + t * 9) }), x1 - x0);
+      drawn.push({ kind: "underline", pens: [pens.length], text: [lineBox(line, x0, x1)] });
     } else if (kind === 1 && line.words.length) {
       const wd = pick(line.words);
       const cx = (wd.x0 + wd.x1) / 2;
@@ -155,6 +308,7 @@ export function makeSheet(seed, opts = {}) {
         const jr = 1 + 0.05 * Math.sin(a * 3 + t0);
         return { x: cx + rx * jr * Math.cos(a), y: cy + ry * jr * Math.sin(a) };
       }, 2 * Math.PI * Math.max(rx, ry));
+      drawn.push({ kind: "drawing", pens: [pens.length], text: [lineBox(line, wd.x0, wd.x1)] });
     } else if (kind === 2) {
       // A handwritten note in the side or top margin: a looped trochoid.
       const side = R();
@@ -171,12 +325,15 @@ export function makeSheet(seed, opts = {}) {
         const s = t * T;
         return { x: x0 + v * s - a * Math.sin(om * s), y: y0 - b * Math.cos(om * s) + 0.3 * Math.sin(s * 0.3) };
       }, len * 3, 0.2);
+      drawn.push({ kind: "note", pens: [pens.length], text: [], rows: 1 });
     } else if (kind === 3) {
       // A bar in the margin beside a paragraph.
       const xL = R() < 0.5 ? 18.5 + R() * 3 : sheet.w - 21.5 + R() * 3;
       const ya = line.top;
       const yb = Math.min(sheet.h - 40, ya + 12 + R() * 25);
       pts = sample((t) => ({ x: xL + 0.4 * Math.sin(t * 5), y: ya + (yb - ya) * t }), yb - ya);
+      const beside = lines.filter((ln) => ln.words.length && ln.bottom > ya && ln.top < yb && (ln.base - ya) > -0.5 && ln.base <= yb + 0.5);
+      drawn.push({ kind: "sidebar", pens: [pens.length], text: beside.map((ln) => lineBox(ln, ln.words[0].x0, ln.words[ln.words.length - 1].x1)) });
     } else {
       // An arrow from the margin to a word.
       const wd = line.words.length ? pick(line.words) : { x0: 60, x1: 70 };
@@ -185,6 +342,7 @@ export function makeSheet(seed, opts = {}) {
       const sx = 5 + R() * 10;
       const sy = ty + (R() - 0.5) * 30;
       const shaft = sample((t) => ({ x: sx + (tx - sx) * t, y: sy + (ty - sy) * t + 1.5 * Math.sin(t * 3.14) }), Math.hypot(tx - sx, ty - sy));
+      drawn.push({ kind: "arrow", pens: [pens.length, pens.length + 1, pens.length + 2], text: [], tail: { x: sx, y: sy }, head: { x: tx, y: ty }, target: lineBox(line, wd.x0, wd.x1) });
       pens.push({ color, width, points: shaft });
       const ang = Math.atan2(ty - sy, tx - sx);
       for (const d of [2.6, -2.6]) {
@@ -197,6 +355,90 @@ export function makeSheet(seed, opts = {}) {
     }
     pens.push({ color, width, points: pts });
   }
+  // Written notes (opts.notes, a count): a few short handwriting-like words in the margin beside a highlight,
+  // underline or sidebar, joined to it by an arrow or not (then the truth anchors the note by construction), or now
+  // and then in the bottom margin beside nothing in particular. Each word is one pen stroke.
+  const nNotes = opts.notes ?? 0;
+  // A note or its arrow never lands on ink already drawn (people write in empty margin).
+  const clearOf = (points, skip, r = 2) => {
+    for (let i = 0; i < pens.length; i += 1) {
+      if (skip && skip.includes(i)) continue;
+      for (const q of pens[i].points) for (const p of points) if (Math.abs(p.x - q.x) < r && Math.abs(p.y - q.y) < r) return false;
+    }
+    return true;
+  };
+  for (let k = 0, placed = 0; k < nNotes * 4 && placed < nNotes; k += 1) {
+    const color = pick(PENS);
+    const width = 0.45 + R() * 0.25;
+    const targets = [
+      ...highlights.map((hl, i) => ({ ref: i, x0: hl.x0, x1: hl.x1, y: (hl.y0 + hl.y1) / 2, side: false })),
+      ...drawn.map((d, i) => ({ d, i })).filter(({ d }) => d.kind === "underline" || d.kind === "sidebar").map(({ d, i }) => {
+        const t = d.text[0] || { x0: 0, x1: 0, y0: 0, y1: 0 };
+        const box = inkBox(pens, d.pens);
+        return d.kind === "sidebar"
+          ? { ref: highlights.length + i, x0: box.x0, x1: box.x1, y: (box.y0 + box.y1) / 2, side: true }
+          : { ref: highlights.length + i, x0: t.x0, x1: t.x1, y: (t.y0 + t.y1) / 2, side: false };
+      }),
+    ];
+    const anchored = targets.length && R() < 0.85;
+    const target = anchored ? targets[Math.floor(R() * targets.length)] : null;
+    const leftSide = target ? (target.side ? target.x0 < sheet.w / 2 : (target.x0 + target.x1) / 2 < sheet.w / 2) : R() < 0.5;
+    const xa = leftSide ? 2.5 : sheet.w - 23.5;
+    const xb = leftSide ? (target && target.side ? Math.min(16, target.x0 - 2.5) : 21.5) : (target && target.side ? sheet.w - 2.5 : sheet.w - 2.5);
+    const xStart = leftSide ? xa : Math.max(xa, target && target.side ? target.x1 + 2.5 : xa);
+    const y0 = target ? target.y - 1 + (R() - 0.5) * 2 : sheet.h - 29 + R() * 2;
+    const rows = 1 + (R() < 0.35 ? 1 : 0);
+    const notePens = [];
+    const noteInk = [];
+    let rowsWritten = 0;
+    for (let row = 0; row < rows; row += 1) {
+      let x = xStart;
+      const before = noteInk.length;
+      const yr = y0 + row * 4.6;
+      const words = 1 + Math.floor(R() * 3);
+      for (let wd = 0; wd < words; wd += 1) {
+        const len = 3 + R() * 4;
+        if (x + len > xb) break;
+        // Letters about 2.4 mm high with a loop each (a trochoid), some with a tall stroke (an ascender).
+        const om = 1.9 + R() * 0.4;
+        const ph = R() * 6;
+        const x1 = x;
+        noteInk.push({ color, width, points: sample((t) => {
+          const u = t * len;
+          const tall = 1.4 * Math.max(0, Math.sin(u * 0.9 + ph)) ** 8;
+          return { x: x1 + u - 0.75 * Math.sin(om * u), y: yr - 1.15 * Math.cos(om * u) - tall + 0.2 * Math.sin(u * 2.3 + ph) };
+        }, len * 4, 0.15) });
+        x += len + 1.8 + R() * 0.7;
+      }
+      if (noteInk.length > before) rowsWritten += 1;
+    }
+    if (!noteInk.length || !clearOf(noteInk.flatMap((p) => p.points))) continue;
+    for (const p of noteInk) { notePens.push(pens.length); pens.push(p); }
+    placed += 1;
+    const noteIdx = highlights.length + drawn.length;
+    const joined = target && !target.side ? R() < 0.6 : target ? R() < 0.3 : false;
+    drawn.push({ kind: "note", pens: notePens, text: [], anchor: target ? target.ref : null, rows: rowsWritten });
+    if (joined) {
+      const nb = inkBox(pens, notePens);
+      const tail = leftSide ? { x: nb.x1 + 2, y: (nb.y0 + nb.y1) / 2 } : { x: nb.x0 - 2, y: (nb.y0 + nb.y1) / 2 };
+      const head = target.side
+        ? { x: leftSide ? target.x0 - 1 : target.x1 + 1, y: target.y }
+        : { x: leftSide ? target.x0 - 0.6 : target.x1 + 0.6, y: target.y };
+      if (Math.hypot(head.x - tail.x, head.y - tail.y) < 10) continue;
+      const shaft = sample((t) => ({ x: tail.x + (head.x - tail.x) * t, y: tail.y + (head.y - tail.y) * t + 0.8 * Math.sin(t * 3.14) }), Math.hypot(head.x - tail.x, head.y - tail.y));
+      const own = target.ref >= highlights.length ? [...drawn[target.ref - highlights.length].pens, ...notePens] : notePens;
+      if (!clearOf(shaft.slice(0, Math.max(1, shaft.length - 4)), own, 1.5)) continue;
+      const ids = [pens.length, pens.length + 1, pens.length + 2];
+      pens.push({ color, width: width + 0.1, points: shaft });
+      const ang = Math.atan2(head.y - tail.y, head.x - tail.x);
+      for (const d of [2.6, -2.6]) {
+        const hx = head.x - 2.6 * Math.cos(ang + d / 6);
+        const hy = head.y - 2.6 * Math.sin(ang + d / 6);
+        pens.push({ color, width: width + 0.1, points: sample((t) => ({ x: head.x + (hx - head.x) * t, y: head.y + (hy - head.y) * t }), 2.6) });
+      }
+      drawn.push({ kind: "arrow", pens: ids, text: [], tail, head, target: null, from: noteIdx, to: target.ref, linked: true });
+    }
+  }
   // Pen over highlighter (opts.penOverHighlight): each band gets a coloured stroke written across it, a zigzag
   // through the band and a line struck along its middle, so ink and marker overlap.
   if (opts.penOverHighlight) {
@@ -207,11 +449,13 @@ export function makeSheet(seed, opts = {}) {
       const x1 = Math.min(hl.x1 - 2, x0 + 30);
       const ya = hl.y0 + 0.8;
       const yb = hl.y1 - 0.8;
+      drawn.push({ kind: "drawing", pens: [pens.length], text: [] }, { kind: "drawing", pens: [pens.length + 1], text: [] });
       pens.push({ color, width, points: sample((t) => ({ x: x0 + (x1 - x0) * t, y: ya + (yb - ya) * (0.5 + 0.5 * Math.sin(t * 6 * Math.PI)) }), (x1 - x0) * 3) });
       pens.push({ color, width, points: sample((t) => ({ x: x0 + (hl.x1 - 2 - x0) * t, y: (ya + yb) / 2 + 0.2 * Math.sin(t * 7) }), hl.x1 - 2 - x0) });
     }
   }
-  return { sheet, rects: Float32Array.from(rects), lines, figure, highlights, pens };
+  const marks = markTruth(highlights, drawn, pens);
+  return { sheet, rects: Float32Array.from(rects), lines, figure, highlights, pens, table, marks };
 }
 
 // ---- rasterising ----
@@ -321,8 +565,15 @@ export function renderSheet(desc, W, H, parts = {}) {
     const bits = encodeSheetCode(desc.sheet.id).slice();
     // A damaged code (a smudge or a fold over one cell) for the codeOk-false cases.
     if (Number.isInteger(p.codeFlip)) bits[p.codeFlip] = bits[p.codeFlip] ? 0 : 1;
-    codeCells(desc.sheet).forEach((cell, i) => {
-      if (bits[i]) compositeRect(data, W, H, sx, sy, [cell.x, cell.y, cell.w, cell.h], [0, 0, 0], 1);
+    // A strip drifted off the finders' middle line (opts.codeShift { dx, dyL, dyR } sheet units), as the generated
+    // calibration photos draw it.
+    const shift = p.codeShift || null;
+    const cellsAll = codeCells(desc.sheet);
+    cellsAll.forEach((cell, i) => {
+      const f = i / (cellsAll.length - 1);
+      const dx = shift ? shift.dx || 0 : 0;
+      const dy = shift ? (shift.dyL || 0) + ((shift.dyR || 0) - (shift.dyL || 0)) * f : 0;
+      if (bits[i]) compositeRect(data, W, H, sx, sy, [cell.x + dx, cell.y + dy, cell.w, cell.h], [0, 0, 0], 1);
     });
   }
   const out = new Uint8ClampedArray(W * H * 4);
@@ -531,7 +782,7 @@ export function makePhoto(desc, opts = {}) {
   const sR = Math.min(16, pxPerMm * 1.3);
   const sheetW = Math.round(w * sR);
   const sheetH = Math.round(h * sR);
-  const sheetImg = renderSheet(desc, sheetW, sheetH, { marks: opts.marks !== false, codeFlip: opts.codeFlip });
+  const sheetImg = renderSheet(desc, sheetW, sheetH, { marks: opts.marks !== false, codeFlip: opts.codeFlip, codeShift: opts.codeShift });
   const sd = sheetImg.data;
   const { f, rot, T } = cam;
   const n = [rot[2], rot[5], rot[8]];
@@ -585,6 +836,38 @@ export function makePhoto(desc, opts = {}) {
   const photo = { width: W, height: H, data };
   if (opts.jpeg !== 0) jpegSim(photo, opts.jpeg || 70);
   return { photo, truth: { corners, pageCorners, tilt: cam.tilt, pxPerMm } };
+}
+
+// A drawing with one band of content (L4-1): two framed clippings side by side between y0 and y1 (sheet units), the
+// body text of makeSheet(seed) kept only there and repeated `dens` times down the line pitch, so the band is dense
+// with edges while the rest of the page is blank; one pen stroke below it.
+export function bandSheet(seed, { y0 = 121, y1 = 138, dens = 3 } = {}) {
+  const d = makeSheet(seed, { pens: 0, highlights: 0 });
+  const rects = [];
+  for (let i = 0; i < d.rects.length; i += 4) {
+    const x = d.rects[i];
+    const y = d.rects[i + 1];
+    if (!(y > y0 && y < y1) || (x >= 100 && x <= 116)) continue;
+    for (let k = 0; k < dens; k += 1) {
+      const yy = y + (k * 5.2) / dens;
+      if (yy < y1) pushRect(rects, x, yy, d.rects[i + 2], d.rects[i + 3]);
+    }
+  }
+  for (const [fx0, fx1] of [[22, 102], [114, 194]]) {
+    pushRect(rects, fx0, y0 - 2, fx1 - fx0, 0.5);
+    pushRect(rects, fx0, y1 + 2, fx1 - fx0, 0.5);
+    pushRect(rects, fx0, y0 - 2, 0.5, y1 - y0 + 4);
+    pushRect(rects, fx1, y0 - 2, 0.5, y1 - y0 + 4);
+  }
+  return {
+    ...d,
+    rects,
+    figure: null,
+    table: null,
+    lines: d.lines.filter((l) => l.base > y0 && l.base < y1),
+    highlights: [],
+    pens: [{ points: [{ x: 40, y: 200 }, { x: 80, y: 210 }, { x: 120, y: 205 }], width: 0.5, color: [20, 40, 200] }],
+  };
 }
 
 // One full case: sheet, photo, ground truth and a renderOriginal.
@@ -670,4 +953,114 @@ export function strokesMask(strokes, sheet, W, H) {
     for (let y = 0; y < s.h; y += 1) for (let x = 0; x < s.w; x += 1) if (s.cov[y * s.w + x] > 0.5) mask[(y + s.y0) * W + x + s.x0] = 1;
   }
   return mask;
+}
+
+// ---- mark scores (spec P6) ----
+
+function inkCells(strokeList, sheet, G) {
+  const W = Math.round(sheet.w * G), H = Math.round(sheet.h * G);
+  const set = new Set();
+  for (const st of strokeList) {
+    const pts = st.points.length === 1 ? [st.points[0], st.points[0]] : st.points;
+    const s = strokeCoverage(pts, Math.max(0.5, st.width || 0.6) + 0.6, W, H, G, G);
+    for (let y = 0; y < s.h; y += 1) for (let x = 0; x < s.w; x += 1) if (s.cov[y * s.w + x] > 0.3) set.add((y + s.y0) * W + x + s.x0);
+  }
+  return set;
+}
+function rectCells(rects, sheet, G) {
+  const W = Math.round(sheet.w * G);
+  const set = new Set();
+  for (const r of rects) {
+    for (let y = Math.floor(r.y0 * G); y < Math.ceil(r.y1 * G); y += 1) for (let x = Math.floor(r.x0 * G); x < Math.ceil(r.x1 * G); x += 1) set.add(y * W + x);
+  }
+  return set;
+}
+
+// Scores lifted marks against desc.marks: { classAcc, classN, classOk, arrowEnds, arrowN, anchors, anchorN,
+// spurious, confusion }. A true mark matches the lifted mark holding most of its ink (or area, for highlights); its
+// class is right when that mark's kind is its kind. A lifted mark stands for the true mark holding most of its ink.
+// Arrow ends count per end (from, to); a note's anchor is right when its lifted note anchors to the lifted mark that
+// stands for the true anchor (null for null).
+export function markScores(result, desc, kinds = null) {
+  const G = 2;
+  const sheet = desc.sheet;
+  const truthCells = desc.marks.map((m) => (m.kind === "highlight"
+    ? rectCells([m.box], sheet, G)
+    : inkCells(m.pens.map((i) => desc.pens[i]), sheet, G)));
+  const liftCells = result.marks.map((m) => (m.kind === "highlight"
+    ? rectCells(m.highlights.map((i) => {
+      const r = result.highlights[i];
+      return { x0: r.x * sheet.w, y0: r.y * sheet.h, x1: (r.x + r.w) * sheet.w, y1: (r.y + r.h) * sheet.h };
+    }), sheet, G)
+    : inkCells(m.strokes.map((i) => result.strokes[i]), sheet, G)));
+  const inter = (a, b) => { let n = 0; const [s, l] = a.size < b.size ? [a, b] : [b, a]; for (const v of s) if (l.has(v)) n += 1; return n; };
+  const isHl = (k) => k === "highlight";
+  const match = desc.marks.map((t, i) => {
+    let best = -1;
+    let bv = 0;
+    result.marks.forEach((m, j) => {
+      if (isHl(t.kind) !== isHl(m.kind)) return;
+      const v = inter(truthCells[i], liftCells[j]) / (truthCells[i].size || 1);
+      if (v > bv) { bv = v; best = j; }
+    });
+    return bv >= 0.25 ? best : -1;
+  });
+  const stands = result.marks.map((m, j) => {
+    let best = null;
+    let bv = 0;
+    desc.marks.forEach((t, i) => {
+      if (isHl(t.kind) !== isHl(m.kind)) return;
+      const v = inter(truthCells[i], liftCells[j]) / (liftCells[j].size || 1);
+      if (v > bv) { bv = v; best = i; }
+    });
+    return bv >= 0.25 ? best : null;
+  });
+  const idIndex = new Map(result.marks.map((m, j) => [m.id, j]));
+  const standsFor = (id) => (id == null ? null : stands[idIndex.get(id)] ?? -1);
+  let classN = 0, classOk = 0, arrowN = 0, arrowOk = 0, anchorN = 0, anchorOk = 0, rowsN = 0, rowsOk = 0;
+  const confusion = {};
+  desc.marks.forEach((t, i) => {
+    if (kinds && !kinds.includes(t.kind)) return;
+    const m = match[i] >= 0 ? result.marks[match[i]] : null;
+    classN += 1;
+    const got = m ? m.kind : "missed";
+    confusion[`${t.kind}>${got}`] = (confusion[`${t.kind}>${got}`] || 0) + 1;
+    if (m && m.kind === t.kind) classOk += 1;
+    if (t.kind === "arrow") {
+      arrowN += 2;
+      if (m && m.kind === "arrow") {
+        if (standsFor(m.from) === t.from) arrowOk += 1;
+        if (standsFor(m.to) === t.to) arrowOk += 1;
+      }
+    }
+    if (t.kind === "note") {
+      anchorN += 1;
+      if (m && m.kind === "note" && standsFor(m.anchor) === t.anchor) anchorOk += 1;
+      // Handwriting rows (L4-2): a note lifted as a note with as many rows as were written.
+      if (t.rows && m && m.kind === "note") {
+        rowsN += 1;
+        if (Array.isArray(m.rows) && m.rows.length === t.rows) rowsOk += 1;
+      }
+    }
+  });
+  const spurious = stands.filter((v) => v === null).length;
+  return { classN, classOk, classAcc: classN ? classOk / classN : 1, arrowN, arrowOk, arrowEnds: arrowN ? arrowOk / arrowN : 1, anchorN, anchorOk, anchors: anchorN ? anchorOk / anchorN : 1, rowsN, rowsOk, rows: rowsN ? rowsOk / rowsN : 1, spurious, confusion };
+}
+
+// A finder-like pattern painted straight into a photo (L4-5 decoys): a white quiet zone two modules wide, then the
+// 7-module square, its white ring and its 3-module core, centred on (cx, cy) photo px with modules of m px.
+export function paintFinder(photo, cx, cy, m) {
+  const { width: W, height: H, data } = photo;
+  const box = (half, v) => {
+    for (let y = Math.max(0, Math.round(cy - half)); y < Math.min(H, Math.round(cy + half)); y += 1) {
+      for (let x = Math.max(0, Math.round(cx - half)); x < Math.min(W, Math.round(cx + half)); x += 1) {
+        const k = (y * W + x) * 4;
+        data[k] = v; data[k + 1] = v; data[k + 2] = v;
+      }
+    }
+  };
+  box(5.5 * m, 235);
+  box(3.5 * m, 25);
+  box(2.5 * m, 235);
+  box(1.5 * m, 25);
 }

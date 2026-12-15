@@ -43,6 +43,7 @@ export const MODULE_FILES = [
   "src/model/lift/register.js",
   "src/model/lift/separate.js",
   "src/model/lift/vectorize.js",
+  "src/model/lift/classify.js",
   "src/model/lift/index.js",
 ];
 

@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { cornerError, highlightF1, jpegSim, makeCase, makeSheet, maskIoU, renderPenMask, strokesMask } from "./fixtures/lift-synth.js";
+import { cornerError, highlightF1, jpegSim, makeCase, makeSheet, markScores, maskIoU, renderPenMask, strokesMask } from "./fixtures/lift-synth.js";
 
 test("cases are deterministic per seed and differ between seeds", () => {
   const a = makeCase(4, { long: 600 });
@@ -51,4 +51,56 @@ test("scores: corner error, mask IoU with a skip mask, highlight F1, stroke mask
   const truth = renderPenMask(desc, W, H);
   const again = strokesMask(desc.pens.map((p) => ({ points: p.points, width: p.width })), desc.sheet, W, H);
   assert.ok(maskIoU(truth, again) > 0.99);
+});
+
+test("each sheet carries its true marks: kinds, the strokes and bands they own, arrow ends and note anchors", () => {
+  const kinds = ["highlight", "underline", "sidebar", "note", "arrow", "drawing"];
+  let arrows = 0;
+  let linked = 0;
+  let anchored = 0;
+  for (let seed = 4001; seed <= 4006; seed += 1) {
+    const desc = makeSheet(seed, { notes: 3 });
+    const owned = new Set();
+    desc.marks.forEach((m, i) => {
+      assert.ok(kinds.includes(m.kind), m.kind);
+      if (m.kind === "highlight") assert.deepEqual(m.pens, []);
+      for (const p of m.pens) { assert.ok(!owned.has(p), `pen ${p} twice`); owned.add(p); }
+      for (const k of [m.from, m.to, m.anchor]) if (k != null) assert.ok(k >= 0 && k < desc.marks.length && k !== i);
+      if (m.kind === "arrow") { arrows += 1; if (m.from != null) linked += 1; }
+      if (m.kind === "note" && m.anchor != null) { anchored += 1; assert.ok(["highlight", "underline", "sidebar"].includes(desc.marks[m.anchor].kind)); }
+    });
+    assert.equal(owned.size, desc.pens.length, "every pen stroke belongs to one true mark");
+  }
+  assert.ok(arrows >= 6 && linked >= 3 && anchored >= 8, `${arrows} ${linked} ${anchored}`);
+});
+
+test("written notes only add strokes: the other pens of a sheet are the same with or without them", () => {
+  for (const seed of [4002, 4005]) {
+    const plain = makeSheet(seed, {});
+    const noted = makeSheet(seed, { notes: 3 });
+    assert.deepEqual(noted.pens.slice(0, plain.pens.length), plain.pens);
+    assert.ok(noted.pens.length > plain.pens.length);
+    assert.equal(noted.marks.filter((m) => m.kind === "note").length - plain.marks.filter((m) => m.kind === "note").length >= 2, true);
+  }
+});
+
+test("markScores matches lifted marks to the true ones by ink and counts kind, arrow end and anchor hits", () => {
+  const desc = makeSheet(4001, { notes: 3 });
+  // A perfect lift: each true mark as a lifted mark of its own kind, links as in the truth.
+  const S = desc.sheet;
+  const strokes = desc.pens.map((p) => ({ points: p.points, color: p.color, width: p.width }));
+  const highlights = desc.marks.filter((m) => m.kind === "highlight").map((m) => ({ x: m.box.x0 / S.w, y: m.box.y0 / S.h, w: (m.box.x1 - m.box.x0) / S.w, h: (m.box.y1 - m.box.y0) / S.h }));
+  let h = 0;
+  const marks = desc.marks.map((m, i) => ({ id: `m${i + 1}`, kind: m.kind, strokes: m.pens, highlights: m.kind === "highlight" ? [h++] : [] }));
+  desc.marks.forEach((m, i) => {
+    marks[i].from = m.from == null ? null : `m${m.from + 1}`;
+    marks[i].to = m.to == null ? null : `m${m.to + 1}`;
+    marks[i].anchor = m.anchor == null ? null : `m${m.anchor + 1}`;
+  });
+  const good = markScores({ strokes, highlights, marks }, desc);
+  assert.deepEqual([good.classAcc, good.arrowEnds, good.anchors, good.spurious], [1, 1, 1, 0]);
+  marks.forEach((m) => { if (m.kind === "note") m.kind = "drawing"; });
+  const bad = markScores({ strokes, highlights, marks }, desc);
+  assert.ok(bad.classAcc < 1 && bad.anchors === 0);
+  assert.ok(bad.confusion["note>drawing"] >= 2);
 });

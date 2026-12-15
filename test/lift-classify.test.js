@@ -157,3 +157,39 @@ test("an underline running on from the margin is not an underline: a headless li
   assert.equal(marks[0].kind, "arrow");
   assert.ok(mm(marks[0].tail).x < 10);
 });
+
+test("an arrow joins the note at its tail to the highlight at its head, and the note anchors there", () => {
+  const strokes = [stroke(wordPts(3, 97, 5), "#202020"), stroke(wordPts(9.6, 97, 4), "#202020"), ...arrow({ x: 16, y: 97.3 }, { x: 40, y: 97.3 }, "#202020")];
+  const highlights = [rect(41, 95.8, 90, 98.8, "green"), rect(120, 59.8, 160, 62.8, "yellow")];
+  const marks = classifyMarks({ strokes, highlights }, { lines: textRows(60, 18), sheet: SHEET });
+  const note = marks.find((m) => m.kind === "note");
+  const ar = marks.find((m) => m.kind === "arrow");
+  const hl = marks.find((m) => m.highlights.includes(0));
+  assert.deepEqual([ar.from, ar.to], [note.id, hl.id]);
+  assert.equal(note.anchor, hl.id);
+  for (const m of marks) {
+    if (m.kind !== "arrow") assert.deepEqual([m.from, m.to], [null, null]);
+    if (m.kind !== "note") assert.equal(m.anchor, null);
+  }
+});
+
+test("a note with no arrow anchors to the marked passage beside it; one away from every mark has none", () => {
+  const strokes = [
+    line({ x: 125, y: 117.3 }, { x: 170, y: 117.5 }, "#c8202a", 0.5),
+    stroke(wordPts(196, 115, 6), "#202020"),
+    stroke(wordPts(196, 250, 6), "#202020"),
+  ];
+  const marks = classifyMarks({ strokes, highlights: [rect(60, 59.8, 90, 62.8)] }, { lines: textRows(60, 18), sheet: SHEET });
+  const ul = marks.find((m) => m.kind === "underline");
+  const [near, far] = [1, 2].map((s) => marks.find((m) => m.strokes.includes(s)));
+  assert.deepEqual([near.kind, far.kind], ["note", "note"]);
+  assert.equal(near.anchor, ul.id);
+  assert.equal(far.anchor, null);
+});
+
+test("an arrow's ends join only marks they reach: one pointing into bare print links to nothing there", () => {
+  const strokes = [...arrow({ x: 8, y: 140 }, { x: 70, y: 133.3 })];
+  const marks = classifyMarks({ strokes, highlights: [rect(120, 131.8, 160, 134.8)] }, { lines: textRows(60, 18), sheet: SHEET });
+  const ar = marks.find((m) => m.kind === "arrow");
+  assert.deepEqual([ar.from, ar.to], [null, null]);
+});

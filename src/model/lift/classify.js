@@ -7,6 +7,8 @@
 // 2. Text lines come from the rendered original, so they are exact: row bands of print (textLines), each split into
 //    segments at wide blank gaps.
 // 3. Each mark is classed by rule on its shape and its place against those lines.
+// 4. Arrow ends join the marks they touch; a note joins the highlight, underline or sidebar an arrow ties it to, or
+//    else the nearest one beside it.
 //
 // Units: strokes are in sheet units (mm for the PAPER_SIZES); highlights, boxes and lines are sheet fractions.
 
@@ -26,7 +28,9 @@ export const CLASSIFY_DEFAULTS = Object.freeze({
   bridgeMm: 4, // collinear line pieces this far apart are one line
   bridgeOverPrintMm: 16, // and this far apart when the gap runs over print (black pen over black print is lost)
   headMm: 3, // a small piece this close to a line's end is part of it (an arrow head)
-  linkMm: 3, // a line end this close to a note's ink starts there
+  linkMm: 3, // an arrow end this close to a mark's ink or text joins it
+  anchorYMm: 6, // a note anchors to marked text at most this far above or below it
+  anchorXMm: 70, // and at most this far across
 });
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -713,7 +717,7 @@ function highlightMarks(rects, segs, sw, sh) {
 
 // Distance from a point to a mark: its ink (pen marks: stroke points less half the width; highlights: rectangles)
 // or the text it marks.
-function markDist(p, mark, geo) {
+function markDist(p, mark, geo, withLines = true) {
   let d = Infinity;
   if (mark.kind === "highlight") d = pointBoxDist(p, mark.box);
   else {
@@ -721,9 +725,11 @@ function markDist(p, mark, geo) {
     for (const q of g.points) d = Math.min(d, Math.hypot(q.x - p.x, q.y - p.y));
     d = Math.max(0, d - g.halfWidth);
   }
-  for (const l of mark.lines) d = Math.min(d, pointBoxDist(p, l));
+  if (withLines) for (const l of mark.lines) d = Math.min(d, pointBoxDist(p, l));
   return d;
 }
+
+const ANCHORED = new Set(["highlight", "underline", "sidebar"]);
 
 // Classify the lifted ink of a liftPhoto result. opts.originalGray: the original's grey plane at result.size (or an
 // image { width, height, data } of grey values); opts.lines: text line segments already found (sheet fractions, as
@@ -853,10 +859,63 @@ export function classifyMarks(result, opts = {}) {
     i = j;
   }
   ordered.forEach((m, k) => { m.id = `m${k + 1}`; });
+
+  // 4. Arrow ends join the nearest mark within linkMm (not another arrow).
+  // An end reaches linkMm around it, and three times that straight on (beyond the head, behind the tail).
+  const nearest = (p, u, self) => {
+    let best = null;
+    let bd = o.linkMm;
+    const ahead = [1, 2, 3, 4, 5, 6].map((k) => ({ x: p.x + u.x * o.linkMm * k * 0.5, y: p.y + u.y * o.linkMm * k * 0.5 }));
+    for (const m of ordered) {
+      if (m === self || m.kind === "arrow") continue;
+      // Past 3 mm straight on, only the mark's own ink counts (not the text it marks).
+      const d = Math.min(markDist(p, m, geo), ...ahead.map((q, k) => markDist(q, m, geo, k < 2) + 0.25 * (k + 1)));
+      if (d <= bd) { bd = d; best = m; }
+    }
+    return best;
+  };
   for (const m of ordered) {
     m.from = null;
     m.to = null;
     m.anchor = null;
+    if (m.kind !== "arrow") continue;
+    const dx = m.head.x - m.tail.x;
+    const dy = m.head.y - m.tail.y;
+    const dl = Math.hypot(dx, dy) || 1;
+    let f = nearest(m.tail, { x: -dx / dl, y: -dy / dl }, m);
+    let t = nearest(m.head, { x: dx / dl, y: dy / dl }, m);
+    // A "head" inside a note is the note's own writing beside the tail: the arrow runs the other way.
+    if (t && t.kind === "note" && pointBoxDist(m.head, t.box) <= 0 && (!f || ANCHORED.has(f.kind))) {
+      [m.tail, m.head] = [m.head, m.tail];
+      [f, t] = [t, f];
+    }
+    m.from = f ? f.id : null;
+    m.to = t ? t.id : null;
+  }
+  // A note anchors to the marked passage an arrow ties it to, or else the nearest beside it.
+  const byId = new Map(ordered.map((m) => [m.id, m]));
+  for (const n of ordered) {
+    if (n.kind !== "note") continue;
+    for (const a of ordered) {
+      if (a.kind !== "arrow") continue;
+      if (a.from === n.id && a.to && ANCHORED.has(byId.get(a.to).kind)) { n.anchor = a.to; break; }
+      if (a.to === n.id && a.from && ANCHORED.has(byId.get(a.from).kind)) { n.anchor = a.from; break; }
+    }
+    if (n.anchor) continue;
+    let best = null;
+    let score = Infinity;
+    for (const t of ordered) {
+      if (!ANCHORED.has(t.kind)) continue;
+      const boxes = t.lines.length ? t.lines : [t.box];
+      for (const l of boxes) {
+        const gy = Math.max(l.y0 - n.box.y1, 0, n.box.y0 - l.y1);
+        const gx = Math.max(l.x0 - n.box.x1, 0, n.box.x0 - l.x1);
+        if (gy > o.anchorYMm || gx > o.anchorXMm) continue;
+        const sc = gy + 0.1 * gx;
+        if (sc < score) { score = sc; best = t; }
+      }
+    }
+    n.anchor = best ? best.id : null;
   }
 
   const fr = (b) => ({ x: b.x0 / sw, y: b.y0 / sh, w: (b.x1 - b.x0) / sw, h: (b.y1 - b.y0) / sh });

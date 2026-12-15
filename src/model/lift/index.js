@@ -154,7 +154,7 @@ export async function liftPhoto(photo, opts = {}) {
     field = localField(toGray(flat), origGray, W, Hh, { ...fopts, originalGrad: origGrad });
     if (!field.ok) {
       timings.total = Math.round((now() - start) * 10) / 10;
-      return { ok: false, reason: "could not line up", marked, sheetId, codeOk, sheet: { w: sheet.w, h: sheet.h }, corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })), registration, field, timings };
+      return { ok: false, reason: "could-not-line-up", marked, sheetId, codeOk, sheet: { w: sheet.w, h: sheet.h }, corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })), registration, field, timings };
     }
     if (field.spread > 0.2) {
       const shift = (y, dxRow, dyRow) => fieldRow(field, y, dxRow, dyRow);

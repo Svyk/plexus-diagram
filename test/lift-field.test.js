@@ -77,12 +77,12 @@ test("a curled sheet lifts far better with the field than without", async () => 
   assert.equal(on.reason, "");
 });
 
-test("a photo of another page: patch shifts disagree, rejected as could not line up", async () => {
+test("a photo of another page: patch shifts disagree, rejected as could-not-line-up", async () => {
   const c = makeCase(6, { long: 1400 });
   const d = makeCase(7, { long: 1400 });
   const r = await liftPhoto(c.photo, { renderOriginal: d.renderOriginal, sheetSize: c.desc.sheet });
   assert.equal(r.ok, false);
-  assert.equal(r.reason, "could not line up");
+  assert.equal(r.reason, "could-not-line-up");
   assert.ok(r.field.share > 0.34);
   const same = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
   assert.equal(same.ok, true);

@@ -46,6 +46,7 @@ import {
   registerPilesTarget,
 } from "../model/piles.js";
 import { openPilesOverlay, openPilesPicker } from "./piles-overlay.js";
+import { setHitGridEnabled } from "../model/hit-grid.js";
 import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
@@ -2208,6 +2209,7 @@ function buildBoardView(onFail, {
   // Assigned with the sweep below; entering an edit drops a shield a sweep left up over the field.
   let dropSweepShield = () => {};
   let syncRowPortAtPointer = () => {};
+  try { setHitGridEnabled(notedSpeedFlags().hitGrid !== false); } catch { /* flags */ }
   let openPinFromChip = () => false;
   let notePdfMeta = () => "";
   // The first-page identity's title for a PDF url, from the identity cache ("" until it is loaded and known).
@@ -6384,7 +6386,7 @@ function buildBoardView(onFail, {
     }
     schedule();
     updateBackToContent();
-    syncRowPortAtPointer();
+    syncRowPortAtPointer(true);
     refreshBadges();
     refreshThumbnails();
     pdfFlip?.settle?.();
@@ -6428,7 +6430,7 @@ function buildBoardView(onFail, {
       () => beginSlice(fromCanvas && tier !== "overview" && adaptiveOn() ? RESUME_SLICE_SHELLS : 0),
       () => scheduleContent(),
       () => settleAttach(),
-      () => syncRowPortAtPointer(),
+      () => syncRowPortAtPointer(true),
     ], [
       () => refreshBadges(),
       () => refreshThumbnails(),
@@ -13116,7 +13118,7 @@ function buildBoardView(onFail, {
           // No settle. A badge read that was waiting out the gesture still goes; it is not a camera settle.
           if (settleOwed) { settleOwed = false; settle(); }
           else refreshBadges();
-          syncRowPortAtPointer();
+          syncRowPortAtPointer(true);
           return;
         }
         settleOwed = false;
@@ -13134,7 +13136,7 @@ function buildBoardView(onFail, {
             dirty.selection = true;
             schedule();
             updateBackToContent();
-            syncRowPortAtPointer();
+            syncRowPortAtPointer(true);
             refreshBadges();
             considerCoverWarm();
             scheduleSharpCovers();
@@ -13158,7 +13160,7 @@ function buildBoardView(onFail, {
             () => beginSlice(fromCanvas && tier !== "overview" && adaptiveOn() ? RESUME_SLICE_SHELLS : 0),
             () => scheduleContent(),
             () => settleAttach(),
-            () => syncRowPortAtPointer(),
+            () => syncRowPortAtPointer(true),
           ], [
             () => refreshBadges(),
             () => considerCoverWarm(),
@@ -14554,6 +14556,8 @@ function buildBoardView(onFail, {
   const sweepHoldKey = {};
   let sweepRects = null;
   let sweepKey = "";
+  const sweepStamp = { z: NaN, x: NaN, y: NaN, n: -1 };
+  let sweepHeld = false;
   let sweepRest = null;
   const HOVER_REST_MS = 80;
   // A card, label or title being edited: the shield over the field hides it from Roam Caret's elementFromPoint probe,
@@ -14740,30 +14744,61 @@ function buildBoardView(onFail, {
   };
   dropSweepShield = () => {
     if (sweepRest) { sweepRest(); sweepRest = null; }
-    try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+    sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
     hitShield.drop();
   };
-  syncRowPortAtPointer = () => {
-    if (disposed || gesturing || isAnyEditing() || !pointerInside || tearOff?.dragging() || hitShield.isUp()) return;
-    if (!lastPointer || typeof doc.elementFromPoint !== "function") return;
+  // H1-1 (rowPortLazy): the model answers first (no card under the pointer, or a chrome zone: hide, no DOM read); a
+  // settle asks for one frame read, taken at the start of a frame before the settle's own writes, and nothing runs again
+  // while the camera, the board and the pointer are as the last read saw them.
+  let rowSyncAt = null;
+  let rowSyncFrame = null;
+  const rowPortLazyOn = () => { try { return notedSpeedFlags().rowPortLazy !== false; } catch { return true; } };
+  const rowSyncStamp = () => ({ x: vp.x, y: vp.y, zoom: vp.zoom, px: lastPointer.x, py: lastPointer.y, b: board(), r: rects() });
+  const rowSyncSame = (a) => Boolean(a && rowSyncAt && a.x === rowSyncAt.x && a.y === rowSyncAt.y && a.zoom === rowSyncAt.zoom
+    && a.px === rowSyncAt.px && a.py === rowSyncAt.py && a.b === rowSyncAt.b && a.r === rowSyncAt.r);
+  const rowPortBlocked = () => disposed || gesturing || isAnyEditing() || !pointerInside || tearOff?.dragging() || hitShield.isUp();
+  const rowPortModelHasCard = () => {
+    if (tier !== "detail") return false;
+    const b = board();
+    if (!b) return false;
+    const screen = { x: lastPointer.x - (rootRect.left || 0), y: lastPointer.y - (rootRect.top || 0) };
+    const hit = hitTest(b, screenToWorld(vp, screen), paintRects());
+    return hit?.part === "body" && b.items.get(hit.uid)?.type === "card";
+  };
+  const readRowPort = () => {
+    rowSyncAt = rowSyncStamp();
     let under = null;
     try { under = doc.elementFromPoint(lastPointer.x, lastPointer.y); } catch { under = null; }
     if (under && root.contains?.(under)) itemsR.rowPortOver?.({ target: under, buttons: 0, force: true });
     else itemsR.hideRowPort?.();
   };
+  syncRowPortAtPointer = (deferred = false) => {
+    if (rowPortBlocked()) return;
+    if (!lastPointer || typeof doc.elementFromPoint !== "function") return;
+    if (!rowPortLazyOn()) { readRowPort(); return; }
+    if (!rowPortModelHasCard()) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
+    if (rowSyncSame(rowSyncStamp())) return;
+    const run = () => {
+      if (rowPortBlocked() || !lastPointer) return;
+      if (pointInChrome(lastPointer.x, lastPointer.y)) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
+      readRowPort();
+    };
+    if (!deferred) { run(); return; }
+    if (rowSyncFrame) return;
+    rowSyncFrame = timers.frame(() => { rowSyncFrame = null; run(); }, "row-port-sync");
+  };
+  // Both callers (sweepPointer and the pointermove handler) have already checked isAnyEditing().
   const sweepMove = (event) => {
-    if (isAnyEditing()) {
-      dropSweepShield();
-      itemsR.setHover(null);
-      return false;
-    }
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     pointerInside = true;
     pointerBoard = root;
     const b = board();
     const itemCount = b?.items?.size || 0;
-    const key = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
-    if (sweepKey !== key) { sweepKey = key; sweepRects = null; }
+    if (sweepStamp.z !== vp.zoom || sweepStamp.x !== vp.x || sweepStamp.y !== vp.y || sweepStamp.n !== itemCount) {
+      sweepStamp.z = vp.zoom; sweepStamp.x = vp.x; sweepStamp.y = vp.y; sweepStamp.n = itemCount;
+      sweepKey = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
+      sweepRects = null;
+    }
     // Onto the rail or other chrome (or its approach halo): the shield must not sit over it.
     if (pointInChrome(event.clientX || 0, event.clientY || 0)) {
       dropSweepShield();
@@ -14774,7 +14809,8 @@ function buildBoardView(onFail, {
     let big = false;
     try { big = notedSpeedFlags().hitShield !== false && Boolean(itemsR.isBig?.()); } catch { big = false; }
     if (big) hitShield.raise();
-    try { sharedBgBudget().hold(sweepHoldKey, true); } catch { /* budget */ }
+    if (!sweepHeld) { sweepHeld = true; try { sharedBgBudget().hold(sweepHoldKey, true); } catch { /* budget */ } }
+    try { setHitGridEnabled(notedSpeedFlags().hitGrid !== false); } catch { /* flags */ }
     if (!sweepRects) sweepRects = paintRects();
     const screen = { x: (event.clientX || 0) - (rootRect.left || 0), y: (event.clientY || 0) - (rootRect.top || 0) };
     const hit = b ? hitTest(b, screenToWorld(vp, screen), sweepRects) : null;
@@ -14787,7 +14823,7 @@ function buildBoardView(onFail, {
     sweepRest = timers.later(() => {
       sweepRest = null;
       if (disposed) return;
-      try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+      sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
       hitShield.drop();
       const card = uid ? board()?.items.get(uid) : null;
       const nextLift = card?.kind === "pdf" ? uid : "";
@@ -14834,7 +14870,7 @@ function buildBoardView(onFail, {
       return;
     }
     if (sweepRest) { sweepRest(); sweepRest = null; }
-    try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+    sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
     const pdfNode = event.target?.closest?.(".pxd-item--pdf");
     const pdfUnder = pdfNode?.getAttribute?.("data-uid") || "";
     if (pdfUnder !== liftHoverUid) { liftHoverUid = pdfUnder; scheduleLift(); }
@@ -18051,7 +18087,7 @@ function buildBoardView(onFail, {
       inputProfile?.dispose();
       inputProfile = null;
       try { sharedBgBudget().hold(bgHoldKey, false); } catch { /* budget */ }
-      try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+      sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
       if (pdfTitleJob) { const stop = pdfTitleJob; pdfTitleJob = null; stop(); }
       if (coverJob) { const stop = coverJob; coverJob = null; stop(); }
       hitShield.drop();

@@ -194,9 +194,11 @@ export function openPosterDialog(ctx) {
   let closed = false;
   let busy = false;
   const faces = new Map();
-  let images = null;
-  let bodies = null;
-  let timedOut = 0;
+  const images = new Map();
+  const bodies = new Map();
+  const tried = new Set();
+  const measure = measurerFor(doc);
+  let job = null;
   let pending = 0;
   // Until the pictures and clippings are in, a print would show titles where the board shows them.
   let loading = true;
@@ -216,6 +218,7 @@ export function openPosterDialog(ctx) {
   const refresh = () => {
     if (closed) return;
     const made = plan();
+    const timedOut = loading || pending ? 0 : wantedClippings(onPaper()).filter((c) => !faces.has(c.uid)).length;
     ui.status.textContent = loading && !pending ? "Preparing…" : pending ? `Still drawing ${pending} ${pending === 1 ? "clipping" : "clippings"}…` : timedOut ? `${timedOut} ${timedOut === 1 ? "clipping" : "clippings"} could not be drawn and print as titles` : "";
     ui.print.disabled = busy || loading || pending > 0 || !made?.plan;
     if (!made?.plan) { ui.preview.innerHTML = ""; ui.status.textContent = "Nothing to print"; return; }
@@ -228,13 +231,13 @@ export function openPosterDialog(ctx) {
     { value: "view", label: "Current view", disabled: !areas.view },
     { value: "selection", label: "Selection", disabled: !areas.selection },
     { value: "board", label: "Whole board", disabled: !areas.board },
-  ], state.area, (v) => { state.area = v; refresh(); });
-  const paper = ui.select("paper", "Paper", paperOptions(), state.paper, (v) => { state.paper = v; syncTiles(); refresh(); });
-  ui.select("orientation", "Orientation", [{ value: "portrait", label: "Portrait" }, { value: "landscape", label: "Landscape" }], state.orientation, (v) => { state.orientation = v; refresh(); });
+  ], state.area, (v) => { state.area = v; update(); });
+  const paper = ui.select("paper", "Paper", paperOptions(), state.paper, (v) => { state.paper = v; syncTiles(); update(); });
+  ui.select("orientation", "Orientation", [{ value: "portrait", label: "Portrait" }, { value: "landscape", label: "Landscape" }], state.orientation, (v) => { state.orientation = v; update(); });
   const counts = [1, 2, 3, 4].map((v) => ({ value: v, label: String(v) }));
-  const across = ui.select("across", "Sheets across", counts, 1, (v) => { state.n = Number(v); refresh(); });
-  const down = ui.select("down", "Sheets down", counts, 1, (v) => { state.m = Number(v); refresh(); });
-  ui.select("margin", "Margin", marginOptions(), state.margin, (v) => { state.margin = v; refresh(); });
+  const across = ui.select("across", "Sheets across", counts, 1, (v) => { state.n = Number(v); update(); });
+  const down = ui.select("down", "Sheets down", counts, 1, (v) => { state.m = Number(v); update(); });
+  ui.select("margin", "Margin", marginOptions(), state.margin, (v) => { state.margin = v; update(); });
   function syncTiles() {
     const { n, m } = tilesOf(paper.value, { n: state.n, m: state.m });
     const can = PAPERS.find((p) => p.key === paper.value)?.tiles === true;
@@ -283,15 +286,30 @@ export function openPosterDialog(ctx) {
   ui.print.disabled = true;
   ui.status.textContent = "Preparing…";
 
-  const drawClippings = async () => {
-    const list = typeof ctx.renderImage === "function" ? clippingsOn(board, blockText) : [];
-    pending = list.length;
-    if (!list.length) {
-      loading = false;
-      refresh();
-      return;
-    }
-    refresh();
+  // The items the chosen area puts on paper (the sheets show a little more than the area asked for). Only these
+  // load their pictures, clippings and text.
+  const onPaper = () => {
+    const made = plan();
+    if (!made?.plan) return [];
+    const views = made.plan.sheets.map((sheet) => sheet.view);
+    const x0 = Math.min(...views.map((v) => v.x));
+    const y0 = Math.min(...views.map((v) => v.y));
+    const x1 = Math.max(...views.map((v) => v.x + v.w));
+    const y1 = Math.max(...views.map((v) => v.y + v.h));
+    const only = made.area.uids ? new Set(made.area.uids) : null;
+    return [...board.items.values()].filter((item) => {
+      const r = rects.get(item.uid);
+      return r && (!only || only.has(item.uid)) && r.x < x1 && r.x + r.w > x0 && r.y < y1 && r.y + r.h > y0;
+    });
+  };
+  const wantedClippings = (items) => {
+    if (typeof ctx.renderImage !== "function") return [];
+    const uids = new Set(items.map((item) => item.uid));
+    return clippingsOn(board, blockText).filter((c) => uids.has(c.uid));
+  };
+
+  const drawClippings = async (list) => {
+    if (!list.length) return;
     const win = doc.defaultView || globalThis;
     const limit = ctx.timeoutMs ?? DRAW_TIMEOUT_MS;
     let stopped = false;
@@ -303,7 +321,7 @@ export function openPosterDialog(ctx) {
       try { shot = await ctx.renderImage(spec, { width: DRAWN_AT, waitMs: limit }); } catch { shot = null; }
       if (stopped || closed) return;
       if (shot) {
-        const title = `p. ${spec.page}${spec.caption ? ` · ${spec.caption}` : ""}`;
+        const title = `p. ${spec.page}${spec.caption ? ` \u00b7 ${spec.caption}` : ""}`;
         faces.set(uid, { title, aspect: shot.aspect, render: (b) => clipFaceSvg(shot, b) });
       }
       pending -= 1;
@@ -312,23 +330,44 @@ export function openPosterDialog(ctx) {
     await Promise.race([run, late]);
     win.clearTimeout?.(timer);
     stopped = true;
-    timedOut = list.length - faces.size;
     pending = 0;
-    loading = false;
-    refresh();
   };
-  const ready = (async () => {
-    try { images = ctx.imageHrefs ? await ctx.imageHrefs() : null; } catch { images = null; }
-    bodies = await cardBodies(board.items.values(), {
-      measure: measurerFor(doc),
+
+  const draw = async (items) => {
+    const list = wantedClippings(items);
+    pending = list.length;
+    loading = true;
+    refresh();
+    const pictures = items.filter((item) => item.kind === "image").map((item) => item.uid);
+    if (pictures.length && ctx.imageHrefs) {
+      try { for (const [uid, href] of (await ctx.imageHrefs(pictures)) || []) images.set(uid, href); } catch { /* titles */ }
+    }
+    for (const [uid, body] of await cardBodies(items, {
+      measure,
       blockText,
       pullTree: (uid, depth, limit) => host?.pullTree?.(uid, depth, limit),
       pageOutline: (title, limit) => host?.pageOutline?.(title, limit),
+    })) bodies.set(uid, body);
+    await drawClippings(list);
+  };
+  // One drawing job at a time; a change of area or paper that brings new items on paper starts the next one.
+  function ensure() {
+    if (job || closed) return job;
+    const items = onPaper().filter((item) => !tried.has(item.uid));
+    for (const item of items) tried.add(item.uid);
+    if (!items.length) { loading = false; return null; }
+    job = draw(items).catch(() => { pending = 0; }).then(() => {
+      job = null;
+      if (!ensure()) refresh();
     });
-    await drawClippings();
-  })();
+    return job;
+  }
+  const update = () => { ensure(); refresh(); };
+  const settled = async () => { while (job) await job; };
+  ensure();
+  refresh();
 
-  return { el: ui.root, close, print, ready, state, refresh, focus() { try { ui.cancel.focus(); } catch { /* stub */ } } };
+  return { el: ui.root, close, print, get ready() { return settled(); }, state, refresh: update, focus() { try { ui.cancel.focus(); } catch { /* stub */ } } };
 }
 
 // ---- PDF pages -------------------------------------------------------------

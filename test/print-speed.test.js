@@ -25,7 +25,7 @@ test("the print dialogs travel as a lazy piece, not in the start code", () => {
 const open = () => {
   const fake = createFakeRoam();
   const host = createHost({ api: fake.api, storage: fake.storage, graph: "g" });
-  fake.seedBoard({ uid: "b1", props: { plexus: { v: 2 } }, children: [{ uid: "card1", string: "alpha", props: { plexus: { x: 0, y: 0, w: 240, h: 100 } } }] });
+  fake.seedBoard({ uid: "b1", props: { plexus: { v: 2 } }, children: [{ uid: "card1", string: "alpha", props: { plexus: { x: 0, y: 0, w: 240, h: 100 } } }, { uid: "pic1", string: "![a](https://x/a.png)", props: { plexus: { x: 0, y: 200, w: 240, h: 100 } } }] });
   const session = acquireSession("b1", { host, linkDelay: 0 });
   return { fake, host, session };
 };

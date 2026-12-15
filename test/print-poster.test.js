@@ -197,3 +197,27 @@ test("the poster prints what a card shows: its text and its children", async () 
     assert.ok(f.dialog.el.querySelector(".pxd-print-dialog__preview").innerHTML.includes("inner line one"));
   } finally { f.restore(); }
 });
+
+test("a selection print draws only the clippings and pictures inside it", async () => {
+  const env = setup();
+  const clips = Array.from({ length: 10 }, (_, i) => card(`k${i}`, `((pin000001))`, i * 2000, 0));
+  env.fake.seedBoard({ uid: "b3", props: { plexus: { v: 2 } }, children: [...clips, card("pic1", "![a](https://x/a.png)", 0, 3000), card("pic2", "![b](https://x/b.png)", 2000, 0)] });
+  const session = acquireSession("b3", { host: env.host, linkDelay: 0 });
+  let drawn = 0;
+  const asked = [];
+  const f = openDialog({ ...env, session }, {
+    selected: ["k0", "k1"],
+    renderImage: async () => { drawn += 1; return shot; },
+    imageHrefs: async (uids) => { asked.push(...uids); return new Map(); },
+  });
+  try {
+    await f.dialog.ready;
+    assert.equal(drawn, 2);
+    assert.deepEqual(asked, []);
+    f.dialog.state.area = "board";
+    f.dialog.refresh();
+    await f.dialog.ready;
+    assert.equal(drawn, 10);
+    assert.deepEqual(asked.sort(), ["pic1", "pic2"]);
+  } finally { f.restore(); }
+});

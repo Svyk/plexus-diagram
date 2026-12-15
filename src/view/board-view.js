@@ -3334,10 +3334,10 @@ function buildBoardView(onFail, {
       selected: selection.items,
       viewRect: { x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y },
       blockText: readBlock,
-      imageHrefs: async () => {
+      imageHrefs: async (uids) => {
         const hrefs = new Map();
         for (const item of b.items.values()) {
-          if (item.kind !== "image") continue;
+          if (item.kind !== "image" || (uids && !uids.includes(item.uid))) continue;
           const data = await dataUrlFor(imageSrc(item.string));
           if (data) hrefs.set(item.uid, data);
         }

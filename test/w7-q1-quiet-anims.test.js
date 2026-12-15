@@ -267,3 +267,19 @@ test("Q1 view: flag on, a wheel pan hushes once and its settle runs one sweep; f
   assert.equal(off.before, null);
   assert.equal(off.after, null);
 });
+
+test("Q1 view: a board change (a card moved without a gesture) asks one sweep", async () => {
+  const m = mountBig({ x: 300, y: 20, zoom: 0.5 }, { virtualClock: true });
+  try {
+    await m.pump(300); await tick(700); await m.pump(50);
+    const before = m.view.quietAnims();
+    const uid = [...m.board.items.values()].find((i) => i.type === "card").uid;
+    await m.session.commitMove([uid], 40, 0);
+    const asked = m.view.quietAnims();
+    for (let i = 0; i < 10; i += 1) { await tick(100); await m.pump(4); }
+    const after = m.view.quietAnims();
+    assert.ok(asked.asks > before.asks, `the change asks a sweep: ${JSON.stringify(asked)}`);
+    assert.equal(after.sweeps - before.sweeps, 1, `one sweep: ${JSON.stringify(after)}`);
+    assert.equal(after.hushes, before.hushes, "a change is not a gesture");
+  } finally { m.done(); }
+});

@@ -16731,6 +16731,7 @@ function buildBoardView(onFail, {
     ctl.reconcile();
     dirty.selection = true;
     schedule();
+    quiet?.sweepSoon(); // W7 Q1: an undo, a remote edit or a layout command can move a paused card into view
     if (outlineMode) syncOutline();
     if (tableMode) tableCtl.refresh();
     if (kanbanMode) kanbanCtl.refresh();

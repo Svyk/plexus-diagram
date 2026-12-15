@@ -269,7 +269,8 @@ export async function liftPhoto(photo, opts = {}) {
   let codeGuess = false;
   let place = null;
   let markScore = 0;
-  if (Array.isArray(opts.corners) && opts.corners.length === 4) {
+  const manual = Array.isArray(opts.corners) && opts.corners.length === 4;
+  if (manual) {
     corners = opts.corners.map((p) => ({ x: p.x / kx, y: p.y / ky }));
   } else {
     const found = findSheet(work, gray, sizes, { knownIds: opts.knownIds });
@@ -296,6 +297,9 @@ export async function liftPhoto(photo, opts = {}) {
     Hm = homographyFrom4([{ x: 0, y: 0 }, { x: sheet.w, y: 0 }, { x: sheet.w, y: sheet.h }, { x: 0, y: sheet.h }], corners);
   }
   if (!Hm) return { ok: false, reason: "no-geometry", timings };
+  // Corners placed by hand (L6-1): the code is read through them only to know which strip to ignore; when it does not
+  // read, every side's strip is ignored. sheetId and codeOk stay as for an unmarked lift.
+  const manualCode = manual && readSheetCode(work, Hm, sheet, { gray }).ok;
 
   // Raster scale: the photo's own pixels per sheet unit (from the mapped sheet edges), capped by the work size.
   const tl = apply(Hm, { x: 0, y: 0 });
@@ -373,12 +377,13 @@ export async function liftPhoto(photo, opts = {}) {
   const separateAt = (at, flatAt, residualAt) => {
     // The marks and the code strip are never ink (L4-7), read or not: their zones (markZones; every side's strip when
     // no code read or was guessed) placed where the marks are in the photo, through the marks' own homography and
-    // back through the raster's, so registration moving the content does not move them off the marks.
+    // back through the raster's, so registration moving the content does not move them off the marks. With corners
+    // placed by hand (L6-1) no marks were looked for: the zones are placed through the corners' homography.
     let ignore = [];
-    if (marked) {
+    if (marked || manual) {
       const toRaster = invert(at);
       const viaMarks = toRaster ? multiply(toRaster, Hm) : null;
-      ignore = markZones(sheet, { place, anySide: !codeOk && !codeGuess }).map((r) => {
+      ignore = markZones(sheet, { place, anySide: manual ? !manualCode : !codeOk && !codeGuess }).map((r) => {
         if (!viaMarks) return { x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy };
         const pts = [[r.x, r.y], [r.x + r.w, r.y], [r.x + r.w, r.y + r.h], [r.x, r.y + r.h]].map(([x, y]) => apply(viaMarks, { x, y }));
         const xs = pts.map((p) => p.x);

@@ -7,6 +7,7 @@ import { createDocCache } from "../host/doc-cache.js";
 import { sharedBgBudget } from "../bg-budget.js";
 import { pdfMacroUrl } from "../model/pdf.js";
 import {
+  CLIP_BUCKET, CLIP_MAX_PX,
   clipRect, clipSelectionBox, clipAspect, highlightShapes, paintKey, paintList, renderPlan, renderStep, reshapeRect,
 } from "../model/clipping.js";
 import { ANNOT_HEX, pdfAnnotationsOnPage } from "../model/pdf-annot-read.js";
@@ -290,6 +291,53 @@ export function createClippings({
       lease.release();
     }
   }
+  // Poster P3: the clipping as a picture for print, `width` px wide: { href, aspect, marks, strokes, notes,
+  // pageWidth } or null when it cannot be drawn. Waits for pdf.js up to `waitMs`. Writes and watches nothing.
+  async function renderImage(spec, { width = 1200, waitMs = 0 } = {}) {
+    for (let waited = 0; !libReady(); waited += 250) {
+      if (disposed || waited >= waitMs) return null;
+      await new Promise((resolve) => win.setTimeout(resolve, 250));
+    }
+    const url = pdfMacroUrl(sourceOf(spec.pdfUid));
+    if (disposed || !drawable(url)) return null;
+    const lease = await openDoc(url);
+    if (!lease) return null;
+    try {
+      const page = await lease.doc.getPage(spec.page);
+      const base = page.getViewport({ scale: 1 });
+      const plan = renderPlan(base.width, base.height, spec.frac, Math.min(CLIP_MAX_PX, Math.max(CLIP_BUCKET, Math.round(width))));
+      if (!plan) return null;
+      const canvas = doc.createElement("canvas");
+      canvas.width = plan.w;
+      canvas.height = plan.h;
+      const ctx = canvas.getContext?.("2d");
+      if (!ctx) return null;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect?.(0, 0, plan.w, plan.h);
+      const task = page.render({ canvasContext: ctx, viewport: page.getViewport({ scale: plan.scale }), transform: [1, 0, 0, 1, -plan.left, -plan.top] });
+      if (task?.promise) await task.promise;
+      const href = canvas.toDataURL?.("image/jpeg", 0.92) || "";
+      if (!href.startsWith("data:")) return null;
+      let tree = [];
+      try {
+        const cover = host?.pdfCover?.(sourceOf(spec.pdfUid)) || null;
+        if (cover?.pageUid) tree = host?.pdfHighlightTree?.(cover.pageUid) || [];
+      } catch { tree = []; }
+      const annots = clipAnnotations(pdfAnnotationsOnPage(tree, spec.page), spec.frac);
+      return {
+        href,
+        aspect: clipAspect({ w: base.width, h: base.height }, spec.frac),
+        marks: paintList(highlightShapes(tree), spec.page, spec.frac),
+        strokes: annots.strokes,
+        notes: annots.notes,
+        frac: spec.frac,
+        pageWidth: base.width,
+      };
+    } finally {
+      lease.release();
+    }
+  }
+
   const pump = () => {
     while (!disposed && running < PARALLEL && queue.length) {
       const clip = queue.shift();
@@ -536,6 +584,7 @@ export function createClippings({
 
   return {
     supports,
+    renderImage,
     mount,
     refresh,
     refreshPage,

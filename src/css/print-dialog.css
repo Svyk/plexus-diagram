@@ -1,0 +1,13 @@
+/* Poster P3: the print dialog and the hidden print frame. The sheets themselves are paper, so they stay white. */
+.pxd-print-dialog .pxd-print-dialog__card { max-width: min(720px, 92%); max-height: 90%; overflow: auto; }
+.pxd-print-dialog__head { margin: 0 0 8px; font-weight: 600; color: var(--pxd-text, #1f2937); }
+.pxd-print-dialog__fields { display: flex; flex-wrap: wrap; gap: 8px; }
+.pxd-print-dialog__field { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-print-dialog__field .pxd-input { min-width: 96px; }
+.pxd-print-dialog__field input.pxd-input { width: 80px; min-width: 0; }
+.pxd-print-dialog__preview { display: grid; grid-template-columns: repeat(var(--pxd-print-cols, 1), minmax(0, 1fr)); gap: 6px; margin: 10px 0; max-height: 46vh; overflow: auto; justify-items: center; }
+.pxd-print-dialog__preview .pxd-sheet-defs { position: absolute; }
+.pxd-print-dialog__preview .pxd-sheet { width: 100%; max-width: 320px; height: auto; border: 1px solid var(--pxd-border, #d1d5db); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18); }
+.pxd-print-dialog__status { min-height: 1.4em; margin: 0 0 8px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-print-frame { position: fixed; left: 0; bottom: 0; width: 0; height: 0; border: 0; opacity: 0; pointer-events: none; }
+.pxd-read__print { font-size: 13px; }

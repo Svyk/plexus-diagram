@@ -1,0 +1,308 @@
+// Poster P3: print for markup. A board area as a poster (one sheet or tiles). It prints from a hidden iframe through the system print dialog. The print records are
+// written when Print is pressed, never while the dialog is only previewing.
+
+import { boundsOf, descendantsOf } from "../model/board.js";
+import { clippingOfString } from "../model/clipping.js";
+import { boardToSvg, dropExternalImages, sliceBoard } from "../model/export.js";
+import {
+  MARGINS, PAPERS, boardSheetSvg, clipFaceSvg, contentGroup, defsSvg, newSheetId, paperLabel,
+  planSheets, printHtml, sheetRecord, sheetsOnBoard, tilesOf,
+} from "../model/print-sheet.js";
+
+export const DRAW_TIMEOUT_MS = 20000;
+// Head room above a section, whose title sits over its frame.
+const AREA_PAD = 24;
+const DRAWN_AT = 1200;
+const PARALLEL = 2;
+
+const pad = (r) => (r ? { x: r.x - AREA_PAD, y: r.y - AREA_PAD, w: r.w + 2 * AREA_PAD, h: r.h + 2 * AREA_PAD } : null);
+
+// What "selection" prints: the selected items and everything inside a selected section.
+export function selectionUids(board, selected) {
+  const out = new Set();
+  for (const uid of selected || []) {
+    if (!board.items.has(uid)) continue;
+    out.add(uid);
+    for (const inner of descendantsOf(board, uid)) out.add(typeof inner === "string" ? inner : inner.uid);
+  }
+  return out;
+}
+
+// The three areas a board can be printed as: { key: { rect, uids|null } }, a missing one is null.
+export function boardAreas(board, rects, { selected = [], viewRect = null } = {}) {
+  const all = pad(boundsOf([...rects.values()]));
+  const picked = selectionUids(board, selected);
+  const sel = picked.size ? pad(boundsOf([...picked].map((uid) => rects.get(uid)).filter(Boolean))) : null;
+  return {
+    view: viewRect?.w > 0 && viewRect?.h > 0 ? { rect: viewRect, uids: null } : null,
+    selection: sel ? { rect: sel, uids: [...picked] } : null,
+    board: all ? { rect: all, uids: null } : null,
+  };
+}
+
+// The content markup every sheet of a board poster shares, in the light theme on white paper.
+export function boardContent({ board, rects, uids = null, blockText = null, faces = null, imageHrefs = null }) {
+  const pictured = uids ? sliceBoard(board, uids) : board;
+  const svg = boardToSvg(pictured, rects, { dark: false, background: "transparent", padding: 0, maxItems: Infinity, imageHrefs, blockText, faces });
+  return contentGroup(dropExternalImages(svg));
+}
+
+// Clipping cards of the board: [{ uid, spec }].
+export function clippingsOn(board, blockText) {
+  const out = [];
+  for (const item of board.items.values()) {
+    if (item.target?.kind !== "block") continue;
+    const spec = clippingOfString(blockText?.(item.target.uid) || "");
+    if (spec) out.push({ uid: item.uid, spec });
+  }
+  return out;
+}
+
+async function pool(list, size, run) {
+  let at = 0;
+  const worker = async () => {
+    while (at < list.length) {
+      const item = list[at];
+      at += 1;
+      await run(item);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(size, list.length) }, worker));
+}
+
+// Hidden iframe, the finished document, the system print dialog. Resolves true once print() was called.
+export function printFrame(doc, html, { win = doc.defaultView || globalThis, removeAfterMs = 120000 } = {}) {
+  return new Promise((resolve) => {
+    const frame = doc.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.className = "pxd-print-frame";
+    let done = false;
+    const drop = () => { try { frame.remove(); } catch { /* gone */ } };
+    const go = () => {
+      if (done) return;
+      done = true;
+      const target = frame.contentWindow;
+      try {
+        target.addEventListener?.("afterprint", drop);
+        target.focus?.();
+        target.print();
+        win.setTimeout?.(drop, removeAfterMs);
+        resolve(true);
+      } catch {
+        drop();
+        resolve(false);
+      }
+    };
+    frame.addEventListener("load", go);
+    frame.srcdoc = html;
+    (doc.body || doc.documentElement).append(frame);
+    // A frame that never reports load still prints.
+    win.setTimeout?.(go, 4000);
+  });
+}
+
+// ---- the dialog shell ------------------------------------------------------
+
+function dialogShell(doc, label, onClose) {
+  const el = (tag, cls, parent) => {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    parent?.append(node);
+    return node;
+  };
+  const root = el("div", "pxd-view-dialog pxd-print-dialog");
+  root.setAttribute("role", "dialog");
+  root.setAttribute("aria-label", label);
+  const stop = (event) => event.stopPropagation();
+  for (const type of ["pointerdown", "mousedown", "click", "dblclick", "wheel", "keyup", "keypress"]) root.addEventListener(type, stop);
+  const card = el("form", "pxd-view-dialog__card pxd-print-dialog__card", root);
+  card.addEventListener("submit", (event) => event.preventDefault());
+  const head = el("p", "pxd-print-dialog__head", card);
+  head.textContent = label;
+  const fields = el("div", "pxd-print-dialog__fields", card);
+  const preview = el("div", "pxd-print-dialog__preview", card);
+  const status = el("p", "pxd-print-dialog__status", card);
+  status.setAttribute("role", "status");
+  const actions = el("div", "pxd-view-dialog__actions", card);
+  const button = (cls, text, run) => {
+    const node = el("button", `pxd-btn ${cls}`, actions);
+    node.type = "button";
+    node.textContent = text;
+    node.addEventListener("click", (event) => { event.preventDefault(); run?.(); });
+    return node;
+  };
+  const print = button("pxd-print-dialog__print", "Print", () => {});
+  const cancel = button("pxd-print-dialog__cancel", "Cancel", () => onClose());
+  root.addEventListener("keydown", (event) => {
+    event.stopPropagation();
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    onClose();
+  });
+  const select = (name, title, options, value, onChange) => {
+    const wrap = el("label", "pxd-print-dialog__field", fields);
+    el("span", "", wrap).textContent = title;
+    const node = el("select", "pxd-input", wrap);
+    node.setAttribute("data-field", name);
+    node.setAttribute("aria-label", title);
+    for (const option of options) {
+      const item = el("option", "", node);
+      item.value = String(option.value);
+      item.textContent = option.label;
+      if (option.disabled) item.disabled = true;
+    }
+    node.value = String(value);
+    node.addEventListener("change", () => onChange?.(node.value));
+    return node;
+  };
+  const number = (name, title, value, max, onChange) => {
+    const wrap = el("label", "pxd-print-dialog__field", fields);
+    el("span", "", wrap).textContent = title;
+    const node = el("input", "pxd-input", wrap);
+    node.type = "number";
+    node.setAttribute("data-field", name);
+    node.setAttribute("aria-label", title);
+    node.min = "1";
+    node.max = String(max);
+    node.value = String(value);
+    node.addEventListener("change", () => onChange?.(node.value));
+    return node;
+  };
+  return { root, preview, status, print, cancel, select, number };
+}
+
+const paperOptions = () => PAPERS.map((p) => ({ value: p.key, label: p.label }));
+const marginOptions = () => MARGINS.map((m) => ({ value: m.key, label: m.label }));
+const dateNow = (now) => (typeof now === "function" ? now() : Date.now());
+
+// ---- the board poster ------------------------------------------------------
+
+// ctx: { doc, host, boardUid, board, rects, selected, viewRect, blockText, imageHrefs(uids) -> Promise<Map>,
+// renderImage(spec, opts) -> Promise<shot|null>, write(records) -> Promise<{ok}>, toast, onClose, print, now, random,
+// timeoutMs }
+export function openPosterDialog(ctx) {
+  const { doc, host, boardUid, board, rects, blockText = null, toast = () => {} } = ctx;
+  const areas = boardAreas(board, rects, { selected: ctx.selected, viewRect: ctx.viewRect });
+  const state = { area: areas.selection ? "selection" : "board", paper: "letter", orientation: "portrait", n: 1, m: 1, margin: "narrow" };
+  let closed = false;
+  let busy = false;
+  const faces = new Map();
+  let images = null;
+  let timedOut = 0;
+  let pending = 0;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    ui.root.remove();
+    ctx.onClose?.();
+  };
+  const ui = dialogShell(doc, "Print as poster", close);
+  const plan = () => {
+    const area = areas[state.area] || areas.board;
+    return area ? { area, plan: planSheets({ area: area.rect, paper: state.paper, orientation: state.orientation, tiles: { n: state.n, m: state.m }, margin: state.margin }) } : null;
+  };
+  const content = (area) => boardContent({ board, rects, uids: area.uids, blockText, faces, imageHrefs: images });
+  const page = (sheet, id) => boardSheetSvg(sheet, { id });
+  const refresh = () => {
+    if (closed) return;
+    const made = plan();
+    ui.status.textContent = pending ? `Still drawing ${pending} ${pending === 1 ? "clipping" : "clippings"}…` : timedOut ? `${timedOut} ${timedOut === 1 ? "clipping" : "clippings"} could not be drawn and print as titles` : "";
+    ui.print.disabled = busy || pending > 0 || !made?.plan;
+    if (!made?.plan) { ui.preview.innerHTML = ""; ui.status.textContent = "Nothing to print"; return; }
+    const { n, m } = made.plan;
+    ui.preview.setAttribute("data-tiles", `${n}x${m}`);
+    ui.preview.style.setProperty?.("--pxd-print-cols", String(n));
+    ui.preview.innerHTML = defsSvg(content(made.area)) + made.plan.sheets.map((sheet) => page(sheet, 1)).join("");
+  };
+  ui.select("area", "Area", [
+    { value: "view", label: "Current view", disabled: !areas.view },
+    { value: "selection", label: "Selection", disabled: !areas.selection },
+    { value: "board", label: "Whole board", disabled: !areas.board },
+  ], state.area, (v) => { state.area = v; refresh(); });
+  const paper = ui.select("paper", "Paper", paperOptions(), state.paper, (v) => { state.paper = v; syncTiles(); refresh(); });
+  ui.select("orientation", "Orientation", [{ value: "portrait", label: "Portrait" }, { value: "landscape", label: "Landscape" }], state.orientation, (v) => { state.orientation = v; refresh(); });
+  const counts = [1, 2, 3, 4].map((v) => ({ value: v, label: String(v) }));
+  const across = ui.select("across", "Sheets across", counts, 1, (v) => { state.n = Number(v); refresh(); });
+  const down = ui.select("down", "Sheets down", counts, 1, (v) => { state.m = Number(v); refresh(); });
+  ui.select("margin", "Margin", marginOptions(), state.margin, (v) => { state.margin = v; refresh(); });
+  function syncTiles() {
+    const { n, m } = tilesOf(paper.value, { n: state.n, m: state.m });
+    const can = PAPERS.find((p) => p.key === paper.value)?.tiles === true;
+    across.disabled = !can;
+    down.disabled = !can;
+    if (!can) { state.n = n; state.m = m; across.value = "1"; down.value = "1"; }
+  }
+
+  const print = async () => {
+    if (busy || pending || closed) return false;
+    const made = plan();
+    if (!made?.plan) return false;
+    busy = true;
+    ui.print.disabled = true;
+    try {
+      const taken = new Set(sheetsOnBoard(host, boardUid).map((r) => r.id));
+      const madeAt = dateNow(ctx.now);
+      const pages = [];
+      const records = [];
+      const { sheets, size, n, m, paper: key, orientation } = made.plan;
+      for (const sheet of sheets) {
+        const id = newSheetId(taken, ctx.random);
+        taken.add(id);
+        pages.push({ svg: page(sheet, id), w: size.w, h: size.h });
+        records.push(sheetRecord({
+          id, kind: "board", rect: sheet.rect, paper: key, w: size.w, h: size.h, made: madeAt,
+          label: paperLabel({ paper: key, orientation, tile: { col: sheet.col, row: sheet.row, n, m } }),
+        }));
+      }
+      const html = printHtml(pages, { head: defsSvg(content(made.area)), title: "Poster" });
+      const res = await ctx.write(records);
+      if (!res?.ok) { toast("Couldn't save the print record; nothing was printed"); return false; }
+      close();
+      const printed = await (ctx.print || printFrame)(doc, html);
+      if (!printed) toast("The print dialog could not be opened");
+      return printed;
+    } catch {
+      toast("Couldn't print the board");
+      return false;
+    } finally {
+      busy = false;
+    }
+  };
+  ui.print.addEventListener("click", () => { void print(); });
+
+  const drawClippings = async () => {
+    const list = typeof ctx.renderImage === "function" ? clippingsOn(board, blockText) : [];
+    pending = list.length;
+    refresh();
+    if (!list.length) return;
+    const win = doc.defaultView || globalThis;
+    const limit = ctx.timeoutMs ?? DRAW_TIMEOUT_MS;
+    let stopped = false;
+    let timer = 0;
+    const late = new Promise((resolve) => { timer = win.setTimeout(() => { stopped = true; resolve(); }, limit); });
+    const run = pool(list, PARALLEL, async ({ uid, spec }) => {
+      if (stopped || closed) return;
+      let shot = null;
+      try { shot = await ctx.renderImage(spec, { width: DRAWN_AT, waitMs: limit }); } catch { shot = null; }
+      if (stopped || closed) return;
+      if (shot) {
+        const title = `p. ${spec.page}${spec.caption ? ` · ${spec.caption}` : ""}`;
+        faces.set(uid, { title, aspect: shot.aspect, render: (b) => clipFaceSvg(shot, b) });
+      }
+      pending -= 1;
+      refresh();
+    });
+    await Promise.race([run, late]);
+    win.clearTimeout?.(timer);
+    stopped = true;
+    timedOut = list.length - faces.size;
+    pending = 0;
+    refresh();
+  };
+  const ready = (async () => {
+    try { images = ctx.imageHrefs ? await ctx.imageHrefs() : null; } catch { images = null; }
+    await drawClippings();
+  })();
+
+  return { el: ui.root, close, print, ready, state, refresh, focus() { try { ui.cancel.focus(); } catch { /* stub */ } } };
+}

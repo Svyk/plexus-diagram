@@ -2,7 +2,7 @@
 // world rectangle lands on one sheet or a tiled set, and the record a later photo is matched to. No DOM, no Roam
 // writes (sheetsOnBoard only reads through the host it is given).
 
-import { MARK_LAYOUT, MAX_SHEET_ID as CODE_MAX, markRects } from "./lift/marks.js";
+import { MARK_LAYOUT, MAX_SHEET_ID as CODE_MAX, markRects, renderMarks } from "./lift/marks.js";
 import { PAPER_SIZES } from "./lift/index.js";
 import { dailyPageTitle } from "./schema.js";
 import { SHEET_MACRO, SHEET_CONTAINER, isSheetString } from "./sheet-block.js";
@@ -191,4 +191,80 @@ export function sheetsOnBoard(host, blockUid) {
     }
   }
   return out;
+}
+
+// ---- the printed page ----------------------------------------------------
+
+const n2 = (n) => String(Math.round(n * 1000) / 1000);
+const esc = (s) => String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+// A board picture's <svg> turned into one group every sheet can <use>: the outer tag goes, ids get a prefix so they
+// cannot meet ids already on the page.
+export function contentGroup(svg, id = "pxd-poster-content") {
+  const inner = String(svg ?? "")
+    .replace(/^\s*<svg\b[^>]*>/, "")
+    .replace(/<\/svg>\s*$/, "")
+    .replace(/\bid="/g, `id="${id}-`)
+    .replace(/url\(#/g, `url(#${id}-`);
+  return `<g id="${id}" font-family="system-ui, -apple-system, Segoe UI, sans-serif">${inner}</g>`;
+}
+
+export const defsSvg = (group) => `<svg xmlns="http://www.w3.org/2000/svg" class="pxd-sheet-defs" width="0" height="0" style="position:absolute"><defs>${group}</defs></svg>`;
+
+const openSheet = (size, id) => `<svg xmlns="http://www.w3.org/2000/svg" class="pxd-sheet" data-sheet="${id}" width="${n2(size.w)}mm" height="${n2(size.h)}mm" viewBox="0 0 ${n2(size.w)} ${n2(size.h)}"><rect width="${n2(size.w)}" height="${n2(size.h)}" fill="#fff"/>`;
+
+// One sheet of a board poster: the slice `sheet.view` of the shared content inside the content box, the marks on top.
+export function boardSheetSvg(sheet, { id, content = "pxd-poster-content" }) {
+  const { box, view } = sheet;
+  return `${openSheet(sheet, id)}<svg x="${n2(box.x)}" y="${n2(box.y)}" width="${n2(box.w)}" height="${n2(box.h)}" viewBox="${n2(view.x)} ${n2(view.y)} ${n2(view.w)} ${n2(view.h)}" preserveAspectRatio="xMidYMid meet" overflow="hidden"><use href="#${content}"/></svg>${renderMarks({ w: sheet.w, h: sheet.h, id })}</svg>`;
+}
+
+// One PDF page on its sheet.
+export function pdfSheetSvg(plan, { id, href }) {
+  const { image, size } = plan;
+  return `${openSheet(size, id)}<image href="${esc(href)}" x="${n2(image.x)}" y="${n2(image.y)}" width="${n2(image.w)}" height="${n2(image.h)}" preserveAspectRatio="none"/>${renderMarks({ w: size.w, h: size.h, id })}</svg>`;
+}
+
+// The document the system print dialog gets: one sheet per page, the page size set to the paper, no browser margins.
+// pages: [{ svg, w, h }] in mm. head: extra markup before the pages (the shared content).
+export function printHtml(pages, { head = "", title = "Print" } = {}) {
+  const names = new Map();
+  const rules = [];
+  const body = pages.map((page) => {
+    const size = `${n2(page.w)}mm ${n2(page.h)}mm`;
+    if (!names.has(size)) {
+      const name = `s${names.size}`;
+      names.set(size, name);
+      rules.push(`@page ${name}{size:${size};margin:0}`);
+    }
+    return `<div class="sheet" style="page:${names.get(size)};width:${n2(page.w)}mm;height:${n2(page.h)}mm">${page.svg}</div>`;
+  }).join("");
+  const first = pages[0] ? `@page{size:${n2(pages[0].w)}mm ${n2(pages[0].h)}mm;margin:0}` : "";
+  const css = `${first}${rules.join("")}html,body{margin:0;padding:0;background:#fff}.sheet{overflow:hidden;break-after:page;page-break-after:always}.sheet:last-child{break-after:auto;page-break-after:auto}.sheet svg.pxd-sheet{display:block}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${css}</style></head><body>${head}${body}</body></html>`;
+}
+
+const colorOf = { yellow: "#e0a800", green: "#29a35a", blue: "#2f6fde", pink: "#db2777", purple: "#8a4fd6", orange: "#ea580c", red: "#d9363e" };
+
+// A clipping's page image with its highlights, pen strokes and note dots, as SVG for the box `b` it prints in.
+// `shot` is what clippings.renderImage returns. Pen paths are in page space 0..1000.
+export function clipFaceSvg(shot, b, { inkWidth = 2.2 } = {}) {
+  const parts = [`<image href="${esc(shot.href)}" x="${n2(b.x)}" y="${n2(b.y)}" width="${n2(b.w)}" height="${n2(b.h)}" preserveAspectRatio="none"/>`];
+  for (const mark of shot.marks || []) {
+    const rect = `x="${n2(b.x + mark.x * b.w)}" y="${n2(b.y + mark.y * b.h)}" width="${n2(mark.w * b.w)}" height="${n2(mark.h * b.h)}"`;
+    const color = colorOf[mark.color] || colorOf.yellow;
+    parts.push(mark.area ? `<rect ${rect} fill="none" stroke="${color}" stroke-width="2"/>` : `<rect ${rect} fill="${color}" fill-opacity="0.35"/>`);
+  }
+  if (shot.strokes?.length) {
+    const [x, y, w, h] = shot.frac.map((v) => v * 1000);
+    const sx = b.w / w;
+    const sy = b.h / h;
+    const width = inkWidth / Math.sqrt(sx * sy);
+    const paths = shot.strokes.map((s) => `<path d="${esc(s.d)}" stroke="${colorOf[s.color] || colorOf.red}"/>`).join("");
+    parts.push(`<svg x="${n2(b.x)}" y="${n2(b.y)}" width="${n2(b.w)}" height="${n2(b.h)}" viewBox="${n2(x)} ${n2(y)} ${n2(w)} ${n2(h)}" preserveAspectRatio="none" overflow="hidden"><g fill="none" stroke-width="${n2(width)}" stroke-linecap="round" stroke-linejoin="round">${paths}</g></svg>`);
+  }
+  for (const note of shot.notes || []) {
+    parts.push(`<circle cx="${n2(b.x + note.x * b.w)}" cy="${n2(b.y + note.y * b.h)}" r="4" fill="${colorOf[note.color] || colorOf.yellow}" stroke="#fff" stroke-width="1.5"/>`);
+  }
+  return parts.join("");
 }

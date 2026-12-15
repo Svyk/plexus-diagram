@@ -593,6 +593,10 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `PAPERS`, `MARGINS`, `MAX_TILES`, `MAX_SHEET_ID`, `paperSize`, `marginMm`, `tilesOf`, `markBand`, `contentBox`, `fitRect`, `planSheets`, `planPdfSheet`, `newSheetId`, `paperLabel`, `sheetRecord`, `parseSheetRecord`, `sheetsOnBoard` (src/model/print-sheet.js) | Paper and tile layout inside the corner marks (content is the paper less the mark band less the margin), one scale over all tiles, each sheet's `rect` = the world rectangle its whole paper covers, a free 20-bit sheet id, and the record block (`plexus.sheet = { id, kind, rect \| page, paper, w, h, made }`, a PDF record also `box` in mm). `parseSheetRecord` reads roam-plexus records too; `sheetsOnBoard(host, uid)` reads the `Print sheets` children and writes nothing. |
 | `writeSheets` (session) | `{targetUid, records}` under a board or a PDF block: the collapsed `Print sheets` child (`plexus.type = sheets`, never a card, never copied) and one block per record, one undo step. |
 | `mountSheetChip` (src/view/sheet-chip.js) | Shows Roam's `{{[[plexus-sheet]]}}` button as a small `Print sheet` chip; `destroy` gives the button back. |
+| `contentGroup`, `defsSvg`, `boardSheetSvg`, `pdfSheetSvg`, `printHtml`, `clipFaceSvg` (src/model/print-sheet.js) | The pure markup of print: the shared board content, one sheet SVG with marks, the document the hidden iframe prints (named `@page` per paper size), and a clipping page image with its highlights and pen. |
+| `boardToSvg` option `faces` | `Map` item uid to `{title, aspect, render(box)}`: a card drawn as its title and a picture instead of a title only. |
+| `renderImage` (clippings view) | `(spec, {width, waitMs})` gives `{href, aspect, marks, strokes, notes, frac, pageWidth}` or null; writes and watches nothing. |
+| `openPosterDialog`, `boardAreas`, `boardContent`, `clippingsOn`, `selectionUids`, `printFrame`, `DRAW_TIMEOUT_MS` (src/view/print-dialog.js, lazy piece `print`) | The "Print as poster" dialog, its areas, and the hidden-iframe print. The preview writes nothing; Print writes the records first, then prints. |
 
 ## Lift (shared with roam-plexus)
 

@@ -184,7 +184,7 @@ export function isTextEntryTarget(target) {
   // The Ask AI window (.pxd-ask) floats over the board: every key in it is the window's, buttons included. So is
   // every key in a shape gallery (.pxd-shapes): its arrows move between shapes, not the selected cards. So is every
   // key in the Add panel's calendar (.pxd-lcal, R7 L2): arrows move between days.
-  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes, .pxd-lcal");
+  const hit = target.closest("[contenteditable=\"true\"], .pxd-label--editing, .pxd-section__title--editing, .pxd-input, .pxd-ask, .pxd-shapes, .pxd-lcal, .pxd-print-dialog");
   return Boolean(hit && !hit.querySelector?.(".pxd-root"));
 }
 

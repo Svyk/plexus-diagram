@@ -377,6 +377,7 @@ export function buildMenu(kind, ctx = {}) {
           icon: "export",
           children: [
             make("print", "Print…"),
+            make("print-poster", "Print as poster…"),
             make("export-svg", "Export as SVG"),
             make("export-png", "Export as PNG"),
             make("export-canvas", "Export as JSON Canvas"),

@@ -218,6 +218,7 @@ import { sha256Hex } from "../model/parse-hash.js";
 import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfMigration, uniquePageTitle } from "../model/pdf-page.js";
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
+import { openPosterDialog } from "./print-dialog.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
 import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
@@ -3293,6 +3294,56 @@ function buildBoardView(onFail, {
       toast: (message) => toast(message),
       addCard: ({ markdown }) => parseActions().insertAnswerCard({ markdown, pdfUid: cardUid || uid, pdfBlockUid: pdfBlockOfCard(cardUid), ...ask.source }),
     });
+  };
+  // ---- print for markup ----
+  // Poster P3: one print dialog at a time. Nothing is written until its Print button.
+  let printDialog = null;
+  const closePrintDialog = () => {
+    const open = printDialog;
+    printDialog = null;
+    try { open?.close?.(); } catch { /* gone */ }
+  };
+  const showPrintDialog = (open) => {
+    closePrintDialog();
+    const made = open();
+    printDialog = made;
+    root.append(made.el);
+    made.focus?.();
+    return made;
+  };
+  const printContext = () => ({
+    doc,
+    host,
+    toast: (message) => toast(message),
+    renderImage: (spec, opts) => clippings().renderImage(spec, opts),
+    write: (records, targetUid) => session.writeSheets?.({ targetUid, records }),
+    onClose: () => { printDialog = null; },
+  });
+  const openPosterPrint = () => {
+    const b = board();
+    if (!b) return null;
+    const a = screenToWorld(vp, { x: 0, y: 0 });
+    const c = screenToWorld(vp, { x: size.width, y: size.height });
+    const context = printContext();
+    return showPrintDialog(() => openPosterDialog({
+      ...context,
+      boardUid,
+      board: b,
+      rects: rects(),
+      selected: selection.items,
+      viewRect: { x: a.x, y: a.y, w: c.x - a.x, h: c.y - a.y },
+      blockText: readBlock,
+      imageHrefs: async () => {
+        const hrefs = new Map();
+        for (const item of b.items.values()) {
+          if (item.kind !== "image") continue;
+          const data = await dataUrlFor(imageSrc(item.string));
+          if (data) hrefs.set(item.uid, data);
+        }
+        return hrefs;
+      },
+      write: (records) => context.write(records, boardUid),
+    }));
   };
   // ---- PDFs on their own pages ----
   // "Move PDFs to their own pages": dry run in a dialog, then one undo group. This board only.
@@ -8841,6 +8892,7 @@ function buildBoardView(onFail, {
         try { ensureReadPane().parse?.(); } catch { /* pane */ }
         break;
       }
+      case "print-poster": openPosterPrint(); break;
       case "web-read": if (isWebItem(item)) {
         if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
         if (epubPane?.isOpen?.()) epubPane.close?.();
@@ -17697,6 +17749,7 @@ function buildBoardView(onFail, {
       underlay.dispose();
       guardSelection(false);
       closePdfPagesDialog();
+      closePrintDialog();
       closeCalendarDialog();
       dropUploadInput?.();
       if (getFigureImages() === figureImages) setFigureImages(null);

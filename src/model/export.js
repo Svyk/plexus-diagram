@@ -10,6 +10,8 @@ export { resolveBlockRefs };
 
 // The card body's padding (.pxd-item__body), which holds a shape's text in from its border on screen.
 const SHAPE_TEXT_PAD = 8;
+// Where a card face starts under the title (the clipping card header, model/clipping.js).
+const FACE_TOP = 40;
 
 const HEX = {
   light: {
@@ -186,7 +188,7 @@ export function backdropSvg(bg, box) {
 // background: null draws the plain theme colour (the static picture); "transparent" draws no canvas at all; an object
 // ({ surface, pattern, dot, major }, from the view) draws the board's tone and grid (backdropSvg). blockText(uid) gives
 // a referenced block's string, for text that shows a block ref.
-export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, background = null, blockText = null } = {}) {
+export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, background = null, blockText = null, faces = null } = {}) {
   const mode = dark ? "dark" : "light";
   const theme = THEME[mode];
   const hex = (color) => (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) ? [color, color, color] : HEX[mode][PALETTE.includes(color) ? color : "gray"]);
@@ -316,7 +318,15 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
       defs.push(`<clipPath id="${clip}"><rect x="${n1(r.x + 10)}" y="${n1(r.y)}" width="${n1(Math.max(1, r.w - 20))}" height="${n1(r.h)}"/></clipPath>`);
       body.push(`<rect x="${n1(r.x)}" y="${n1(r.y)}" width="${n1(r.w)}" height="${n1(r.h)}" rx="8" fill="${theme.card}" stroke="${item.color ? line : theme.border}" stroke-width="${item.color ? 2 : 1}"/>`);
       const picture = imageHrefOf(item, imageHrefs);
-      if (picture) {
+      // Poster P3: a card with a face of its own (a clipping drawn as its page image): the title, then the face.
+      const face = faces?.get?.(item.uid) || null;
+      if (face) {
+        body.push(`<text x="${n1(r.x + 12)}" y="${n1(r.y + 26)}" font-size="14" font-weight="600" fill="${theme.text}" clip-path="url(#${clip})">${esc(face.title || shownTitle(item))}</text>`);
+        const area = { x: r.x + 4, y: r.y + FACE_TOP, w: Math.max(1, r.w - 8), h: Math.max(1, r.h - FACE_TOP - 4) };
+        const scale = Math.min(area.w / face.aspect, area.h);
+        const w = scale * face.aspect;
+        body.push(face.render({ x: n1(area.x + (area.w - w) / 2), y: n1(area.y), w: n1(w), h: n1(scale) }));
+      } else if (picture) {
         const ix = r.x + 8;
         const iy = r.y + 8;
         body.push(`<image href="${esc(picture)}" x="${n1(ix)}" y="${n1(iy)}" width="${n1(Math.max(1, r.w - 16))}" height="${n1(Math.max(1, r.h - 16))}" preserveAspectRatio="xMidYMid meet"/>`);

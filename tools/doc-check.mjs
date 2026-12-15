@@ -13,7 +13,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const MODULE_FILES = [
   "src/model/sheet-block.js",
   "src/model/print-sheet.js",
-  "src/view/sheet-chip.js",
+  "src/view/sheet-chip.js", "src/view/print-dialog.js",
   "src/model/regions.js",
   "src/view/minimap-svg.js",
   "src/model/halo.js",

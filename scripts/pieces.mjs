@@ -51,6 +51,9 @@ export const PIECES = {
   "clip": [
     "src/view/clipping-view.js"
   ],
+  "print": [
+    "src/view/print-dialog.js"
+  ],
   "read": [
     "src/view/read-pane.js",
     "src/view/read-drawer.js",

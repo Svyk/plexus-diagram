@@ -2,6 +2,7 @@ import { inflate } from "./geometry.js";
 import { embedRefUid } from "./shortcut.js";
 import { readLaneBind } from "./attr-lanes.js";
 import { readPropChips } from "./prop-chips.js";
+import { gridFor, candidatesAt } from "./hit-grid.js";
 import {
   BOARD_PATTERNS,
   BOARD_TONES,
@@ -887,6 +888,8 @@ export function toRelative(board, containerUid, worldPoint, rects) {
 }
 
 export function hitTest(board, point, rects, { sectionInterior = false, exclude = null } = {}) {
+  const grid = gridFor(board, rects);
+  if (grid) return hitTestGrid(board, point, rects, grid, sectionInterior, exclude);
   for (let i = board.order.length - 1; i >= 0; i--) {
     const item = board.items.get(board.order[i]);
     if (item.type === "section" || exclude?.has(item.uid)) continue;
@@ -895,6 +898,27 @@ export function hitTest(board, point, rects, { sectionInterior = false, exclude 
   for (let i = board.order.length - 1; i >= 0; i--) {
     const item = board.items.get(board.order[i]);
     if (item.type !== "section" || exclude?.has(item.uid)) continue;
+    const r = rects.get(item.uid);
+    if (!contains(r, point)) continue;
+    if (point.y - r.y <= TITLE_BAND) return { uid: item.uid, part: "title" };
+    const edge = Math.min(point.x - r.x, r.x + r.w - point.x, point.y - r.y, r.y + r.h - point.y);
+    if (edge <= BORDER_BAND) return { uid: item.uid, part: "border" };
+    if (sectionInterior) return { uid: item.uid, part: "interior" };
+  }
+  return null;
+}
+
+// The same two passes over the cell's candidates only (ascending paint order, walked from the top).
+function hitTestGrid(board, point, rects, grid, sectionInterior, exclude) {
+  const cand = candidatesAt(grid, point);
+  for (let k = cand.length - 1; k >= 0; k--) {
+    const item = board.items.get(board.order[cand[k]]);
+    if (!item || item.type === "section" || exclude?.has(item.uid)) continue;
+    if (contains(rects.get(item.uid), point)) return { uid: item.uid, part: "body" };
+  }
+  for (let k = cand.length - 1; k >= 0; k--) {
+    const item = board.items.get(board.order[cand[k]]);
+    if (!item || item.type !== "section" || exclude?.has(item.uid)) continue;
     const r = rects.get(item.uid);
     if (!contains(r, point)) continue;
     if (point.y - r.y <= TITLE_BAND) return { uid: item.uid, part: "title" };

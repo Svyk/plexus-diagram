@@ -120,3 +120,40 @@ function classScene() {
   const highlights = [rect(100, 59.8, 150, 62.8, "yellow")];
   return { strokes, highlights, at, lines: textRows(60, 18) };
 }
+
+test("marks are classed by shape and place: highlight, underline, sidebar, arrow, note, ring, drawing", () => {
+  const { strokes, highlights, at, lines } = classScene();
+  const marks = classifyMarks({ strokes, highlights }, { lines, sheet: SHEET });
+  const of = (s) => marks.find((m) => m.strokes.includes(s));
+  assert.equal(marks.find((m) => m.highlights.includes(0)).kind, "highlight");
+  const ul = of(at.underline);
+  assert.equal(ul.kind, "underline");
+  assert.equal(ul.lines.length, 1);
+  assert.ok(Math.abs(ul.lines[0].y * SHEET.h - 72) < 0.5, "the row above it");
+  const sb = of(at.sidebar);
+  assert.equal(sb.kind, "sidebar");
+  assert.ok(sb.lines.length >= 3);
+  const ar = of(at.arrow);
+  assert.equal(ar.kind, "arrow");
+  assert.deepEqual([...ar.strokes].sort((a, b) => a - b), [at.arrow, at.arrow + 1, at.arrow + 2]);
+  assert.ok(Math.hypot(mm(ar.tail).x - 6, mm(ar.tail).y - 132) < 1.5);
+  assert.ok(Math.hypot(mm(ar.head).x - 50, mm(ar.head).y - 122) < 1.5);
+  const nt = of(at.note);
+  assert.equal(nt.kind, "note");
+  assert.deepEqual(nt.strokes, [at.note, at.note + 1]);
+  const ring = of(at.ring);
+  assert.equal(ring.kind, "drawing");
+  assert.equal(ring.lines.length, 1, "a ring names the words it holds");
+  assert.equal(of(at.drawing).kind, "drawing");
+  for (const m of marks) {
+    if (m.kind !== "arrow") assert.deepEqual([m.tail, m.head], [null, null]);
+    if (!["highlight", "underline", "sidebar", "drawing"].includes(m.kind)) assert.deepEqual(m.lines, []);
+  }
+});
+
+test("an underline running on from the margin is not an underline: a headless line from paper to print points", () => {
+  const strokes = [line({ x: 8, y: 75.3 }, { x: 60, y: 75.5 }, "#c8202a", 0.5)];
+  const marks = classifyMarks({ strokes, highlights: [] }, { lines: textRows(60, 18), sheet: SHEET });
+  assert.equal(marks[0].kind, "arrow");
+  assert.ok(mm(marks[0].tail).x < 10);
+});

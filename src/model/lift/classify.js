@@ -6,6 +6,7 @@
 //    (Mazzei 2010): one handwritten word or one looped note is one mark, however many strokes the tracing made.
 // 2. Text lines come from the rendered original, so they are exact: row bands of print (textLines), each split into
 //    segments at wide blank gaps.
+// 3. Each mark is classed by rule on its shape and its place against those lines.
 //
 // Units: strokes are in sheet units (mm for the PAPER_SIZES); highlights, boxes and lines are sheet fractions.
 
@@ -20,10 +21,12 @@ export const CLASSIFY_DEFAULTS = Object.freeze({
   minPts: 3,
   noiseMm: 1, // a stroke shorter than this whose points are all noise belongs to no mark
   segmentGapMm: 6, // a blank gap this wide splits a row band of print into line segments
+  noteJoinMm: 4, // notes this close (rows of one note, words of one row) join into one
   lineMm: 10, // a stroke this long and straight is a line (shaft, underline, bar), split from a cluster it touches
   bridgeMm: 4, // collinear line pieces this far apart are one line
   bridgeOverPrintMm: 16, // and this far apart when the gap runs over print (black pen over black print is lost)
   headMm: 3, // a small piece this close to a line's end is part of it (an arrow head)
+  linkMm: 3, // a line end this close to a note's ink starts there
 });
 
 const clamp01 = (v) => Math.max(0, Math.min(1, v));
@@ -268,6 +271,65 @@ function measure(strokes, ids, step) {
 
 const straightness = (p) => (p.len > 0 ? Math.hypot(p.pts[p.pts.length - 1].x - p.pts[0].x, p.pts[p.pts.length - 1].y - p.pts[0].y) / p.len : 0);
 
+// An arrow: a straight or gently curved shaft with a head at one end (short pieces from that end pointing back along
+// the shaft: two strokes, or the corner a single stroke turns). The shaft may come in pieces (print crossed it): the
+// straight pieces in one line make it. Returns { tail, head, score } or null.
+function arrowOf(m) {
+  const parts = m.parts;
+  // Pen lines only: a stroke 1.4 mm wide or more is handwriting whose loops filled in.
+  const chain = parts.filter((p) => p.len >= 2 && straightness(p) >= 0.85 && p.width < 1.4 && p.turn <= 0.2 * p.len + 0.3);
+  let chainLen = 0;
+  for (const p of chain) chainLen += p.len;
+  if (chainLen < 6) return null;
+  // Shaft ends: the chain's two piece ends furthest apart.
+  let e0 = null, e1 = null, p0 = null, p1 = null, D = 0;
+  for (const p of chain) for (const q of chain) for (const a of [p.pts[0], p.pts[p.pts.length - 1]]) for (const b of [q.pts[0], q.pts[q.pts.length - 1]]) {
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (d > D) { D = d; e0 = a; e1 = b; p0 = p; p1 = q; }
+  }
+  if (D < 6 || chainLen < 0.6 * D) return null;
+  // Gently curved: every chain point within 12 % of the shaft's length of the line between its ends.
+  const ux = (e1.x - e0.x) / D, uy = (e1.y - e0.y) / D;
+  for (const p of chain) for (const q of p.pts) if (Math.abs(-(q.x - e0.x) * uy + (q.y - e0.y) * ux) > Math.max(2, 0.12 * D)) return null;
+  // Direction into the shaft at an end, from the piece that ends there (3 mm in).
+  const inward = (e, piece) => {
+    const pts = piece.pts;
+    const atStart = Math.hypot(pts[0].x - e.x, pts[0].y - e.y) <= Math.hypot(pts[pts.length - 1].x - e.x, pts[pts.length - 1].y - e.y);
+    const n = Math.min(pts.length - 1, 6);
+    const q = atStart ? pts[n] : pts[pts.length - 1 - n];
+    const l = Math.hypot(q.x - e.x, q.y - e.y) || 1;
+    return { x: (q.x - e.x) / l, y: (q.y - e.y) / l };
+  };
+  const ends = [{ e: e0, piece: p0 }, { e: e1, piece: p1 }];
+  // The head: ink off the shaft's axis near one end, behind it or just past it (two lines, a corner, a V traced as
+  // one piece, or the bits print left of them). Its tip is the head ink furthest out.
+  let best = null;
+  for (let k = 0; k < 2; k += 1) {
+    const { e, piece } = ends[k];
+    const u = inward(e, piece);
+    let off = 0;
+    let near = 0;
+    let tip = e;
+    let tipT = 0;
+    for (const p of parts) for (const q of p.pts) {
+      const dx = q.x - e.x, dy = q.y - e.y;
+      const along = dx * u.x + dy * u.y;
+      if (along < -7 || along > 5 || Math.hypot(dx, dy) > 8) continue;
+      near += 1;
+      if (Math.abs(-dx * u.y + dy * u.x) >= 0.8) off += 1;
+      if (-along > tipT) { tipT = -along; tip = q; }
+    }
+    if (off >= 3 && (!best || off > best.off)) best = { k, off, near, tip };
+  }
+  if (!best) return null;
+  const headLen = best.near * 0.5;
+  const rest = m.length - chainLen - headLen;
+  if (rest > 0.35 * D) return null;
+  const head = best.tip;
+  const tail = ends[1 - best.k].e;
+  return { tail: { x: tail.x, y: tail.y }, head: { x: head.x, y: head.y }, score: clamp01(0.55 + Math.min(0.3, best.off * 0.03) + 0.1 * Math.min(1, chainLen / D)) };
+}
+
 // ---- groups ----
 
 function strokeInfo(st, step) {
@@ -510,6 +572,100 @@ function refineGroups(strokes, groups, o, segs = []) {
 
 // ---- classes ----
 
+function boxGap(a, b) {
+  const dx = Math.max(b.x0 - a.x1, 0, a.x0 - b.x1);
+  const dy = Math.max(b.y0 - a.y1, 0, a.y0 - b.y1);
+  return Math.hypot(dx, dy);
+}
+function pointBoxDist(p, b) {
+  return Math.hypot(Math.max(b.x0 - p.x, 0, p.x - b.x1), Math.max(b.y0 - p.y, 0, p.y - b.y1));
+}
+
+// Class one pen cluster against the text segments (mm boxes). Returns { kind, score, lines, tail, head }.
+function classifyPen(m, segs) {
+  const arrow = arrowOf(m);
+  if (arrow) return { kind: "arrow", score: arrow.score, lines: [], tail: arrow.tail, head: arrow.head };
+  const turnDensity = m.length > 0 ? m.turn / m.length : 0;
+  // Thin: a line, its spread across small (a long one may bow a little).
+  const straightParts = m.parts.length && m.parts.reduce((t, q) => t + straightness(q) * q.len, 0) / (m.parts.reduce((t, q) => t + q.len, 0) || 1) >= 0.9;
+  const thin = m.minor <= Math.max(1.8, 2.4 * m.halfWidth + 0.6, 0.05 * m.major) || (straightParts && m.minor <= 0.09 * m.major);
+  // A ring around print: a closed shape that turns about once and holds a piece of a text line.
+  if (m.coverage >= 0.9 && m.turn >= 1.6 * Math.PI && m.turn <= 3.2 * Math.PI && !thin) {
+    const inside = [];
+    for (const s of segs) {
+      const x0 = Math.max(s.x0, m.box.x0), x1 = Math.min(s.x1, m.box.x1);
+      if (x1 - x0 < 0.8) continue;
+      const cy = (s.y0 + s.y1) / 2;
+      if (cy < m.box.y0 || cy > m.box.y1) continue;
+      inside.push({ x0, x1, y0: s.y0, y1: s.y1 });
+    }
+    if (inside.length) return { kind: "drawing", score: 0.7, lines: inside };
+  }
+  if (thin && m.major >= 3) {
+    const rise = m.box.y1 - m.box.y0 - 2 * m.halfWidth;
+    if (m.angle <= 15 && rise <= 2.5) {
+      // Under a text line: the mark's middle a little below the line's print, along at least half its length.
+      let best = null;
+      for (const s of segs) {
+        const over = Math.min(s.x1, m.box.x1) - Math.max(s.x0, m.box.x0);
+        if (over < 0.5 * (m.box.x1 - m.box.x0)) continue;
+        const below = m.cy - s.y1;
+        if (below < -0.8 || below > 3) continue;
+        // Not one running on more than 4 mm past the line's end (a line from the margin to the text is an arrow).
+        if (s.x0 - m.box.x0 > 4 || m.box.x1 - s.x1 > 4) continue;
+        if (!best || Math.abs(below - 1) < Math.abs(best.below - 1)) best = { s, below };
+      }
+      if (best) {
+        const s = best.s;
+        return { kind: "underline", score: clamp01(0.9 - m.angle / 60 - Math.abs(best.below - 1) / 10), lines: [{ x0: Math.max(s.x0, m.box.x0), x1: Math.min(s.x1, m.box.x1), y0: s.y0, y1: s.y1 }] };
+      }
+    } else if (m.angle >= 70 && m.major >= 6) {
+      // In a margin beside two or more lines: no line it overlaps across, at least two it runs beside.
+      const ya = m.box.y0, yb = m.box.y1;
+      const beside = segs.filter((s) => (s.y0 + s.y1) / 2 >= ya - 0.5 && (s.y0 + s.y1) / 2 <= yb + 0.5);
+      const crossing = beside.some((s) => m.cx > s.x0 - 0.3 && m.cx < s.x1 + 0.3);
+      if (!crossing && beside.length >= 2) {
+        let near = Infinity;
+        for (const s of beside) near = Math.min(near, Math.max(s.x0 - m.cx, m.cx - s.x1));
+        const column = beside.filter((s) => Math.max(s.x0 - m.cx, m.cx - s.x1) <= near + 25);
+        if (column.length >= 2) return { kind: "sidebar", score: clamp01(0.95 - (90 - m.angle) / 60), lines: column.map((s) => ({ ...s })) };
+      }
+    }
+    // A line from blank paper to print with no head left (a head drawn over print is lost with it): an arrow
+    // pointing at the print.
+    if (m.major >= 10) {
+      const ends = lineEnds(m);
+      const dist = ends.map((e) => segs.reduce((d, s) => Math.min(d, pointBoxDist(e, s)), Infinity));
+      const near = dist[0] <= dist[1] ? 0 : 1;
+      if (dist[near] <= 2 && dist[1 - near] >= 1.5) {
+        const head = ends[near];
+        const tail = ends[1 - near];
+        return { kind: "arrow", score: 0.45, lines: [], tail, head };
+      }
+    }
+  }
+  if (!thin || turnDensity >= 0.35) {
+    // Handwriting: turns often, or written small and dense enough that the loops fill in; letter-height rows.
+    const dense = 2 * m.halfWidth >= 1.4;
+    if (m.minor >= (turnDensity >= 0.35 ? 0.8 : 1.2) && m.minor <= 14 && (turnDensity >= 0.3 || dense || (m.parts.length >= 3 && !straightParts))) {
+      return { kind: "note", score: clamp01(0.45 + Math.min(0.4, turnDensity) + (dense ? 0.1 : 0)), lines: [] };
+    }
+  }
+  return { kind: "drawing", score: 0.5, lines: [] };
+}
+
+// The two ends of a line-like cluster: its points furthest along the major axis.
+function lineEnds(m) {
+  const ux = Math.cos(m.theta), uy = Math.sin(m.theta);
+  let a = null, b = null, ta = Infinity, tb = -Infinity;
+  for (const p of m.points) {
+    const t = (p.x - m.cx) * ux + (p.y - m.cy) * uy;
+    if (t < ta) { ta = t; a = p; }
+    if (t > tb) { tb = t; b = p; }
+  }
+  return [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
+}
+
 // Highlight marks: one per rectangle, a highlight wrapped onto the next line (same colour, the first running to its
 // line's end and the next starting at its line's start) joined into one.
 function highlightMarks(rects, segs, sw, sh) {
@@ -555,6 +711,20 @@ function highlightMarks(rects, segs, sw, sh) {
   return marks;
 }
 
+// Distance from a point to a mark: its ink (pen marks: stroke points less half the width; highlights: rectangles)
+// or the text it marks.
+function markDist(p, mark, geo) {
+  let d = Infinity;
+  if (mark.kind === "highlight") d = pointBoxDist(p, mark.box);
+  else {
+    const g = geo.get(mark);
+    for (const q of g.points) d = Math.min(d, Math.hypot(q.x - p.x, q.y - p.y));
+    d = Math.max(0, d - g.halfWidth);
+  }
+  for (const l of mark.lines) d = Math.min(d, pointBoxDist(p, l));
+  return d;
+}
+
 // Classify the lifted ink of a liftPhoto result. opts.originalGray: the original's grey plane at result.size (or an
 // image { width, height, data } of grey values); opts.lines: text line segments already found (sheet fractions, as
 // textLineBoxes gives), in place of originalGray; opts.sheet: { w, h } in sheet units (default result.sheet).
@@ -589,7 +759,7 @@ export function classifyMarks(result, opts = {}) {
   const geo = new Map();
   const addPen = (ids) => {
     const m = measure(strokes, ids, o.step);
-    const c = { kind: "drawing", score: 0.5, lines: [] };
+    const c = classifyPen(m, segs);
     let longest = ids[0];
     for (const s of ids) if (lengthOf(strokes[s].points || []) > lengthOf(strokes[longest].points || [])) longest = s;
     const mark = { kind: c.kind, color: strokes[longest].color || "#282828", strokes: ids.slice().sort((a, b) => a - b), highlights: [], lines: c.lines, box: m.box, score: c.score, tail: c.tail || null, head: c.head || null };
@@ -597,6 +767,77 @@ export function classifyMarks(result, opts = {}) {
     return mark;
   };
   for (const ids of groupList) marks.push(addPen(ids));
+  // Rows and words of one note are one note.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let a = 0; a < marks.length && !changed; a += 1) {
+      if (marks[a].kind !== "note") continue;
+      for (let b = a + 1; b < marks.length; b += 1) {
+        if (marks[b].kind !== "note" || boxGap(marks[a].box, marks[b].box) > o.noteJoinMm) continue;
+        const joined = addPen([...marks[a].strokes, ...marks[b].strokes]);
+        joined.kind = "note";
+        joined.lines = [];
+        joined.tail = null;
+        joined.head = null;
+        joined.score = Math.min(marks[a].score, marks[b].score);
+        marks.splice(b, 1);
+        marks.splice(a, 1, joined);
+        changed = true;
+        break;
+      }
+    }
+  }
+  // A short piece straight on past an arrow's head (the head or the shaft's end, cut off by print) is the arrow's.
+  for (let changed = true; changed;) {
+    changed = false;
+    for (let a = 0; a < marks.length && !changed; a += 1) {
+      const ar = marks[a];
+      if (ar.kind !== "arrow") continue;
+      const dx = ar.head.x - ar.tail.x, dy = ar.head.y - ar.tail.y;
+      const dl = Math.hypot(dx, dy) || 1;
+      const u = { x: dx / dl, y: dy / dl };
+      for (let b = 0; b < marks.length; b += 1) {
+        const pc = marks[b];
+        if (b === a || (pc.kind !== "drawing" && pc.kind !== "note") || geo.get(pc).major > 20) continue;
+        let far = -Infinity;
+        let ok = true;
+        let farP = null;
+        for (const q of geo.get(pc).points) {
+          const t = (q.x - ar.head.x) * u.x + (q.y - ar.head.y) * u.y;
+          const d = Math.abs(-(q.x - ar.head.x) * u.y + (q.y - ar.head.y) * u.x);
+          if (t < -2 || t > 22 || d > 2.5 + 0.15 * Math.max(0, t)) { ok = false; break; }
+          if (t > far) { far = t; farP = q; }
+        }
+        if (!ok || !farP) continue;
+        const joined = addPen([...ar.strokes, ...pc.strokes]);
+        if (joined.kind !== "arrow") {
+          joined.kind = "arrow";
+          joined.lines = [];
+          joined.tail = ar.tail;
+          joined.head = { x: farP.x, y: farP.y };
+          joined.score = ar.score;
+        }
+        marks.splice(Math.max(a, b), 1);
+        marks.splice(Math.min(a, b), 1, joined);
+        changed = true;
+        break;
+      }
+    }
+  }
+  // A straight line with no head that starts at a note and ends away from it leads from the note: an arrow.
+  for (const m of marks) {
+    if (m.kind !== "drawing") continue;
+    const g = geo.get(m);
+    if (g.major < 10 || g.minor > Math.max(2.2, 0.08 * g.major)) continue;
+    if (g.parts.some((q) => q.len >= 2 && straightness(q) < 0.9)) continue;
+    const ends = lineEnds(g);
+    const at = ends.map((e) => marks.some((n) => n.kind === "note" && markDist(e, n, geo) <= o.linkMm));
+    if (at[0] === at[1]) continue;
+    m.kind = "arrow";
+    m.tail = at[0] ? ends[0] : ends[1];
+    m.head = at[0] ? ends[1] : ends[0];
+    m.score = 0.4;
+  }
   // 2. Highlights.
   for (const hm of highlightMarks(rects, segs, sw, sh)) marks.push(hm);
 

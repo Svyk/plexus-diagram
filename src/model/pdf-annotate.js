@@ -11,34 +11,33 @@
 // with Plexus' own `plexus-ink` / `plexus-note` prop on that child. The highlight block itself carries nothing but
 // Roam's keys.
 
+import {
+  ANNOT_COLORS, ANNOT_HEX, INK_KEY, INK_SPACE, NOTE_KEY, annotColor, childMarker, pdfAnnotationsOnPage, recordOf,
+  rectFractions, safeInkPath, walkHighlights,
+} from "./pdf-annot-read.js";
 import { plainKeys } from "./schema.js";
 
-export const ANNOT_COLORS = ["yellow", "red", "green", "blue", "purple"];
-export const ANNOT_HEX = { yellow: "#e0a800", red: "#d9363e", green: "#29a35a", blue: "#2f6fde", purple: "#8a4fd6" };
-export const INK_KEY = "plexus-ink";
-export const NOTE_KEY = "plexus-note";
+export {
+  ANNOT_COLORS, ANNOT_HEX, INK_KEY, INK_SPACE, NOTE_KEY, annotColor, pdfAnnotationsOnPage, rectFractions, safeInkPath,
+};
+
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const finite = (v) => typeof v === "number" && Number.isFinite(v);
+const clamp01 = (v) => Math.min(1, Math.max(0, v));
+
 export const PEN_LABEL = "Pen note";
 export const NOTE_LABEL = "Note";
-// Ink is stored in page space: 0..INK_SPACE on both axes, so it redraws at any zoom.
-export const INK_SPACE = 1000;
 export const NOTE_TEXT_MAX = 2000;
 export const INK_POINTS_MAX = 6000;
 const NOTE_HALF = 0.012;
 const PEN_PAD = 0.004;
 const MIN_SPAN = 0.004;
 
-const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-const finite = (v) => typeof v === "number" && Number.isFinite(v);
-const clamp01 = (v) => Math.min(1, Math.max(0, v));
 const round = (v, places) => {
   const f = 10 ** places;
   const r = Math.round(v * f) / f;
   return Object.is(r, -0) ? 0 : r;
 };
-
-export function annotColor(name) {
-  return ANNOT_COLORS.includes(name) ? name : "yellow";
-}
 
 // A pointer over a page, as fractions of that page's box. Outside the box: null, unless clamp.
 export function pageFraction(clientX, clientY, rect, { clamp = false } = {}) {
@@ -93,16 +92,6 @@ export function highlightPositionFor(box, page) {
   return { boundingRect: rect, rects: [{ ...rect }], pageNumber: rect.pageNumber };
 }
 
-// The rect stored on a highlight, back as page fractions.
-export function rectFractions(rect) {
-  if (!isObject(rect)) return null;
-  const r = plainKeys(rect);
-  const w = Number(r.width);
-  const h = Number(r.height);
-  const vals = [r.x1, r.y1, r.x2, r.y2].map(Number);
-  if (!(w > 0) || !(h > 0) || !vals.every(Number.isFinite)) return null;
-  return { x1: clamp01(vals[0] / w), y1: clamp01(vals[1] / h), x2: clamp01(vals[2] / w), y2: clamp01(vals[3] / h) };
-}
 
 function cleanStroke(points) {
   const out = [];
@@ -206,11 +195,6 @@ export function inkPaths(strokes) {
   });
 }
 
-const PATH_RE = /^M[0-9.\s-]+(L[0-9.\s-]+)?$/;
-// Only M/L commands with numbers: anything else in a stored prop is dropped before it reaches the DOM.
-export function safeInkPath(d) {
-  return typeof d === "string" && d.length <= 60000 && PATH_RE.test(d) ? d : "";
-}
 
 // Compact Excalidraw freedraw elements in page pixels, for a Roam Plexus drawing of the same ink.
 export function inkElements(strokes, { color = "yellow", width = INK_SPACE, height = INK_SPACE, strokeWidth = 2 } = {}) {
@@ -246,26 +230,12 @@ export function highlightString(label, color) {
   return `${text} #h/${annotColor(color)}`;
 }
 
-function recordOf(props) {
-  if (!isObject(props)) return null;
-  const flat = plainKeys(props);
-  const raw = flat["pdf-highlight"];
-  return isObject(raw) ? raw : null;
-}
 
-function walk(nodes, visit, depth = 0) {
-  if (!Array.isArray(nodes) || depth > 6) return;
-  for (const node of nodes) {
-    if (!isObject(node)) continue;
-    if (visit(node) === false) continue;
-    walk(node.children, visit, depth + 1);
-  }
-}
 
 // The hash keys Roam put on this PDF's other highlights, else the page's own :pdf/content-hash. Never invented.
 export function hashProps(tree, pageAttrs = {}) {
   let found = null;
-  walk(tree, (node) => {
+  walkHighlights(tree, (node) => {
     if (found) return false;
     if (!recordOf(node.props)) return true;
     const flat = plainKeys(node.props);
@@ -411,56 +381,13 @@ export function planPdfTextNote(args = {}) {
   return plan;
 }
 
-function childMarker(node) {
-  if (!isObject(node?.props)) return null;
-  const flat = plainKeys(node.props);
-  if (isObject(flat[INK_KEY])) return { kind: "ink", data: flat[INK_KEY] };
-  if (isObject(flat[NOTE_KEY])) return { kind: "note", data: flat[NOTE_KEY] };
-  return null;
-}
 
-function colorOfString(string) {
-  const m = /#h\/([A-Za-z]+)/.exec(String(string ?? ""));
-  const name = m ? m[1].toLowerCase() : "";
-  return ANNOT_COLORS.includes(name) ? name : "yellow";
-}
 
-// Saved pen notes and typed notes on one page of the PDF's highlight tree, as overlay items in page fractions.
-export function pdfAnnotationsOnPage(tree, pageNumber) {
-  const want = Number(pageNumber);
-  const out = [];
-  if (!Number.isInteger(want) || want < 1) return out;
-  walk(tree, (node) => {
-    const rec = recordOf(node.props);
-    if (!rec) return true;
-    const pos = isObject(rec.position) ? rec.position : null;
-    const rect = isObject(pos?.boundingRect) ? pos.boundingRect : null;
-    if (!rect || Number(rect.pageNumber) !== want) return false;
-    const box = rectFractions(rect);
-    if (!box) return false;
-    const color = colorOfString(node.string);
-    for (const child of Array.isArray(node.children) ? node.children : []) {
-      const mark = childMarker(child);
-      if (!mark) continue;
-      if (mark.kind === "ink") {
-        const paths = (Array.isArray(mark.data.paths) ? mark.data.paths : []).map(safeInkPath).filter(Boolean);
-        if (paths.length) out.push({ kind: "ink", uid: node.uid || "", childUid: child.uid || "", color, paths, box });
-      } else {
-        const x = finite(mark.data.x) ? clamp01(mark.data.x) : (box.x1 + box.x2) / 2;
-        const y = finite(mark.data.y) ? clamp01(mark.data.y) : (box.y1 + box.y2) / 2;
-        out.push({ kind: "note", uid: node.uid || "", childUid: child.uid || "", color, text: String(child.string ?? ""), x, y, box });
-      }
-      break;
-    }
-    return false;
-  });
-  return out;
-}
 
 // Every annotated page in the tree: Map<pageNumber, items>.
 export function pdfAnnotationsByPage(tree) {
   const pages = new Set();
-  walk(tree, (node) => {
+  walkHighlights(tree, (node) => {
     const rec = recordOf(node.props);
     if (!rec) return true;
     const n = Number(rec.position?.boundingRect?.pageNumber);

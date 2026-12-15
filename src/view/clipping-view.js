@@ -9,6 +9,10 @@ import { pdfMacroUrl } from "../model/pdf.js";
 import {
   clipRect, clipSelectionBox, clipAspect, highlightShapes, paintKey, paintList, renderPlan, renderStep, reshapeRect,
 } from "../model/clipping.js";
+import { ANNOT_HEX, pdfAnnotationsOnPage } from "../model/pdf-annot-read.js";
+import { clipAnnotations, clipViewBox, inkStrokeWidth } from "../model/clipping-ink.js";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 const IMAGE_CAP = 40;
 const PARALLEL = 2;
@@ -77,9 +81,52 @@ export function createClippings({
     let tree = [];
     try { tree = page.pageUid ? host?.pdfHighlightTree?.(page.pageUid) || [] : []; } catch { tree = []; }
     page.shapes = highlightShapes(tree);
+    page.tree = tree;
+    page.annots = new Map();
+  };
+  const annotsOf = (clip) => {
+    const page = clip.page;
+    if (!page) return { strokes: [], notes: [] };
+    const n = clip.spec.page;
+    if (!page.annots.has(n)) page.annots.set(n, pdfAnnotationsOnPage(page.tree, n));
+    return clipAnnotations(page.annots.get(n), clip.spec.frac);
+  };
+  // Pen strokes and note markers, above the highlights.
+  const paintAnnots = (clip) => {
+    const { strokes, notes } = annotsOf(clip);
+    const faceWidth = Number(clip.face.clientWidth) || widthOf(clip);
+    const width = strokes.length ? inkStrokeWidth({ faceWidth, frac: clip.spec.frac, pageWidth: clip.pageSize?.w }) : 1;
+    const key = `${width}|${strokes.map((s) => `${s.uid}:${s.color}:${s.d}`).join("|")}|${notes.map((n) => `${n.uid}:${n.color}:${n.x},${n.y}:${n.title}`).join("|")}`;
+    if (key === clip.annotKey) return;
+    clip.annotKey = key;
+    clip.annots.replaceChildren();
+    if (strokes.length) {
+      const svg = doc.createElementNS(SVG_NS, "svg");
+      svg.setAttribute("class", "pxd-clip__ink");
+      svg.setAttribute("viewBox", clipViewBox(clip.spec.frac));
+      svg.setAttribute("preserveAspectRatio", "none");
+      svg.setAttribute("aria-hidden", "true");
+      for (const stroke of strokes) {
+        const path = doc.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", stroke.d);
+        path.setAttribute("stroke", ANNOT_HEX[stroke.color]);
+        path.setAttribute("stroke-width", String(width));
+        svg.append(path);
+      }
+      clip.annots.append(svg);
+    }
+    for (const note of notes) {
+      const pin = el("div", "pxd-clip__pin", clip.annots);
+      pin.setAttribute("data-uid", note.uid);
+      pin.setAttribute("title", note.title);
+      pin.style.background = ANNOT_HEX[note.color];
+      pin.style.left = `${note.x * 100}%`;
+      pin.style.top = `${note.y * 100}%`;
+    }
   };
   const paintMarks = (clip) => {
     if (clip.dead) return;
+    paintAnnots(clip);
     const list = paintList(clip.page?.shapes, clip.spec.page, clip.spec.frac);
     const key = paintKey(list);
     if (key === clip.markKey) return;
@@ -116,7 +163,7 @@ export function createClippings({
     leavePage(clip);
     let page = pages.get(title);
     if (!page) {
-      page = { title, pageUid, shapes: [], off: null, clips: new Set() };
+      page = { title, pageUid, shapes: [], tree: [], annots: new Map(), off: null, clips: new Set() };
       pages.set(title, page);
       readShapes(page);
       if (typeof host?.watchPage === "function") {
@@ -173,6 +220,7 @@ export function createClippings({
     clip.step = image.step;
     clip.face.style.aspectRatio = String(clipAspect(image.pageSize, clip.spec.frac));
     clip.face.classList.add("pxd-clip--drawn");
+    paintMarks(clip);
   };
   // Roam loads pdf.js only once a PDF has been shown. Until then the face says so and tries again, a few times
   // on its own and whenever the camera settles or the reader changes; a click opens the reader, which loads it.
@@ -402,6 +450,7 @@ export function createClippings({
     note.textContent = `p. ${spec.page}`;
     const canvas = el("canvas", "pxd-clip__page", face);
     const marks = el("div", "pxd-clip__marks", face);
+    const annots = el("div", "pxd-clip__annots", face);
     const text = el("div", "pxd-clip__text", face);
     const ghost = el("div", "pxd-clip__ghost", face);
     ghost.hidden = true;
@@ -419,8 +468,8 @@ export function createClippings({
     const markBtn = button("Highlight", "Highlight the selected text in the PDF");
     markBtn.hidden = true;
     const clip = {
-      cardUid, pinUid, spec, face, canvas, marks, text, ghost, note, textBtn, markBtn,
-      page: null, markKey: "", waiting: false, tries: 0, timer: 0, step: 0, shown: false, queued: false, dead: false, textOn: false, picked: null, pageSize: null, drag: null,
+      cardUid, pinUid, spec, face, canvas, marks, annots, text, ghost, note, textBtn, markBtn,
+      page: null, markKey: "", annotKey: "", waiting: false, tries: 0, timer: 0, step: 0, shown: false, queued: false, dead: false, textOn: false, picked: null, pageSize: null, drag: null,
     };
     for (const edge of EDGES) {
       const handle = el("div", `pxd-clip__handle pxd-clip__handle--${edge}`, face);

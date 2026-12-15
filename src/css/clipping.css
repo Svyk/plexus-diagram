@@ -16,6 +16,10 @@
 .pxd-clip__mark[data-color="orange"] { background: var(--pxd-orange-line, #ea580c); }
 .pxd-clip__mark[data-color="red"] { background: var(--pxd-red-line, #dc2626); }
 .pxd-clip__mark--area { background: transparent; border: 2px solid var(--pxd-yellow-line, #ca8a04); opacity: 0.8; }
+.pxd-clip__annots { position: absolute; inset: 0; pointer-events: none; }
+.pxd-clip__ink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
+.pxd-clip__ink path { fill: none; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+.pxd-clip__pin { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border: 2px solid #fff; border-radius: 50%; box-sizing: border-box; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); pointer-events: auto; }
 .pxd-clip__text { position: absolute; inset: 0; pointer-events: none; }
 .pxd-clip--text .pxd-clip__text { pointer-events: auto; cursor: text; user-select: text; -webkit-user-select: text; }
 .pxd-clip__span { position: absolute; color: transparent; white-space: pre; line-height: 1; transform-origin: 0 0; }

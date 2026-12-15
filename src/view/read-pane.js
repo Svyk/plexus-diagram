@@ -5,6 +5,7 @@
 import { CARD_MIME, PARSE_MIME } from "../model/drop.js";
 import { HIGHLIGHT_COLORS, highlightModel } from "../model/highlight.js";
 import { highlightRows } from "../model/highlight-pick.js";
+import { createFreshHighlights } from "../model/hl-rules.js";
 import { cleanPdfTitle, coverModel, nextParsedTitle, pdfFileTitle, pdfMacroUrl, readPaneKey, readPaneWidth, readerRule, writeReaderPage } from "../model/pdf.js";
 import { fracScrollTop, fracStyle } from "../model/pdf-pin.js";
 import { dragChipText, fiberOf, highlightById, highlighterContext, PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
@@ -208,6 +209,10 @@ export function createReadPane({
   onSnapshot,
   onReadingChange,
   onHighlightsChange = null,
+  // Poster P7: (rows, { cardUid, blockUid }) for highlights that appear in the reader soon after the user worked in it,
+  // while hlArmed() says this board has highlight rules on. Nothing is read for it otherwise.
+  onNewHighlights = null,
+  hlArmed = null,
   onLayout = null,
   onParsedTitle,
   // (cardUid, event): parse motion reports, so the board can show them on the PDF card too.
@@ -840,6 +845,32 @@ export function createReadPane({
     };
   };
   let lastReportedHl = { cardUid: "", count: -1 };
+  // Poster P7: a highlight counts as made here when it appears within this long of the user's last press in the pane
+  // (or a highlight sent from a clipping); one that arrives by sync with nobody working here does not run actions.
+  const HL_USER_MS = 30000;
+  const freshHl = createFreshHighlights();
+  let lastUserAt = -Infinity;
+  const stampUser = () => { lastUserAt = Date.now(); };
+  const freshKey = () => current.blockUid || current.source || "";
+  const hlRulesOn = () => {
+    if (typeof onNewHighlights !== "function" || !openFlag || !freshKey()) return false;
+    try { return hlArmed?.() === true; } catch { return false; }
+  };
+  const highlightNow = () => {
+    try { return highlightRows(treeOf(), {}); } catch { return []; }
+  };
+  const noticeFresh = () => {
+    if (!hlRulesOn()) return;
+    const fresh = freshHl.see(freshKey(), highlightNow());
+    if (!fresh.length || Date.now() - lastUserAt > HL_USER_MS) return;
+    try {
+      onNewHighlights(fresh.map((r) => ({ uid: r.uid, color: r.color, page: r.page })), { cardUid: current.cardUid, blockUid: current.blockUid });
+    } catch { /* host */ }
+  };
+  // The board turned rules on: what the reader shows now is not new.
+  const armHighlights = () => {
+    if (hlRulesOn()) freshHl.baseline(freshKey(), highlightNow());
+  };
   function refreshList() {
     readClips();
     paintClips();
@@ -855,6 +886,7 @@ export function createReadPane({
         onHighlightsChange?.({ cardUid: current.cardUid, pageUid: current.pageUid, source: current.source, count: totalRows });
       } catch { /* host */ }
     }
+    try { noticeFresh(); } catch { /* not built yet */ }
   }
   const moveSelection = (step) => {
     const nodes = [...(list?.querySelectorAll?.(".pxd-read__row") || [])];
@@ -1578,6 +1610,7 @@ export function createReadPane({
   // Poster P2: a selection made on a clipping is written by Roam's own reader, as if it were made here.
   const HL_WAIT_MS = 6000;
   const highlightText = ({ page, bbox, pageSize, text } = {}) => new Promise((resolve) => {
+    stampUser();
     if (!openFlag || !(page >= 1) || !Array.isArray(bbox) || !pageSize) { resolve({ path: "skip" }); return; }
     jumpPage(page);
     const started = Date.now();
@@ -2293,6 +2326,7 @@ export function createReadPane({
   listen(pane, "keydown", onPaneKey);
   listen(pane, "wheel", onWheel);
   listen(pane, "pointerdown", onPointer);
+  listen(pane, "pointerdown", stampUser, true);
   listen(pane, "dragover", onDragOver);
   listen(pane, "drop", onDrop);
   listen(pane, "dragend", endPdfDrag);
@@ -3116,6 +3150,7 @@ export function createReadPane({
     },
     close,
     highlightText,
+    armHighlights,
     refreshClips,
     dispose() {
       close({ notify: false });

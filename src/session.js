@@ -78,6 +78,7 @@ import {
   withBoardMarker,
 } from "./model/schema.js";
 import { drawingCreateSpec, drawingRefString } from "./model/drawing-card.js";
+import { HL_ACTIONS, HL_RESULT_KEY, hlResultOf, readHlRules, withHlRules } from "./model/hl-rules.js";
 import { appendTable, isRoamTableString, parsedTableCaption, parsedTableSize, TABLE_SIZE } from "./model/roam-table.js";
 import { flatRows, toGridSpec } from "./model/parse-to-grid.js";
 import { escapeMarkdownText, flattenLine, linkSafeText, toRoamMarkdown } from "./model/parse-to-roam-md.js";
@@ -4508,6 +4509,104 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         }
         repull();
         return { ok: true, landed: [...landed], keys: Object.fromEntries(keys), failed, photoUid };
+      });
+    },
+
+    // Poster P7: the board's highlight rules (plexus.hlRules), [] when off. Reads only.
+    hlRules() {
+      if (!board || destroyed || gone) return [];
+      return readHlRules(rawPlexus(uid));
+    },
+
+    // Poster P7: save the board's highlight rules (an empty list turns them off). One props write, one undo step.
+    setHlRules(rules) {
+      const back = [];
+      const custom = {
+        async undo() { await execute(back); },
+        async redo() { await execute(custom.forward); },
+      };
+      return txn((t) => {
+        const base = rawPlexus(uid);
+        const next = withHlRules(base, rules);
+        if (stable(next) !== stable(base)) {
+          back.push({ op: "props", uid, plexus: base });
+          t.props(uid, next);
+        }
+        return true;
+      }, custom);
+    },
+
+    // Poster P7: the uid of the result card a highlight already has on this board (any block of the board tree whose
+    // plexus carries hlAct.uid === hlUid; with action, only that action's), or "". Reads only.
+    hlResultFor(hlUid, action = "") {
+      if (!hlUid || !raw) return "";
+      let found = "";
+      const walk = (node, depth) => {
+        if (found || depth > 40) return;
+        for (const kid of kidsOf(node)) {
+          const tag = hlResultOf(readPlexus(kid[PROPS]));
+          if (tag && tag.uid === hlUid && (!action || tag.action === action)) { found = kid[UID]; return; }
+          walk(kid, depth + 1);
+        }
+      };
+      walk(raw, 0);
+      return found;
+    },
+
+    // Poster P7: the cards one highlight action makes, as ONE undo step. cards: [{ x, y, w, h, string, children:
+    // [{ string, children }], look }] at world positions; each carries hlAct { uid: hlUid, action } and gets an arrow
+    // from anchorUid (a board item) when given. A failed write takes back everything this call made (still inside
+    // the same group), so a failed run leaves no card. Returns { ok, uids } or { ok: false, reason }.
+    writeHlResult({ hlUid, action, anchorUid = "", cards = [] } = {}) {
+      if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      if (!hlUid || !HL_ACTIONS.includes(action) || !cards.length) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const made = [];
+        const cardUids = [];
+        const tag = { [HL_RESULT_KEY]: { uid: hlUid, action } };
+        try {
+          const writeKids = async (parentUid, kids, depth) => {
+            for (const kid of Array.isArray(kids) ? kids : []) {
+              const id = host.generateUid();
+              await host.createBlock({ parentUid, order: "last", uid: id, string: String(kid.string ?? "") });
+              if (depth < 4 && kid.children?.length) await writeKids(id, kid.children, depth + 1);
+            }
+          };
+          const anchor = anchorUid && board.items.has(anchorUid) ? anchorUid : "";
+          let box = "";
+          for (const card of cards.slice(0, 3)) {
+            const w = Number.isFinite(card.w) ? card.w : DEFAULT_SIZES.card.w;
+            const h = Number.isFinite(card.h) ? card.h : DEFAULT_SIZES.card.h;
+            const { parent, rel } = placeParsed(card.x, card.y, w, h);
+            const id = host.generateUid();
+            const layout = card.look === false ? { x: round1(rel.x), y: round1(rel.y), w, h } : withCardLook({ x: round1(rel.x), y: round1(rel.y), w, h }, String(card.string ?? ""));
+            const plexus = { ...serializeItemLayout(layout), ...tag };
+            await host.createBlock({ parentUid: parent, order: insertOrder(parent), uid: id, string: String(card.string ?? ""), props: { plexus } });
+            made.push(id);
+            cardUids.push(id);
+            await writeKids(id, card.children, 1);
+            if (!anchor) continue;
+            if (!box) {
+              box = board.containerUid || kidsOf(raw).find((k) => readPlexus(k[PROPS])?.type === "edges")?.[UID] || "";
+              if (!box) {
+                box = host.generateUid();
+                await host.createBlock({ parentUid: uid, order: "last", uid: box, string: "Connections", open: false, props: { plexus: { type: "edges" } } });
+                made.push(box);
+              }
+            }
+            const edge = host.generateUid();
+            await host.createBlock({ parentUid: box, order: "last", uid: edge, string: edgeStringFor(anchor, id, "one", "", undefined, undefined), props: { plexus: { ...serializeEdge({ from: anchor, to: id, dir: "one" }), ...tag } } });
+            made.push(edge);
+          }
+        } catch {
+          for (const id of made.slice().reverse()) {
+            try { await host.deleteBlock(id); } catch { /* gone with its parent */ }
+          }
+          repull();
+          return { ok: false, reason: "write-failed" };
+        }
+        repull();
+        return { ok: true, uids: cardUids };
       });
     },
 

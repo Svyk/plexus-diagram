@@ -18,6 +18,7 @@ import {
   marksOf, noteCropBox, overlayShapes, pdfWriteOps, pickOptions, planBoardLift, planCounts, planPdfLift,
   separateOptionsFor, sheetLabel, sheetSizes, standingFingerprints, textInRects,
 } from "../model/lift-apply.js";
+import { liftedHighlightRows } from "../model/hl-rules.js";
 import { cropPhoto, decodePhoto, isLiftError, liftError, rasterSvg, SHEET_NOT_DRAWN } from "../host/lift-photo.js";
 
 const NOTE_TEXT_MAX = 2000;
@@ -335,7 +336,8 @@ export function countsText(c, already = 0) {
 // kept instead of uploading again), session (liftedOnBoard, writeLift), board(), rects(), blockText(uid),
 // renderImage(spec, opts), imageHrefs(uids), pageText(pdfUid, pageNumber), pdfPageUid(pdfUid), authorTitle(),
 // contentHash(pageUid), refreshClips(pdfUid), readHandwriting(blob) -> Promise<string|null>, keepPhotos, toast,
-// onClose, now, lift (liftPhoto, for tests), decode (decodePhoto), raster (rasterSvg) }.
+// onClose, onLifted(rows) (Poster P7: the highlights that landed, liftedHighlightRows), now, lift (liftPhoto, for
+// tests), decode (decodePhoto), raster (rasterSvg) }.
 // Returns { el, close(), done (a promise settled when the run ends), state }.
 export function openLift(ctx) {
   const { doc, host } = ctx;
@@ -549,9 +551,12 @@ export function openLift(ctx) {
     paint();
     try {
       const spec = { sheetUid: record.uid, items: [], edges: [], external: [], landing: [], dateTitle: dailyTitle(new Date(now())) };
+      // Poster P7: which PDF each external create is on, for the highlight actions after Apply.
+      const pdfOfOp = new Map();
+      const keepPdf = (pdfUid, made) => { for (const op of made.ops) pdfOfOp.set(op.uid, pdfUid); };
       if (record.kind === "pdf") {
         const made = await pdfOps(ctx.targetUid, [{ page: record.page.pageIndex + 1, highlights: plan.highlights, penNotes: plan.penNotes, textNotes: plan.textNotes }]);
-        if (made) { spec.external.push(...made.ops); spec.landing.push(...made.landing); }
+        if (made) { spec.external.push(...made.ops); spec.landing.push(...made.landing); keepPdf(ctx.targetUid, made); }
       } else {
         boardWrites(record, plan, spec);
         const byPdf = new Map();
@@ -563,7 +568,7 @@ export function openLift(ctx) {
         }
         for (const [pdfUid, pages] of byPdf) {
           const made = await pdfOps(pdfUid, [...pages].map(([page, highlights]) => ({ page, highlights, penNotes: [], textNotes: [] })));
-          if (made) { spec.external.push(...made.ops); spec.landing.push(...made.landing); }
+          if (made) { spec.external.push(...made.ops); spec.landing.push(...made.landing); keepPdf(pdfUid, made); }
         }
       }
       if (ctx.keepPhotos !== false) spec.photo = ctx.photoUrl && !ctx.photo ? { url: ctx.photoUrl } : ctx.photo ? { file: ctx.photo } : null;
@@ -577,6 +582,11 @@ export function openLift(ctx) {
       const counts = planCounts(plan);
       const later = plan.later.length;
       toast(`Lifted ${counts.total} ${counts.total === 1 ? "mark" : "marks"}${res.failed ? ` (${res.failed} could not be written)` : ""}${later ? `. ${later} more: lift the photo again to add them` : ""}`);
+      // Poster P7: lifted highlights in a ruled colour start their actions (each its own undo step, after this one).
+      try {
+        const rows = liftedHighlightRows(spec.external, res.landed, (op) => pdfOfOp.get(op.uid) || "");
+        if (rows.length) ctx.onLifted?.(rows);
+      } catch { /* the lift is done */ }
       finish("applied");
       return res;
     } catch {

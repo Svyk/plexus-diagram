@@ -56,7 +56,7 @@ import { mindDropAt, mindNeighbor } from "../model/mind-tree.js";
 import { mindKeyAction } from "./mind-view.js";
 import { attrLegend, parseAttrStyles, styleAttrLinks } from "../model/attr-styles.js";
 import { HIGHLIGHT_COLORS, highlightModel, noteActionPlan } from "../model/highlight.js";
-import { cleanPdfTitle, coverModel, embedSplit, isRoamGraphFile, parsedDocTitle, pdfCardForUrl, pdfMacroUrl, readerRule } from "../model/pdf.js";
+import { cleanPdfTitle, coverModel, embedSplit, isRoamGraphFile, parsedDocTitle, pdfCardForUrl, pdfFileTitle, pdfMacroUrl, readerRule } from "../model/pdf.js";
 import { KEPT_PARSE_WAIT_MS, answerSource, gestureSource, matchParsedBlock, notePendingPin, pasteCardPlan, pinOpenFallback, pinOpenPlan, readWithSource, refOpenPlan, sourceOpenPlan, waitKeptParse } from "../model/pdf-pin.js";
 import { parseRegion } from "../model/regions.js";
 import { isMetaBanner } from "../model/title-cap.js";
@@ -143,7 +143,7 @@ import { createThemeFollow, sampleRoam } from "./theme-follow.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./pdf-reader-dark.js";
 import { PDF_DARK_CLASSES, createPdfFlip, pdfDarkClass } from "./pdf-flip.js";
 import { createClippings } from "./clipping-view.js";
-import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, padRect, reshapedCardSize, clippingOfString, canSetExtent } from "../model/clipping.js";
+import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, highlightShapes, highlightsInClips, padRect, reshapedCardSize, clippingOfString, canSetExtent } from "../model/clipping.js";
 import { openViewDialog } from "./view-dialog.js";
 import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
@@ -220,6 +220,9 @@ import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
 import { openPdfPrintDialog, openPosterDialog } from "./print-dialog.js";
 import { openLift } from "./lift-dialog.js";
+import { createHlRunner, liveAiFor } from "./hl-actions.js";
+import { openHlRulesEditor } from "./hl-actions-editor.js";
+import { hlColorOf, hlRuledRows } from "../model/hl-rules.js";
 import { quickLook } from "../host/lift-photo.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
 import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
@@ -2905,6 +2908,8 @@ function buildBoardView(onFail, {
     onClip: (spec) => { void placeClipping(spec); },
     onPrintPages: (pdfUid, source) => { openPdfPrint(pdfUid, source); },
     onLiftPhoto: (pdfUid) => { void liftPdfPhoto(pdfUid); },
+    onNewHighlights: (rows, { blockUid } = {}) => { hlTrigger(rows.map((r) => ({ ...r, pdfUid: blockUid || "" }))); },
+    hlArmed: () => hlRulesNow().length > 0,
     clips: (blockUid) => clipsOnBoard(blockUid),
     graph,
     storage,
@@ -3363,6 +3368,149 @@ function buildBoardView(onFail, {
       write: (records) => context.write(records, pdfUid),
     }));
   };
+  // ---- programmable highlights (Poster P7) ----
+  // The board's colour -> action rules sit in its props (session.hlRules). The runner and the editor are the lazy piece
+  // hlact: loaded the first time a highlight of a ruled colour appears or the editor opens. Nothing runs at board open,
+  // and nothing is read for highlights while the board has no rule.
+  let hlRunner = null;
+  let hlEditor = null;
+  const hlRulesNow = () => { try { return session.hlRules?.() || []; } catch { return []; } };
+  const hlCardOf = (pdfUid, url) => (pdfUid || url ? pdfCardUidFor(pdfUid, url) : "");
+  const hlPdfOf = (hlUid) => {
+    let url = "";
+    try { url = host?.pdfPageUrl?.(host?.blockPageUid?.(hlUid) || "") || ""; } catch { url = ""; }
+    const card = url ? hlCardOf("", url) : "";
+    return card ? pdfBlockOfCard(card) : "";
+  };
+  // The board item the result is linked to: the highlight's card, a clipping made from it, else the PDF's card.
+  const hlAnchorOf = (hlUid, pdfUid) => {
+    const items = [...(board()?.items.values() || [])];
+    const own = items.find((it) => it?.kind === "highlight" && it.target?.uid === hlUid);
+    if (own) return own.uid;
+    const clip = items.find((it) => it?.target?.kind === "block" && session.clipOfCard?.(it.uid) === hlUid);
+    if (clip) return clip.uid;
+    let url = "";
+    try { url = pdfMacroUrl(host?.blockString?.(pdfUid) || ""); } catch { url = ""; }
+    return hlCardOf(pdfUid, url);
+  };
+  const hlPlace = (anchorUid, sz, index = 0) => {
+    const r = anchorUid ? rects().get(anchorUid) : null;
+    const live = r ? { ...r, y: r.y + index * ((sz?.h || 0) + 24) } : null;
+    return clearBeside(live, sz);
+  };
+  // Pages and PDFs of the graph that may be the cited paper (titles only; the runner scores them).
+  const hlLibraryRows = (ref, needles = []) => {
+    const rows = [];
+    const seen = new Set();
+    for (const needle of needles) {
+      for (const p of host?.searchPages?.(needle, 30) || []) {
+        if (!p?.uid || seen.has(p.uid)) continue;
+        seen.add(p.uid);
+        rows.push({ kind: "page", uid: p.uid, title: p.title });
+      }
+    }
+    for (const b of host?.listPdfBlocks?.(300) || []) {
+      if (!b?.uid || seen.has(b.uid)) continue;
+      seen.add(b.uid);
+      rows.push({ kind: "pdf", uid: b.uid, title: [b.pageTitle, parsedTitles.get(b.url) || "", pdfFileTitle(b.url)].filter(Boolean).join(" ") });
+    }
+    return rows;
+  };
+  const hlTitleOf = (pdfUid) => {
+    let url = "";
+    try { url = pdfMacroUrl(host?.blockString?.(pdfUid) || ""); } catch { url = ""; }
+    const card = hlCardOf(pdfUid, url);
+    const item = card ? board()?.items.get(card) : null;
+    return item ? pdfDisplayTitle(item) : (url ? pdfFileTitle(url) : "");
+  };
+  const ensureHlRunner = () => {
+    if (hlRunner || disposed) return hlRunner;
+    hlRunner = createHlRunner({
+      session,
+      host,
+      toast: (message) => { if (!disposed) toast(message); },
+      rules: hlRulesNow,
+      pageText: (pdfUid, n) => clippings().pageText(pdfUid, n, { waitMs: 15000 }),
+      pageCount: (pdfUid) => clippings().pageCount(pdfUid, { waitMs: 15000 }),
+      pdfOf: hlPdfOf,
+      anchorOf: hlAnchorOf,
+      place: hlPlace,
+      libraryRows: hlLibraryRows,
+      titleOf: hlTitleOf,
+      ai: liveAiFor(win, storage),
+    });
+    return hlRunner;
+  };
+  // rows: [{ uid, color, pdfUid?, note? }] from the reader, a lift or a selection. Only ruled colours go on.
+  const hlTrigger = (rows, { manual = false } = {}) => {
+    if (disposed || !rows?.length) return null;
+    const rules = hlRulesNow();
+    if (!rules.length) return null;
+    const ruled = manual ? rows : hlRuledRows(rules, rows);
+    if (!ruled.length) return null;
+    return ensureHlRunner()?.run(ruled, { manual }) || null;
+  };
+  // The highlights of selected cards: a highlight card's own, a clipping's (made from it, or the highlights inside its
+  // rectangle), at most six.
+  const hlRowsOfItems = (uids) => {
+    const out = [];
+    const seen = new Set();
+    const add = (uid, color, pdfUid = "") => {
+      if (!uid || seen.has(uid) || out.length >= 6) return;
+      seen.add(uid);
+      let string = "";
+      try { string = host?.blockString?.(uid) || ""; } catch { string = ""; }
+      out.push({ uid, color: color || hlColorOf(string), pdfUid });
+    };
+    for (const id of uids) {
+      const item = board()?.items.get(id);
+      if (!item) continue;
+      if (item.kind === "highlight" && item.target?.uid) { add(item.target.uid, ""); continue; }
+      if (item.target?.kind !== "block") continue;
+      const own = session.clipOfCard?.(item.uid);
+      if (own) { add(own, ""); continue; }
+      const clip = clippingOfString(host?.blockString?.(item.target.uid) || "");
+      if (!clip) continue;
+      let tree = [];
+      try {
+        const cover = host?.pdfCover?.(host?.blockString?.(clip.pdfUid) || "") || null;
+        tree = cover?.pageUid ? host?.pdfHighlightTree?.(cover.pageUid) || [] : [];
+      } catch { tree = []; }
+      const shapes = highlightShapes(tree);
+      const inside = highlightsInClips(shapes, [{ page: clip.page, frac: clip.frac }]);
+      for (const s of shapes) if (inside.has(s.uid)) add(s.uid, s.color, clip.pdfUid);
+    }
+    return out;
+  };
+  const isHlCard = (item) => Boolean(item) && (item.kind === "highlight" || (item.target?.kind === "block" && (Boolean(session.clipOfCard?.(item.uid)) || Boolean(clippingOfString(host?.blockString?.(item.target.uid) || "")))));
+  const runHlOnSelection = (uids) => {
+    const rows = hlRowsOfItems(uids);
+    if (!rows.length) { toast("No highlights in the selection"); return null; }
+    return hlTrigger(rows, { manual: true });
+  };
+  const closeHlEditor = () => {
+    const open = hlEditor;
+    hlEditor = null;
+    try { open?.close?.(); } catch { /* gone */ }
+  };
+  const openHlEditor = () => {
+    if (disposed) return null;
+    closeHlEditor();
+    const made = openHlRulesEditor({
+      doc,
+      win,
+      rules: hlRulesNow(),
+      onSave: async (list) => {
+        await session.setHlRules?.(list);
+        if (!disposed && list.length) { try { readPane?.armHighlights?.(); } catch { /* pane */ } }
+      },
+      onClose: () => { if (hlEditor === made) hlEditor = null; },
+    });
+    hlEditor = made;
+    root.append(made.el);
+    made.focus?.();
+    return made;
+  };
   // ---- lift a photo back (Poster P4) ----
   // One lift at a time. Nothing is written until its Apply; closing the board or opening another lift ends the run.
   let liftRun = null;
@@ -3440,6 +3588,7 @@ function buildBoardView(onFail, {
     keepPhotos: readSetting("keep-lifted-photos") !== false,
     toast: (message) => { if (!disposed) toast(message); },
     mount: (el) => root.append(el),
+    onLifted: (rows) => { hlTrigger(rows); },
     onClose: () => { liftRun = null; },
   });
   const startLift = (kind, targetUid, photo, photoUrl = "") => {
@@ -8219,8 +8368,8 @@ function buildBoardView(onFail, {
     const item = uid ? b?.items.get(uid) : null;
     switch (kind) {
       case "add":
-      case "canvas": return { chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
-      case "board-menu": return { hasLiftedInk: hasRawLift(b), liftInkShown: liftInkShown(), commands: typeof onOpenCommands === "function", canStudy: true, boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
+      case "canvas": return { hlRulesOn: hlRulesNow().length > 0, chat: chatMenuState(), canUpload: typeof host?.uploadFile === "function", canPaste: true, snapshots: b?.snapshots || [], taskTool: readSetting("task-tool") === true, refs: session.cardRefs, shapeGallery: typeof shapeGallery === "function", mindMap: typeof session.createMindMapAt === "function" };
+      case "board-menu": return { hlRulesOn: hlRulesNow().length > 0, hasLiftedInk: hasRawLift(b), liftInkShown: liftInkShown(), commands: typeof onOpenCommands === "function", canStudy: true, boardLocked: isBoardLocked(b), canUpload: typeof host?.uploadFile === "function", picture: Boolean(b?.pictureUid), pictureAt: b?.picture?.at || "", inlinePdfs: inlinePdfCards(b).length, oldTables: oldTableCards(b).length, snapshots: b?.snapshots || [], dock: b?.plexus?.dock, readOpen: root.classList?.contains?.("pxd-root--read") === true, walk: true, hasTrail: Boolean(b?.trails?.length), lens: true, filtering: Boolean(filterCard), strength: strengthOn, dust: dustPeriod, changes: typeof host?.editTimes === "function", changed: changedOn, follow: followCtl?.menuState?.() || null, refs: session.cardRefs, ...(b?.enhanced ? { chips: { picked: b.chips || [], fields: session.chipFieldsFor?.() || [] } } : {}) };
       case "card": {
         let queryText = item?.string || "";
         if (!isQueryString(queryText) && item?.target?.kind === "block") {
@@ -8261,7 +8410,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && liftOffers.has(item.uid), isHighlight: item?.kind === "highlight", clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && liftOffers.has(item.uid), isHighlight: item?.kind === "highlight", hlRun: hlRulesNow().length > 0 && isHlCard(item), clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8302,6 +8451,7 @@ function buildBoardView(onFail, {
           canFitHeight: items.length > 0 && items.some((i) => i.type === "card" && !i.collapsed && isLoneImageString(i.string, readBlock)),
           sectionPair: sectionPair(items.map((i) => i.uid), (id) => b?.items.get(id)),
           trails: trailRows(b),
+          hlRun: hlRulesNow().length > 0 && items.some(isHlCard),
         };
       }
       default: return {};
@@ -9029,6 +9179,8 @@ function buildBoardView(onFail, {
       case "lift-pdf": if (item?.kind === "pdf") void liftPdfPhoto(pdfBlockUid(item)); break;
       case "lift-image": if (item?.kind === "image") void liftImageCard(item); break;
       case "lift-ink": showLiftInk(!liftInkShown()); break;
+      case "hl-actions": openHlEditor(); break;
+      case "hl-run": void runHlOnSelection(selection.items.length > 1 ? selection.items.slice() : [item?.uid].filter(Boolean)); break;
       case "print-pdf": if (item?.kind === "pdf") openPdfPrint(pdfBlockUid(item), pdfSourceOfItem(item)); break;
       case "web-read": if (isWebItem(item)) {
         if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
@@ -17888,6 +18040,8 @@ function buildBoardView(onFail, {
       closePdfPagesDialog();
       closePrintDialog();
       closeLift();
+      closeHlEditor();
+      if (hlRunner) { try { hlRunner.dispose(); } catch { /* runner */ } hlRunner = null; }
       closeCalendarDialog();
       dropUploadInput?.();
       if (getFigureImages() === figureImages) setFigureImages(null);

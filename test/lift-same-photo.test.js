@@ -139,3 +139,15 @@ test("the keys are written with lifted in the same undo step; with every lifted 
     again.close();
   } finally { restore(); }
 });
+
+// Live: a re-photo of photo1 (other bytes, same picture) offered 2 "pen marks": specks of the lifted ink that the
+// redrawn original did not quite cover, 0.5 x 1 mm inside a lifted note's box.
+test("a speck inside a lifted mark's box counts as lifted; a new mark does not", async () => {
+  const { isLifted, fingerprintOf } = await import("../src/model/lift-apply.js");
+  const existing = [fingerprintOf("note", [145.5, 125.5, 22.5, 4]), fingerprintOf("drawing", [86, 142, 48, 10])];
+  assert.equal(isLifted(existing, fingerprintOf("drawing", [151, 127.5, 0.5, 1])), true, "the live speck");
+  assert.equal(isLifted(existing, fingerprintOf("drawing", [131, 150, 2.5, 1.5])), true, "a speck near the edge");
+  assert.equal(isLifted(existing, fingerprintOf("drawing", [10, 10, 1, 1])), false, "a dot elsewhere");
+  assert.equal(isLifted(existing, fingerprintOf("underline", [90, 145, 20, 1])), false, "a new underline inside a lifted drawing");
+  assert.equal(isLifted(existing, fingerprintOf("drawing", [169.5, 127, 2, 2])), false, "a speck past the slack");
+});

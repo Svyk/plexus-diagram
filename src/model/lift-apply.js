@@ -79,7 +79,13 @@ export function cleanFingerprints(list) {
 export const FINGERPRINT_NEAR_MM = 1;
 const nearBox = (a, b) => Math.abs(a[0] - b[0]) <= FINGERPRINT_NEAR_MM && Math.abs(a[1] - b[1]) <= FINGERPRINT_NEAR_MM
   && Math.abs(a[0] + a[2] - b[0] - b[2]) <= FINGERPRINT_NEAR_MM && Math.abs(a[1] + a[3] - b[1] - b[3]) <= FINGERPRINT_NEAR_MM;
-export const isLifted = (existing, fp) => existing.some((e) => e.k === fp.k && (nearBox(e.b, fp.b) || boxIou(e.b, fp.b) >= FINGERPRINT_IOU));
+// F2-4: a speck (both sides at most this, mm) inside a lifted mark's box is what the redrawn ink did not quite cover
+// on a new photo of the sheet, not a new mark, whatever kind it reads as.
+export const RESIDUE_MM = 3;
+const insideBox = (inner, outer, pad) => inner[0] >= outer[0] - pad && inner[1] >= outer[1] - pad
+  && inner[0] + inner[2] <= outer[0] + outer[2] + pad && inner[1] + inner[3] <= outer[1] + outer[3] + pad;
+const residueOf = (existing, fp) => fp.b[2] <= RESIDUE_MM && fp.b[3] <= RESIDUE_MM && existing.some((e) => insideBox(fp.b, e.b, FINGERPRINT_NEAR_MM));
+export const isLifted = (existing, fp) => existing.some((e) => e.k === fp.k && (nearBox(e.b, fp.b) || boxIou(e.b, fp.b) >= FINGERPRINT_IOU)) || residueOf(existing, fp);
 
 // The fingerprints still standing for one sheet: every board item or edge whose `plexus.lift.sheet` is the record
 // (its own fp or fps), and every `lifted` entry of the record whose block still exists. Undo or delete makes a mark

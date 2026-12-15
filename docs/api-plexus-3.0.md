@@ -579,3 +579,4 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `reshapedCardSize` (src/model/clipping.js) | Card size that follows a clipping's new rectangle. |
 | `makeClipping`, `reshapeClipping`, `showAsClipping`, `showAsHighlight`, `clipOfCard` (session) | New pin plus card, rectangle and card size, or highlight card and back. Each user action is one undo step. |
 | `highlightText` (read pane) | `{page, bbox, pageSize, text}` (points): waits for the page's text layer, then writes through Roam's highlighter (`makeHighlight`). Returns `{path}`. |
+| `refreshClips`, `clips` option (read pane) | The reader outlines this board's clipped rectangles; `This board` limits the highlight list to highlights inside them (the card badge keeps the full count). |

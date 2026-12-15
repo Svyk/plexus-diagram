@@ -133,20 +133,28 @@ export function createClippings({
     readShapes(page);
     for (const clip of page.clips) paintMarks(clip);
   }
-  const findPage = (clip) => {
-    let cover = null;
-    try { cover = host?.pdfCover?.(sourceOf(clip.spec.pdfUid), { fresh: !clip.pageTried }) || null; } catch { cover = null; }
-    clip.pageTried = true;
+  // One cover lookup per PDF in a pass, however many clippings it has.
+  const findPage = (clip, seen, fresh = false) => {
+    const id = clip.spec.pdfUid;
+    let cover = seen.get(id);
+    if (cover === undefined) {
+      try { cover = host?.pdfCover?.(sourceOf(id), { fresh }) || null; } catch { cover = null; }
+      seen.set(id, cover);
+    }
     joinPage(clip, cover);
     paintMarks(clip);
   };
   // A highlight just written may be the page's first: look for the page again.
   function refresh(pdfUid = "") {
+    const seen = new Map();
+    const read = new Set();
     for (const clip of clips) {
       if (pdfUid && clip.spec.pdfUid !== pdfUid) continue;
       if (!clip.shown) continue;
-      if (clip.page) { readShapes(clip.page); paintMarks(clip); }
-      else { clip.pageTried = false; findPage(clip); }
+      if (clip.page) {
+        if (!read.has(clip.page)) { read.add(clip.page); readShapes(clip.page); }
+        paintMarks(clip);
+      } else findPage(clip, seen, true);
     }
   }
 
@@ -231,7 +239,8 @@ export function createClippings({
     if (job) return;
     job = budget().run(() => {
       job = null;
-      for (const c of clips) if (c.shown && !c.dead && !c.page) findPage(c);
+      const seen = new Map();
+      for (const c of clips) if (c.shown && !c.dead && !c.page) findPage(c, seen);
       pump();
       return true;
     }, { view: true, label: "clippings", quiet: 120 });

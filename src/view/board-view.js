@@ -143,7 +143,7 @@ import { createThemeFollow, sampleRoam } from "./theme-follow.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./pdf-reader-dark.js";
 import { PDF_DARK_CLASSES, createPdfFlip, pdfDarkClass } from "./pdf-flip.js";
 import { createClippings } from "./clipping-view.js";
-import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, padRect, reshapedCardSize } from "../model/clipping.js";
+import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, padRect, reshapedCardSize, clippingOfString } from "../model/clipping.js";
 import { openViewDialog } from "./view-dialog.js";
 import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
@@ -2246,7 +2246,7 @@ function buildBoardView(onFail, {
     doc,
     host,
     getLib: () => detectPdfjs(win)?.lib || null,
-    onOpen: (pinUid, event) => openPinFromChip(pinUid, event),
+    onOpen: (pinUid, event) => openClipping(pinUid, event),
     onReshape: (info) => reshapeClipping(info),
     onHighlight: (info) => { void highlightFromClipping(info); },
   }));
@@ -2900,6 +2900,7 @@ function buildBoardView(onFail, {
     deviceOcr: sharedDeviceOcr(),
     onNote: (row) => { void openHighlightNote(row?.uid); },
     onClip: (spec) => { void placeClipping(spec); },
+    clips: (blockUid) => clipsOnBoard(blockUid),
     graph,
     storage,
     cards: () => [...(board()?.items.values() || [])].filter((it) => it?.kind === "pdf"),
@@ -9508,7 +9509,7 @@ function buildBoardView(onFail, {
     const size = clipCardSize(spec.pin.frac, spec.pageSize);
     const at = clearBeside(live, size);
     const made = await session.makeClipping?.({ pin: spec.pin, pageSize: spec.pageSize, x: at.x, y: at.y });
-    if (!disposed && made?.ok) ctl.select([made.uid]);
+    if (!disposed && made?.ok) { ctl.select([made.uid]); readPane?.refreshClips?.(); }
   };
   const showHighlightAsClipping = async (item) => {
     const hlUid = item?.target?.uid;
@@ -9522,13 +9523,13 @@ function buildBoardView(onFail, {
     const frac = fracOf(padRect(boundsOfRects(geo.rects)));
     const caption = String(item.highlight?.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
     await session.showAsClipping?.(item.uid, { hlUid, pin: { pdfUid, page: geo.page, frac, caption } });
-    if (!disposed) itemsR.repaintItems?.([item.uid]);
+    if (!disposed) { itemsR.repaintItems?.([item.uid]); readPane?.refreshClips?.(); }
   };
   const reshapeClipping = ({ cardUid, pinUid, spec, frac, face } = {}) => {
     const r = rects().get(cardUid);
     if (!r || !face) return;
     const size = reshapedCardSize(r, face, spec.frac, frac);
-    void session.reshapeClipping?.({ cardUid, pinUid, frac, w: size.w, h: size.h });
+    void Promise.resolve(session.reshapeClipping?.({ cardUid, pinUid, frac, w: size.w, h: size.h })).then(() => readPane?.refreshClips?.());
   };
   // Poster P2: text selected on a clipping is highlighted by Roam's writer in the reader, so it opens there.
   const highlightFromClipping = async ({ spec, bbox, text, pageSize } = {}) => {
@@ -9540,6 +9541,31 @@ function buildBoardView(onFail, {
     pane.open?.({ cardUid: item?.uid || "", blockUid, page: spec.page, source, title: item ? pdfDisplayTitle(item) : "" });
     await pane.highlightText?.({ page: spec.page, bbox, pageSize, text });
     if (!disposed) clippingsObj?.refresh(spec.pdfUid);
+  };
+  // Poster P2: the rectangles this board clips out of one PDF (the block, or any block of the same file).
+  const clipsOnBoard = (blockUid) => {
+    const out = [];
+    const urlOf = (uid) => pdfMacroUrl(host?.blockString?.(uid) || "");
+    const url = urlOf(blockUid);
+    for (const item of board()?.items.values() || []) {
+      if (item?.target?.kind !== "block") continue;
+      const clip = clippingOfString(host?.blockString?.(item.target.uid) || "");
+      if (clip && (clip.pdfUid === blockUid || (url && urlOf(clip.pdfUid) === url))) out.push({ page: clip.page, frac: clip.frac, cardUid: item.uid });
+    }
+    return out;
+  };
+  // A click on a clipping opens the reader at its page and flashes the rectangle.
+  const openClipping = (pinUid, event) => {
+    if (event?.shiftKey) return openPinFromChip(pinUid, event);
+    const region = parseRegion(host?.blockString?.(pinUid) || "");
+    if (!region) return false;
+    region.uid = pinUid;
+    const plan = pinOpenPlan(region);
+    if (!plan) return false;
+    if (boardPdfItem(plan.pdfUid)) return openPin(plan);
+    const pane = ensureReadPane();
+    pane.open?.({ cardUid: "", blockUid: plan.pdfUid, page: plan.page, frac: plan.frac, source: host?.blockString?.(plan.pdfUid) || "" });
+    return true;
   };
   const openHighlightInReader = async (item) => {
     if (!item || item.kind !== "highlight" || !item.target?.uid) return;

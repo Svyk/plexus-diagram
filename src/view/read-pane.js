@@ -21,7 +21,7 @@ import { chromeObstacles } from "./avoid.js";
 import { createDragGhost, dispatchDrop } from "./drag-ghost.js";
 import { renderEnginesPanel } from "./engines-panel.js";
 import { makeHighlight, selectionBarPlacement, selectionInReader } from "./make-highlight.js";
-import { paragraphRect } from "../model/clipping.js";
+import { highlightShapes, highlightsInClips, paragraphRect } from "../model/clipping.js";
 import { renderParseStatus } from "./parse-status.js";
 import { readShowParsed, writeShowParsed } from "./page-chips.js";
 import { openAskAI } from "./ask-ai.js";
@@ -198,6 +198,7 @@ export function createReadPane({
   onClose,
   onPlace,
   onClip,
+  clips: clipsOf = null,
   onNote,
   onAskHighlight,
   onHover,
@@ -262,6 +263,13 @@ export function createReadPane({
   const countNode = el("span", "pxd-read__count", hlBtn);
   countNode.textContent = "";
   countNode.hidden = true;
+  // Poster P2: only the highlights inside this board's clippings of the open PDF.
+  const boardBtn = el("button", "pxd-read__thisboard pxd-chrome", head);
+  boardBtn.type = "button";
+  boardBtn.textContent = "This board";
+  boardBtn.setAttribute("aria-label", "Show only highlights clipped on this board");
+  boardBtn.setAttribute("aria-pressed", "false");
+  boardBtn.hidden = true;
   const toolsBtn = el("button", "pxd-read__tools pxd-chrome", head);
   toolsBtn.type = "button";
   toolsBtn.textContent = "⚙";
@@ -668,6 +676,37 @@ export function createReadPane({
       return [];
     }
   };
+  let clipList = [];
+  let boardOnly = false;
+  let totalRows = 0;
+  // Read when the list refreshes, not on scroll: it walks the board's cards.
+  const readClips = () => {
+    try { clipList = (typeof clipsOf === "function" && openFlag ? clipsOf(current.blockUid) : []) || []; } catch { clipList = []; }
+    boardBtn.hidden = !clipList.length && !boardOnly;
+  };
+  // Outlines of the clipped regions on the pages Roam has drawn.
+  const paintClips = () => {
+    const pages = live.querySelectorAll?.(".page") || [];
+    for (const node of pages) {
+      for (const old of [...(node.querySelectorAll?.(".pxd-read__cliprect") || [])]) old.remove?.();
+      const n = Number(node.getAttribute?.("data-page-number"));
+      for (const clip of clipList) {
+        if (clip.page !== n) continue;
+        const rect = el("div", "pxd-read__cliprect", node);
+        rect.setAttribute("aria-hidden", "true");
+        rect.style.left = `${clip.frac[0] * 100}%`;
+        rect.style.top = `${clip.frac[1] * 100}%`;
+        rect.style.width = `${clip.frac[2] * 100}%`;
+        rect.style.height = `${clip.frac[3] * 100}%`;
+      }
+    }
+  };
+  const refreshClips = () => {
+    if (!openFlag) return;
+    readClips();
+    paintClips();
+    if (boardOnly) refreshList();
+  };
   const catalogRows = () => {
     const tree = treeOf();
     sourceByUid.clear();
@@ -682,6 +721,11 @@ export function createReadPane({
     }
     let rows = [];
     try { rows = highlightRows(tree, { placed: placedItems }); } catch { rows = []; }
+    totalRows = rows.length;
+    if (boardOnly) {
+      const keep = highlightsInClips(highlightShapes(tree), clipList);
+      rows = rows.filter((row) => keep.has(row.uid));
+    }
     catalog = sortRows(rows);
     return catalog;
   };
@@ -781,16 +825,18 @@ export function createReadPane({
   };
   let lastReportedHl = { cardUid: "", count: -1 };
   function refreshList() {
+    readClips();
+    paintClips();
     try { drawer?.refresh?.(); } catch { /* drawer */ }
     if (legacyKept && drawer !== legacyKept) {
       try { legacyKept.refresh(); } catch { /* list */ }
     }
     paintSelected();
     paintCount();
-    if (openFlag && current.cardUid && (lastReportedHl.cardUid !== current.cardUid || lastReportedHl.count !== catalog.length)) {
-      lastReportedHl = { cardUid: current.cardUid, count: catalog.length };
+    if (openFlag && current.cardUid && (lastReportedHl.cardUid !== current.cardUid || lastReportedHl.count !== totalRows)) {
+      lastReportedHl = { cardUid: current.cardUid, count: totalRows };
       try {
-        onHighlightsChange?.({ cardUid: current.cardUid, pageUid: current.pageUid, source: current.source, count: catalog.length });
+        onHighlightsChange?.({ cardUid: current.cardUid, pageUid: current.pageUid, source: current.source, count: totalRows });
       } catch { /* host */ }
     }
   }
@@ -1886,11 +1932,12 @@ export function createReadPane({
   const onReaderScroll = () => {
     if (barInfo) hideBar();
     const raf = clock().requestAnimationFrame;
-    if (typeof raf !== "function") { paintPill(); return; }
+    if (typeof raf !== "function") { paintPill(); paintClips(); return; }
     if (pillFrame) return;
     pillFrame = raf(() => {
       pillFrame = 0;
       paintPill();
+      if (clipList.length) paintClips();
     });
   };
   const onBarClick = (event) => {
@@ -2256,6 +2303,12 @@ export function createReadPane({
   listen(fitBtn, "click", (event) => { event.stopPropagation(); proxyPill("fit"); });
   listen(prevPageBtn, "click", (event) => { event.stopPropagation(); stepPage(-1); });
   listen(nextPageBtn, "click", (event) => { event.stopPropagation(); stepPage(1); });
+  listen(boardBtn, "click", (event) => {
+    event.stopPropagation();
+    boardOnly = !boardOnly;
+    boardBtn.setAttribute("aria-pressed", boardOnly ? "true" : "false");
+    refreshList();
+  });
   listen(searchBtn, "click", (event) => { event.stopPropagation(); proxyPill("search"); });
   listen(clipBtn, "click", (event) => { event.stopPropagation(); setRegionMode(!regionOn); });
   listen(live, "pointerdown", onClipDown, true);
@@ -2999,6 +3052,7 @@ export function createReadPane({
       attachReaderWatch();
       armSettle();
       armFit();
+      for (const ms of [300, 1200, 3000]) later(() => { if (openFlag) paintClips(); }, ms);
       const wanted = highlightUidOf(next);
       const frac = Array.isArray(next.frac) ? next.frac : null;
       if (jumping) {
@@ -3032,6 +3086,7 @@ export function createReadPane({
     },
     close,
     highlightText,
+    refreshClips,
     dispose() {
       close({ notify: false });
       endSplit();

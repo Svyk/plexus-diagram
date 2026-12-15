@@ -214,7 +214,7 @@ export function contentGroup(svg, id = "pxd-poster-content") {
 
 export const defsSvg = (group) => `<svg xmlns="http://www.w3.org/2000/svg" class="pxd-sheet-defs" width="0" height="0" style="position:absolute"><defs>${group}</defs></svg>`;
 
-const openSheet = (size, id) => `<svg xmlns="http://www.w3.org/2000/svg" class="pxd-sheet" data-sheet="${id}" width="${n2(size.w)}mm" height="${n2(size.h)}mm" viewBox="0 0 ${n2(size.w)} ${n2(size.h)}"><rect width="${n2(size.w)}" height="${n2(size.h)}" fill="#fff"/>`;
+const openSheet = (size, id) => `<svg xmlns="http://www.w3.org/2000/svg" class="pxd-print-sheet" data-sheet="${id}" width="${n2(size.w)}mm" height="${n2(size.h)}mm" viewBox="0 0 ${n2(size.w)} ${n2(size.h)}"><rect width="${n2(size.w)}" height="${n2(size.h)}" fill="#fff"/>`;
 
 // One sheet of a board poster: the slice `sheet.view` of the shared content inside the content box, the marks on top.
 export function boardSheetSvg(sheet, { id, content = "pxd-poster-content" }) {
@@ -243,7 +243,7 @@ export function printHtml(pages, { head = "", title = "Print" } = {}) {
     return `<div class="sheet" style="page:${names.get(size)};width:${n2(page.w)}mm;height:${n2(page.h)}mm">${page.svg}</div>`;
   }).join("");
   const first = pages[0] ? `@page{size:${n2(pages[0].w)}mm ${n2(pages[0].h)}mm;margin:0}` : "";
-  const css = `${first}${rules.join("")}html,body{margin:0;padding:0;background:#fff}.sheet{overflow:hidden;break-after:page;page-break-after:always}.sheet:last-child{break-after:auto;page-break-after:auto}.sheet svg.pxd-sheet{display:block}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}`;
+  const css = `${first}${rules.join("")}html,body{margin:0;padding:0;background:#fff}.sheet{overflow:hidden;break-after:page;page-break-after:always}.sheet:last-child{break-after:auto;page-break-after:auto}.sheet svg.pxd-print-sheet{display:block}*{-webkit-print-color-adjust:exact;print-color-adjust:exact}`;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${css}</style></head><body>${head}${body}</body></html>`;
 }
 

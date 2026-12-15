@@ -124,3 +124,40 @@ test("thirty clippings of one PDF cost one page lookup and one highlight read", 
     restore();
   }
 });
+
+test("a clipping waits for pdf.js and draws once Roam has loaded it", async () => {
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const doc = stub.document;
+    const make = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const node = make(tag);
+      if (tag === "canvas") node.getContext = () => ({ fillRect() {}, drawImage() {} });
+      return node;
+    };
+    let lib = null;
+    const page = { getViewport: () => ({ width: 600, height: 800 }), render: () => ({ promise: Promise.resolve() }) };
+    const clippings = createClippings({
+      doc,
+      host: { blockString: () => "{{[[pdf]]: http://x/y.pdf}}" },
+      getLib: () => lib,
+      bg: { run: (part) => { part(); return () => {}; } },
+    });
+    assert.equal(clippings.supports({ pdfUid: "pdf1" }), true);
+    const parent = doc.createElement("div");
+    doc.body.append(parent);
+    const face = clippings.mount(parent, { cardUid: "c", pinUid: "p", spec: { pdfUid: "pdf1", page: 2, frac: [0, 0, 0.5, 0.5], caption: "" } });
+    for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.match(parent.querySelector(".pxd-clip__note").textContent, /click to load/);
+    assert.equal(clippings.stats().renders, 0);
+    lib = { getDocument: () => ({ promise: Promise.resolve({ getPage: async () => page }) }) };
+    clippings.sharpen();
+    for (let i = 0; i < 12; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(clippings.stats().renders, 1);
+    face.destroy();
+    clippings.dispose();
+  } finally {
+    restore();
+  }
+});

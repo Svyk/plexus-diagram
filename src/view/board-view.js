@@ -2245,7 +2245,7 @@ function buildBoardView(onFail, {
   const clippings = () => (clippingsObj ||= createClippings({
     doc,
     host,
-    getLib: () => detectPdfjs(win)?.lib || null,
+    getLib: () => { const found = detectPdfjs(win); return found?.workerReady ? found.lib : null; },
     onOpen: (pinUid, event) => openClipping(pinUid, event),
     onReshape: (info) => reshapeClipping(info),
     onHighlight: (info) => { void highlightFromClipping(info); },

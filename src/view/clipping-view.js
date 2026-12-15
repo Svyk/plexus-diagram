@@ -53,9 +53,8 @@ export function createClippings({
   const drawable = (url) => Boolean(url) && (!isEncrypted(url) || (typeof host?.getFile === "function" && host?.canGetFile?.() !== false));
 
   function supports(spec) {
-    const lib = getLib();
-    if (!spec || !lib || typeof lib.getDocument !== "function") return false;
-    return drawable(pdfMacroUrl(sourceOf(spec.pdfUid)));
+    // pdf.js may not be loaded yet: the face waits for it, so it must not depend on it here.
+    return Boolean(spec) && drawable(pdfMacroUrl(sourceOf(spec.pdfUid)));
   }
 
   const openDoc = (url) => docs.acquire(url, async () => {
@@ -146,6 +145,7 @@ export function createClippings({
   };
   // A highlight just written may be the page's first: look for the page again.
   function refresh(pdfUid = "") {
+    retryWaiting();
     const seen = new Map();
     const read = new Set();
     for (const clip of clips) {
@@ -174,7 +174,35 @@ export function createClippings({
     clip.face.style.aspectRatio = String(clipAspect(image.pageSize, clip.spec.frac));
     clip.face.classList.add("pxd-clip--drawn");
   };
+  // Roam loads pdf.js only once a PDF has been shown. Until then the face says so and tries again, a few times
+  // on its own and whenever the camera settles or the reader changes; a click opens the reader, which loads it.
+  const RETRY_MS = [500, 1000, 2000, 4000, 8000, 16000];
+  const libReady = () => typeof getLib()?.getDocument === "function";
+  const stopWait = (clip) => {
+    if (clip.timer) win.clearTimeout?.(clip.timer);
+    clip.timer = 0;
+    clip.waiting = false;
+  };
+  const wait = (clip) => {
+    clip.waiting = true;
+    clip.note.textContent = `p. ${clip.spec.page} (click to load the PDF)`;
+    const ms = RETRY_MS[clip.tries];
+    if (ms === undefined || clip.timer || typeof win.setTimeout !== "function") return;
+    clip.tries += 1;
+    clip.timer = win.setTimeout(() => { clip.timer = 0; if (!clip.dead && clip.shown) schedule(clip); }, ms);
+  };
+  const retryWaiting = () => {
+    if (!libReady()) return;
+    for (const clip of clips) {
+      if (!clip.waiting || !clip.shown) continue;
+      stopWait(clip);
+      clip.note.textContent = `p. ${clip.spec.page}`;
+      schedule(clip);
+    }
+  };
   async function draw(clip) {
+    if (!libReady()) { wait(clip); return true; }
+    stopWait(clip);
     const url = pdfMacroUrl(sourceOf(clip.spec.pdfUid));
     if (!drawable(url)) return false;
     const step = renderStep(widthOf(clip), win.devicePixelRatio || 1);
@@ -232,13 +260,15 @@ export function createClippings({
     }
   };
   let job = null;
+  let jobPending = false;
   const schedule = (clip) => {
     if (clip.dead || clip.queued) return;
     clip.queued = true;
     queue.push(clip);
-    if (job) return;
+    if (jobPending) return;
+    jobPending = true;
     job = budget().run(() => {
-      job = null;
+      jobPending = false;
       const seen = new Map();
       for (const c of clips) if (c.shown && !c.dead && !c.page) findPage(c, seen);
       pump();
@@ -247,6 +277,7 @@ export function createClippings({
   };
   // Zoom settled: draw again any face on screen that now needs more pixels.
   function sharpen() {
+    retryWaiting();
     for (const clip of clips) {
       if (clip.shown && clip.step && renderStep(widthOf(clip), win.devicePixelRatio || 1) > clip.step) schedule(clip);
     }
@@ -389,7 +420,7 @@ export function createClippings({
     markBtn.hidden = true;
     const clip = {
       cardUid, pinUid, spec, face, canvas, marks, text, ghost, note, textBtn, markBtn,
-      page: null, markKey: "", step: 0, shown: false, queued: false, dead: false, textOn: false, picked: null, pageSize: null, drag: null,
+      page: null, markKey: "", waiting: false, tries: 0, timer: 0, step: 0, shown: false, queued: false, dead: false, textOn: false, picked: null, pageSize: null, drag: null,
     };
     for (const edge of EDGES) {
       const handle = el("div", `pxd-clip__handle pxd-clip__handle--${edge}`, face);
@@ -445,6 +476,7 @@ export function createClippings({
         if (clip.dead) return;
         clip.dead = true;
         clip.drag?.();
+        stopWait(clip);
         try { observer?.disconnect(); } catch { /* gone */ }
         leavePage(clip);
         clips.delete(clip);
@@ -464,8 +496,9 @@ export function createClippings({
       disposed = true;
       job?.();
       job = null;
+      jobPending = false;
       queue.length = 0;
-      for (const clip of [...clips]) { clip.dead = true; clip.drag?.(); leavePage(clip); }
+      for (const clip of [...clips]) { clip.dead = true; clip.drag?.(); stopWait(clip); leavePage(clip); }
       clips.clear();
       images.clear();
       docs.clear();

@@ -752,7 +752,7 @@ export function pdfWriteOps({ tree, pageUid, authorTitle, dateTitle, pageAttrs, 
       if (!position) continue;
       const uid = highlight(position, h.text, h.colour);
       if (!uid) continue;
-      landing.push({ uid, fp: h.fp });
+      for (const fp of Array.isArray(h.fps) && h.fps.length ? h.fps : [h.fp]) if (fp) landing.push({ uid, fp });
       for (const n of h.notes || []) {
         const child = generateUid();
         ops.push({ type: "create", parentUid: uid, uid: child, string: String(n.text).slice(0, 2000), order: "last" });
@@ -860,8 +860,67 @@ export function textInBox(items, view, box) {
   return lines.map((l) => l.parts.sort((p, q) => p.x - q.x).map((p) => p.str).join(" ")).join(" ").replace(/\s+/g, " ").trim();
 }
 
+// A band drawn a little high or low covers only part of a text line, so the line's middle can sit just outside it.
+// With nothing under the middle, the line the box covers most (at least TEXT_COVER of its height) is read instead.
+export const TEXT_COVER = 0.3;
+function coveredLine(items, view, box) {
+  const t = view.transform;
+  const at = (x, y) => [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]];
+  let best = null;
+  for (const it of items || []) {
+    const m = it?.transform;
+    if (typeof it?.str !== "string" || !it.str.trim() || !Array.isArray(m) || m.length < 6) continue;
+    const [ax, ay] = at(m[4], m[5]);
+    const [bx, by] = at(m[4] + (Number(it.width) || 0), m[5] + (Number(it.height) || 0));
+    const top = Math.min(ay, by) / view.height;
+    const bottom = Math.max(ay, by) / view.height;
+    if (Math.max(ax, bx) / view.width < box.x1 || Math.min(ax, bx) / view.width > box.x2 || !(bottom > top)) continue;
+    const cover = (Math.min(bottom, box.y2) - Math.max(top, box.y1)) / (bottom - top);
+    if (cover >= TEXT_COVER && (!best || cover > best.cover)) best = { cover, mid: (top + bottom) / 2 };
+  }
+  return best ? { ...box, y1: Math.min(box.y1, best.mid - 1e-4), y2: Math.max(box.y2, best.mid + 1e-4) } : null;
+}
+
 // The text under several rects (a highlight over two lines), joined.
-export const textInRects = (items, view, rects) => (rects || []).map((r) => textInBox(items, view, r)).filter(Boolean).join(" ");
+export const textInRects = (items, view, rects) => (rects || []).map((r) => {
+  const text = textInBox(items, view, r);
+  if (text || !Array.isArray(view?.transform) || view.transform.length !== 6 || !(view.width > 0) || !(view.height > 0) || !r) return text;
+  const line = coveredLine(items, view, r);
+  return line ? textInBox(items, view, line) : "";
+}).filter(Boolean).join(" ");
+
+// Same-colour highlight bands that touch or overlap (vertical gap at most `gap`, page fraction) and share some x
+// become one highlight before they are written: the core can split one band into a sliver and the band. Each rect of
+// a merged highlight is the union of the touching rects; the fingerprints and notes of both are kept.
+export function mergeBands(highlights, gap = 0) {
+  const list = (highlights || []).map((h) => ({ ...h, rects: (h.rects || []).map((r) => ({ ...r })), fps: h.fps || (h.fp ? [h.fp] : []), notes: [...(h.notes || [])] }));
+  const touch = (a, b) => Math.min(a.x2, b.x2) > Math.max(a.x1, b.x1) && Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2) <= gap;
+  const meets = (a, b) => !a.other && !b.other && a.colour === b.colour && (a.pdfUid || "") === (b.pdfUid || "") && (a.page ?? 0) === (b.page ?? 0)
+    && a.rects.some((r) => b.rects.some((q) => touch(r, q)));
+  let merged = true;
+  while (merged) {
+    merged = false;
+    for (let i = 0; i < list.length && !merged; i += 1) {
+      for (let j = i + 1; j < list.length && !merged; j += 1) {
+        const a = list[i];
+        const b = list[j];
+        if (!meets(a, b)) continue;
+        const rects = [...a.rects];
+        for (const q of b.rects) {
+          const k = rects.findIndex((r) => touch(r, q));
+          if (k < 0) { rects.push(q); continue; }
+          const r = rects[k];
+          rects[k] = { x1: Math.min(r.x1, q.x1), y1: Math.min(r.y1, q.y1), x2: Math.max(r.x2, q.x2), y2: Math.max(r.y2, q.y2) };
+        }
+        rects.sort((p, q) => p.y1 - q.y1 || p.x1 - q.x1);
+        list[i] = { ...a, rects, fps: [...a.fps, ...b.fps], notes: [...a.notes, ...b.notes] };
+        list.splice(j, 1);
+        merged = true;
+      }
+    }
+  }
+  return list;
+}
 
 // ---- the sheet ----
 

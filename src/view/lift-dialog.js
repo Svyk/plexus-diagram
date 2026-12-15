@@ -16,13 +16,15 @@ import { dailyTitle } from "../model/journal.js";
 import {
   FOREIGN_TEXT, INK_LAYER, NOTE_LAYER, NO_SHEETS_TEXT, RAW_LAYER, GUESS_NOTE, cleanFingerprints, noteString, couldNotLineUp, knownSheetIds, lookupSheet,
   liftInkItem, marksOf, noteCropBox, overlayShapes, pdfWriteOps, pickOptions, planBoardLift, planCounts, planPdfLift,
-  separateOptionsFor, sheetLabel, sheetSizes, standingFingerprints, textInRects,
+  mergeBands, separateOptionsFor, sheetLabel, sheetSizes, standingFingerprints, textInRects,
 } from "../model/lift-apply.js";
 import { liftedHighlightRows } from "../model/hl-rules.js";
 import { cropPhoto, decodePhoto, isLiftError, liftError, rasterSvg, SHEET_NOT_DRAWN } from "../host/lift-photo.js";
 import { markFloat } from "./float-surface.js";
 
 const NOTE_TEXT_MAX = 2000;
+// One millimetre in PDF points.
+const MM_PT = 72 / 25.4;
 const STALE = "stale";
 const STOP = "stop";
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -663,12 +665,15 @@ export function openLift(ctx) {
     const pageUid = ctx.pdfPageUid?.(pdfUid) || "";
     if (!pageUid) return { ok: false, reason: "no-page" };
     const out = [];
+    // Bands within 1 mm of each other on paper are one highlight: a PDF sheet's page box gives the scale.
+    const box = state.record?.kind === "pdf" ? state.record.box : null;
     for (const entry of pages) {
       const text = await ctx.pageText?.(pdfUid, entry.page);
       if (!text?.width || !text?.height) return { ok: false, reason: "page", page: entry.page };
+      const gap = box?.h > 0 ? 1 / box.h : MM_PT / text.height;
       out.push({
         page: { pageNumber: entry.page, width: text.width, height: text.height },
-        highlights: entry.highlights.map((h) => ({ ...h, text: textInRects(text.items, text, h.rects) })),
+        highlights: mergeBands(entry.highlights, gap).map((h) => ({ ...h, text: textInRects(text.items, text, h.rects) })),
         penNotes: entry.penNotes,
         textNotes: entry.textNotes,
       });

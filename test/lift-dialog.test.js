@@ -373,3 +373,19 @@ test("the Other toggle starts off; on, the filled regions show over the photo an
     assert.equal(band.lift.fp[0].k, "o");
   } finally { restore(); }
 });
+
+test("a note with nothing typed lands as a card with one empty line per handwriting row", async () => {
+  const env = await setup();
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const rows = [0.03, 0.05, 0.07, 0.09].map((y) => ({ x: 0.05, y, w: 0.2, h: 0.015 }));
+    const marks = [{ id: "m1", kind: "note", color: "#202020", box: { x: 0.05, y: 0.03, w: 0.2, h: 0.08 }, strokes: [0], highlights: [], lines: [], rows }];
+    const run = start(env, stub, { lift: fakeLift({ marks }) });
+    await run.ready;
+    await run.apply();
+    const note = [...env.session.board.items.values()].find((i) => i.lift?.layer === "note");
+    assert.ok(note, "a note card landed");
+    assert.equal(env.host.blockString(note.uid), "\n\n\n", "four lines");
+  } finally { restore(); }
+});

@@ -14,7 +14,7 @@ import { clippingOfString } from "../model/clipping.js";
 import { normalizeInkItem, INK_STRING } from "../model/ink.js";
 import { dailyTitle } from "../model/journal.js";
 import {
-  FOREIGN_TEXT, INK_LAYER, NOTE_LAYER, NO_SHEETS_TEXT, RAW_LAYER, GUESS_NOTE, cleanFingerprints, couldNotLineUp, knownSheetIds, lookupSheet,
+  FOREIGN_TEXT, INK_LAYER, NOTE_LAYER, NO_SHEETS_TEXT, RAW_LAYER, GUESS_NOTE, cleanFingerprints, noteString, couldNotLineUp, knownSheetIds, lookupSheet,
   marksOf, noteCropBox, overlayShapes, pdfWriteOps, pickOptions, planBoardLift, planCounts, planPdfLift,
   separateOptionsFor, sheetLabel, sheetSizes, standingFingerprints, textInRects,
 } from "../model/lift-apply.js";
@@ -612,7 +612,7 @@ export function openLift(ctx) {
       const r = n.rect;
       const w = Math.max(160, r.w);
       const h = Math.max(60, r.h);
-      spec.items.push({ key: n.key, string: n.text.slice(0, NOTE_TEXT_MAX), rect: { x: r.x, y: r.y, w, h }, layout: { type: "text", look: "sticky" }, lift: { sheet: record.uid, layer: NOTE_LAYER, fp: [n.fp] } });
+      spec.items.push({ key: n.key, string: noteString(n).slice(0, NOTE_TEXT_MAX), rect: { x: r.x, y: r.y, w, h }, layout: { type: "text", look: "sticky" }, lift: { sheet: record.uid, layer: NOTE_LAYER, fp: [n.fp] } });
     }
     for (const e of plan.edges) spec.edges.push({ from: e.from, to: e.to, lift: { sheet: record.uid, layer: "edge", fp: [e.fp] } });
   }

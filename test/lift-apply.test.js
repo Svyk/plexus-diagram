@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  FOREIGN_TEXT, LIFT_CAP, NO_CODE_TEXT, NO_RECORD_TEXT, alreadyLifted, annotColorOf, boardInkColor, boxIou,
+  FOREIGN_TEXT, LIFT_CAP, NO_CODE_TEXT, noteString, NO_RECORD_TEXT, alreadyLifted, annotColorOf, boardInkColor, boxIou,
   clipFor, couldNotLineUp, fingerprintOf, isLifted, lookupSheet, marksOf, nextLifted, pdfWriteOps, planBoardLift,
   planCounts, planPdfLift, positionOfRects, separateOptionsFor, sheetSizes, standingFingerprints, textInBox,
 } from "../src/model/lift-apply.js";
@@ -249,4 +249,20 @@ test("pen width: a mark's own width (sheet mm) sets the ink item's width in worl
   const two = planBoardLift({ record: RECORD, result: result({ strokes, marks: [mark("p1", 0, 0.8), mark("p2", 1, 1.6)] }) });
   assert.equal(two.ink.length, 1);
   assert.equal(two.ink[0].width, 8, "the median of the strokes' widths (4 and 8)");
+});
+
+test("note rows: a note with nothing typed becomes a card with one empty line per handwriting row; its ink stays visible", () => {
+  const row = (y) => ({ x: 0.1, y, w: 0.3, h: 0.04 });
+  const note = (over = {}) => ({ id: "n1", kind: "note", color: "#202020", box: { x: 0.1, y: 0.1, w: 0.3, h: 0.14 }, strokes: [0], highlights: [], lines: [], rows: [row(0.1), row(0.15), row(0.2)], ...over });
+  const res = (n) => result({ strokes: [stroke(20, 10, 60, 12)], marks: [n] });
+  const plan = planBoardLift({ record: RECORD, result: res(note()) });
+  assert.equal(plan.notes.length, 1);
+  assert.equal(plan.notes[0].lines, 3);
+  assert.equal(noteString(plan.notes[0]), "\n\n", "three lines, all empty");
+  assert.equal(plan.ink.some((g) => g.layer === "ink"), true, "the handwriting is not hidden");
+  assert.equal(plan.ink.some((g) => g.layer === "raw"), false);
+  const typed = planBoardLift({ record: RECORD, result: res(note()), texts: new Map([["n1", "call Lori"]]) });
+  assert.equal(noteString(typed.notes[0]), "call Lori");
+  const noRows = planBoardLift({ record: RECORD, result: res(note({ rows: [] })) });
+  assert.equal(noRows.notes.length, 0, "no rows, no card: the note stays ink");
 });

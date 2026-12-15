@@ -16,6 +16,10 @@ export const LIFT_CAP = 4000;
 export const FINGERPRINT_IOU = 0.6;
 // Writes one Apply may make (Roam's undo holds 50 changes; the record and the kept photo need two of them).
 export const LIFT_WRITE_CAP = 40;
+// A note card made with nothing typed gets one empty line per handwriting row, at most this many.
+export const NOTE_LINES_MAX = 30;
+// The text of a planned note: what was typed, or one empty line per handwriting row.
+export const noteString = (n) => (n?.text ? String(n.text) : "\n".repeat(Math.max(0, (Number(n?.lines) || 1) - 1)));
 export const CLIP_OVERLAP = 0.5;
 // Marks closer than this (mm) on the paper go into one ink item or one pen note.
 export const CLUSTER_MM = 8;
@@ -371,7 +375,17 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
   for (const m of marks) {
     if (m.kind !== "note" || !fresh(m)) continue;
     const text = String(texts.get(m.id) ?? "").trim();
-    if (!text) { inkOf(m, INK_LAYER); continue; }
+    if (!text) {
+      // Nothing typed: the handwriting stays as visible ink. A note with handwriting rows also gets a card with that
+      // many (empty) lines, so it is the right height for the text to be typed into.
+      const lines = Math.min(NOTE_LINES_MAX, Array.isArray(m.rows) ? m.rows.length : 0);
+      if (lines > 0 && !m.anchor) {
+        plan.notes.push({ key: `note:${m.id}`, markId: m.id, text: "", lines, rect: worldOf(m), fp: fpOf(m) });
+        byId.set(m.id, { key: `note:${m.id}` });
+      }
+      inkOf(m, INK_LAYER);
+      continue;
+    }
     const anchor = m.anchor ? byId.get(m.anchor)?.highlight : null;
     if (anchor) anchor.notes.push({ markId: m.id, text, fp: fpOf(m) });
     else {

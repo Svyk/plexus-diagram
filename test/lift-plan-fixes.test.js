@@ -1,0 +1,33 @@
+// Poster round F1: the lift planner's review fixes. Fingerprints match a mark found again a fraction of a millimetre
+// off (LA-7); bands keep their own height (LA-4); no stroke is dropped by an ink cap (LA-5); a note card made for
+// nothing typed and its ink are written together or not at all (LA-6).
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { fingerprintOf, isLifted, planBoardLift, planCounts, planPdfLift } from "../src/model/lift-apply.js";
+import { normalizeInkItem } from "../src/model/ink.js";
+import { cleanStrokes } from "../src/model/pdf-annotate.js";
+
+const SHEET = { w: 200, h: 100 };
+// A board record whose paper covers world (0, 0)-(1000, 500): 5 world units per mm.
+const RECORD = { uid: "rec1", id: 7, kind: "board", paper: "letter", w: 200, h: 100, rect: { x: 0, y: 0, w: 1000, h: 500 } };
+const PDF_RECORD = { uid: "r", box: { x: 0, y: 0, w: 200, h: 100 }, page: { pageIndex: 0 } };
+const stroke = (x0, y0, x1, y1, color = "#202020") => ({ points: [{ x: x0, y: y0, p: 0.5 }, { x: x1, y: y1, p: 0.5 }], width: 0.5, color });
+// A zigzag pen stroke (sheet mm) that simplification keeps point for point.
+const zigzag = (x0, y0, n) => ({ points: Array.from({ length: n }, (_, j) => ({ x: x0 + j * 0.05, y: y0 + (j % 2) * 0.6, p: 0.5 })), width: 0.5, color: "#202020" });
+const result = (over = {}) => ({ ok: true, reason: "", sheet: SHEET, strokes: [], highlights: [], ...over });
+
+test("LA-7: an underline or side bar found again 0.1 mm off is already lifted; one a line below is not", () => {
+  const was = fingerprintOf("underline", [40.1, 100.2, 80, 0.6]);
+  assert.equal(isLifted([was], fingerprintOf("underline", [40.2, 100.3, 80, 0.6])), true);
+  const bar = fingerprintOf("sidebar", [10.2, 50, 0.6, 40]);
+  assert.equal(isLifted([bar], fingerprintOf("sidebar", [10.3, 50.1, 0.6, 40])), true);
+  assert.equal(isLifted([was], fingerprintOf("underline", [40.1, 105.2, 80, 0.6])), false, "the next line is a new underline");
+  assert.equal(isLifted([was], fingerprintOf("highlight", [40.2, 100.3, 80, 0.6])), false, "another kind never matches");
+  // The PDF plan: the second photo's underline is listed as already lifted and nothing is written for it.
+  const mark = { id: "u1", kind: "underline", color: "red", box: { x: 40.2 / 200, y: 50.3 / 100, w: 80 / 200, h: 0.6 / 100 }, strokes: [], highlights: [], lines: [] };
+  const plan = planPdfLift({ record: PDF_RECORD, result: result({ marks: [mark] }), existing: [fingerprintOf("underline", [40.1, 50.2, 80, 0.6])] });
+  assert.deepEqual(plan.already, ["u1"]);
+  assert.equal(plan.highlights.length, 0);
+});
+

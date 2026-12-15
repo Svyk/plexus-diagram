@@ -64,7 +64,12 @@ export function cleanFingerprints(list) {
   return out;
 }
 
-export const isLifted = (existing, fp) => existing.some((e) => e.k === fp.k && boxIou(e.b, fp.b) >= FINGERPRINT_IOU);
+// Two boxes whose every edge lies within this (mm) are the same mark: a thin underline or side bar found again 0.1 mm
+// off rounds to the next half millimetre and then shares no area at all.
+export const FINGERPRINT_NEAR_MM = 1;
+const nearBox = (a, b) => Math.abs(a[0] - b[0]) <= FINGERPRINT_NEAR_MM && Math.abs(a[1] - b[1]) <= FINGERPRINT_NEAR_MM
+  && Math.abs(a[0] + a[2] - b[0] - b[2]) <= FINGERPRINT_NEAR_MM && Math.abs(a[1] + a[3] - b[1] - b[3]) <= FINGERPRINT_NEAR_MM;
+export const isLifted = (existing, fp) => existing.some((e) => e.k === fp.k && (nearBox(e.b, fp.b) || boxIou(e.b, fp.b) >= FINGERPRINT_IOU));
 
 // The fingerprints still standing for one sheet: every board item or edge whose `plexus.lift.sheet` is the record
 // (its own fp or fps), and every `lifted` entry of the record whose block still exists. Undo or delete makes a mark

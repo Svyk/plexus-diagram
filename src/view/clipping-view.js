@@ -338,6 +338,28 @@ export function createClippings({
     }
   }
 
+  // Poster P4: one page's size at scale 1 and its text items, for the words under a lifted highlight:
+  // { width, height, transform, items } or null. Writes and watches nothing.
+  async function pageText(pdfUid, pageNumber, { waitMs = 0 } = {}) {
+    for (let waited = 0; !libReady(); waited += 250) {
+      if (disposed || waited >= waitMs) return null;
+      await new Promise((resolve) => win.setTimeout(resolve, 250));
+    }
+    const url = pdfMacroUrl(sourceOf(pdfUid));
+    if (disposed || !drawable(url)) return null;
+    const lease = await openDoc(url);
+    if (!lease) return null;
+    try {
+      const page = await lease.doc.getPage(pageNumber);
+      const view = page.getViewport({ scale: 1 });
+      let items = [];
+      try { items = (await page.getTextContent())?.items || []; } catch { items = []; }
+      return { width: view.width, height: view.height, transform: Array.from(view.transform || []), items };
+    } finally {
+      lease.release();
+    }
+  }
+
   async function pageCount(pdfUid, { waitMs = 0 } = {}) {
     for (let waited = 0; !libReady(); waited += 250) {
       if (disposed || waited >= waitMs) return 0;
@@ -598,6 +620,7 @@ export function createClippings({
     supports,
     renderImage,
     pageCount,
+    pageText,
     mount,
     refresh,
     refreshPage,

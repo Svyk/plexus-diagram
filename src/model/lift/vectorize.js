@@ -4,7 +4,7 @@
 //
 // Pen: Zhang-Suen thinning, the skeleton traced into polylines between ends and junctions, short spurs pruned, and
 // the stroke width at each point read from a distance transform and mapped to pressure the way ink.js draws it
-// (radius = width / 2 * (0.4 + 1.2 p)).
+// (radius = width / 2 * (0.4 + 1.2 p)). Pieces of one line are joined after (joinStrokes).
 
 import { components, distanceSquared } from "./raster.js";
 import { simplifyStroke } from "./shared.js";
@@ -173,7 +173,7 @@ function endDirection(pix, w, atStart, reach) {
 
 // Join paths through crossings: at each junction cluster, pair the ends that continue each other most straight
 // (outward directions within 60 degrees of opposite), then chain the pairs into longer paths.
-function joinPaths(paths, w, dist) {
+function joinPaths(paths, w, dist, bridgeMax = 0) {
   // A crossing of two thick strokes thins to two junctions and a short bridge: fold the bridge into one crossing.
   const root = new Map();
   const find = (j) => {
@@ -229,6 +229,56 @@ function joinPaths(paths, w, dist) {
       link.set(ka, kb);
       link.set(kb, ka);
     }
+    // Two strokes touching (L5-3): four ends where no straight pair, or one, was found. The touch of a wave's crest
+    // against the line beside it leaves one pair straight and the other stroke turning; two waves touching at their
+    // troughs leave two V turns. The ends left join in the pairing where no pair leaves side by side (dot 0.9 or more:
+    // the two arms of one side), the least turning first.
+    if (list.length === 4 && taken.size < 4) {
+      const left = list.filter((e) => !taken.has(key(e.idx, e.atStart)));
+      const dot = (a, b) => a.dir[0] * b.dir[0] + a.dir[1] * b.dir[1];
+      const ok = (a, b) => a.idx !== b.idx && dot(a, b) < 0.9;
+      let best = null;
+      const options = left.length === 2 ? [[[left[0], left[1]]]] : [[[left[0], left[1]], [left[2], left[3]]], [[left[0], left[2]], [left[1], left[3]]], [[left[0], left[3]], [left[1], left[2]]]];
+      for (const pairsOf of options) {
+        if (!pairsOf.every(([a, b]) => ok(a, b))) continue;
+        if (pairsOf.length === 2 && pairsOf[0][0].idx === pairsOf[1][0].idx && pairsOf[0][1].idx === pairsOf[1][1].idx) continue;
+        const cost = pairsOf.reduce((t, [a, b]) => t + dot(a, b), 0);
+        if (!best || cost < best.cost) best = { pairsOf, cost };
+      }
+      if (best) for (const [a, b] of best.pairsOf) {
+        const ka = key(a.idx, a.atStart);
+        const kb = key(b.idx, b.atStart);
+        link.set(ka, kb);
+        link.set(kb, ka);
+      }
+    }
+  }
+  // Two strokes running together for a stretch (L5-3: a line traced twice, a crest touching the slope beside it) thin
+  // to two three-way junctions and a bridge between them, thicker than the strokes coming in. The stroke that runs on
+  // through the bridge took it above; the two ends left, one at each junction, are the other stroke on either side of
+  // the touch and continue each other across it.
+  if (bridgeMax > 0) {
+    const rMed = (p) => {
+      const r = p.pix.map((i) => Math.sqrt(dist[i])).sort((x, y) => x - y);
+      return r[r.length >> 1] || 0;
+    };
+    paths.forEach((p, idx) => {
+      if (!p.ja || !p.jb || p.ja === p.jb || p.pix.length > bridgeMax) return;
+      const la = ends.get(p.ja);
+      const lb = ends.get(p.jb);
+      if (!la || !lb || la.length !== 3 || lb.length !== 3) return;
+      const others = [...la, ...lb].filter((e) => e.idx !== idx);
+      if (others.length !== 4) return;
+      const rb = rMed(p);
+      if (!others.every((e) => rb >= 1.25 * rMed(paths[e.idx]))) return;
+      const fa = la.filter((e) => e.idx !== idx && !link.has(key(e.idx, e.atStart)));
+      const fb = lb.filter((e) => e.idx !== idx && !link.has(key(e.idx, e.atStart)));
+      if (fa.length !== 1 || fb.length !== 1 || fa[0].idx === fb[0].idx) return;
+      const ka = key(fa[0].idx, fa[0].atStart);
+      const kb = key(fb[0].idx, fb[0].atStart);
+      link.set(ka, kb);
+      link.set(kb, ka);
+    });
   }
   const done = new Uint8Array(paths.length);
   const out = [];
@@ -266,7 +316,8 @@ function joinPaths(paths, w, dist) {
 const hex2 = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0");
 
 // Pen mask to strokes in sheet units. opts.scale = raster pixels per sheet unit; opts.colors = an RGBA image of the
-// same size (the ink layer) to colour each stroke; opts.tolerance for simplifyStroke (sheet units).
+// same size (the ink layer) to colour each stroke; opts.tolerance for simplifyStroke (sheet units); opts.join, the
+// options of joinStrokes, or false to keep the pieces as traced.
 export function vectorizePen(mask, w, h, opts = {}) {
   const scale = opts.scale || 8;
   const tolerance = opts.tolerance ?? 0.75 / scale;
@@ -287,7 +338,7 @@ export function vectorizePen(mask, w, h, opts = {}) {
     sk = thin(sk, w, h);
     paths = trace(sk, w, h);
   }
-  paths = joinPaths(paths, w, dist);
+  paths = joinPaths(paths, w, dist, 2.5 * scale);
   const colors = opts.colors;
   const strokes = [];
   for (const p of paths) {
@@ -334,7 +385,135 @@ export function vectorizePen(mask, w, h, opts = {}) {
     }
     strokes.push({ points: points.length > 2 ? simplifyStroke(points, tolerance) : points, width, color });
   }
-  return strokes;
+  if (opts.join === false) return strokes;
+  return joinStrokes(strokes, { ...(opts.join || {}), unit: 1 / scale });
+}
+
+const strokeLength = (pts) => {
+  let t = 0;
+  for (let k = 1; k < pts.length; k += 1) t += Math.hypot(pts[k].x - pts[k - 1].x, pts[k].y - pts[k - 1].y);
+  return t;
+};
+function segmentDistance(p, a, b) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const l = dx * dx + dy * dy;
+  const t = l ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l)) : 0;
+  return Math.hypot(p.x - a.x - t * dx, p.y - a.y - t * dy);
+}
+const parseHex = (c) => {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(c || "");
+  return m ? [parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)] : null;
+};
+
+// Join vectorised pieces of one pen line (L5-3): hosts dedupe a re-lift by stroke boxes, so a line must not come back
+// in pieces that split differently each time. Strokes in sheet units. Two piece ends join when they are within
+// opts.gapMm (1.5) and run on into each other: their outward directions (over the last opts.reachMm, 1, of each)
+// within opts.angleDeg (35) of opposite and, past opts.unit (a raster pixel), each within angleDeg of the gap between
+// them; the closest and straightest first, each end once, no ring closed. A crossing's or a T's pieces meet at an angle
+// and stay apart. Then a speck no longer than it is wide, lying on another stroke (within half that one's width),
+// is dropped: a spur of that stroke's ink. Colours of near colour only (RGB distance under 90). Returns new strokes in
+// the order of each chain's first piece; widths length-weighted, colour of the longest piece.
+export function joinStrokes(strokes, opts = {}) {
+  const gap = opts.gapMm ?? 1.5;
+  const cosMax = Math.cos(((opts.angleDeg ?? 35) * Math.PI) / 180);
+  const reach = opts.reachMm ?? 1;
+  const unit = opts.unit ?? 0.1;
+  const n = strokes.length;
+  const lens = strokes.map((s) => strokeLength(s.points || []));
+  const rgbs = strokes.map((s) => parseHex(s.color));
+  const outward = (pts, atStart) => {
+    const seq = atStart ? pts : [...pts].reverse();
+    const a = seq[0];
+    let b = a;
+    for (const q of seq) { b = q; if (Math.hypot(q.x - a.x, q.y - a.y) >= reach) break; }
+    const dx = a.x - b.x, dy = a.y - b.y;
+    const l = Math.hypot(dx, dy);
+    return l ? { x: dx / l, y: dy / l } : null;
+  };
+  const ends = [];
+  strokes.forEach((s, i) => {
+    const pts = s.points || [];
+    if (pts.length < 2 || lens[i] < 0.5) return;
+    for (const atStart of [true, false]) {
+      const dir = outward(pts, atStart);
+      if (dir) ends.push({ i, atStart, p: atStart ? pts[0] : pts[pts.length - 1], dir });
+    }
+  });
+  const cands = [];
+  for (let a = 0; a < ends.length; a += 1) for (let b = a + 1; b < ends.length; b += 1) {
+    const A = ends[a], B = ends[b];
+    if (A.i === B.i) continue;
+    const ca = rgbs[A.i], cb = rgbs[B.i];
+    if (ca && cb && (ca[0] - cb[0]) ** 2 + (ca[1] - cb[1]) ** 2 + (ca[2] - cb[2]) ** 2 > 90 * 90) continue;
+    const dx = B.p.x - A.p.x, dy = B.p.y - A.p.y;
+    const g = Math.hypot(dx, dy);
+    if (g > gap) continue;
+    const opp = -(A.dir.x * B.dir.x + A.dir.y * B.dir.y);
+    if (opp < cosMax) continue;
+    if (g > unit && ((dx * A.dir.x + dy * A.dir.y) / g < cosMax || -(dx * B.dir.x + dy * B.dir.y) / g < cosMax)) continue;
+    cands.push({ A, B, cost: g / gap + (1 - opp) });
+  }
+  cands.sort((p, q) => p.cost - q.cost || p.A.i - q.A.i || p.B.i - q.B.i);
+  const parent = strokes.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const link = new Map();
+  const key = (i, atStart) => i * 2 + (atStart ? 0 : 1);
+  for (const { A, B } of cands) {
+    const ka = key(A.i, A.atStart), kb = key(B.i, B.atStart);
+    if (link.has(ka) || link.has(kb) || find(A.i) === find(B.i)) continue;
+    link.set(ka, kb);
+    link.set(kb, ka);
+    parent[find(A.i)] = find(B.i);
+  }
+  const done = new Uint8Array(n);
+  const out = [];
+  const chain = (start) => {
+    // Walk from the end of `start` that has no link: chains are open (no ring is closed), each starts at a head.
+    let cur = start;
+    let fromStart = !link.has(key(start, true));
+    const parts = [];
+    for (;;) {
+      done[cur] = 1;
+      parts.push({ i: cur, fwd: fromStart });
+      const next = link.get(key(cur, !fromStart));
+      if (next === undefined) break;
+      cur = next >> 1;
+      fromStart = (next & 1) === 0;
+      if (done[cur]) break;
+    }
+    return parts;
+  };
+  for (let i = 0; i < n; i += 1) {
+    if (done[i] || (link.has(key(i, true)) && link.has(key(i, false)))) continue;
+    const parts = chain(i);
+    if (parts.length === 1) { out.push(strokes[i]); continue; }
+    const points = [];
+    let wsum = 0, lsum = 0, longest = parts[0].i;
+    for (const { i: k, fwd } of parts) {
+      const pts = fwd ? strokes[k].points : [...strokes[k].points].reverse();
+      for (const q of pts) points.push(q);
+      wsum += (strokes[k].width || 0) * lens[k];
+      lsum += lens[k];
+      if (lens[k] > lens[longest]) longest = k;
+    }
+    out.push({ points, width: lsum ? wsum / lsum : strokes[longest].width, color: strokes[longest].color });
+  }
+  // Specks on another stroke's ink.
+  const olens = out.map((s) => strokeLength(s.points || []));
+  return out.filter((s, i) => {
+    if (olens[i] > Math.max(s.width || 0, unit)) return true;
+    for (let j = 0; j < out.length; j += 1) {
+      if (j === i || olens[j] <= olens[i]) continue;
+      const o = out[j].points || [];
+      const lim = (out[j].width || 0) / 2;
+      const on = (s.points || []).every((p) => {
+        for (let k = 0; k + 1 < o.length; k += 1) if (segmentDistance(p, o[k], o[k + 1]) <= lim) return true;
+        return o.length === 1 && Math.hypot(p.x - o[0].x, p.y - o[0].y) <= lim;
+      });
+      if (on) return false;
+    }
+    return true;
+  });
 }
 
 // Text line bands of the original (rows holding print), as [{ y0, y1 }] in raster pixels, top to bottom.

@@ -114,6 +114,98 @@ function rectMask(rects, w, h) {
   return mask;
 }
 
+// Match the original to the photo before subtracting (Nakai, Iwata, Kise 2008, 3.1 and 3.2): blur it to the photo's
+// measured sharpness, then map its grey levels to the photo's. Both planes are grey (0..255), one size, the photo
+// already flattened and registered. The blur is picked from a short ladder (none, a light 3 x 3 mix, 3 x 3, twice
+// 3 x 3, 5 x 5, twice 5 x 5) by the smallest tone-mapped difference at the original's edges. The tone map is, per
+// original grey bin, the median of the photo's grey where the two differ by less than opts.pairMax (pairs further
+// apart are ink or misalignment), filled across empty bins and made non-decreasing.
+// Returns { plane, blur, map } where plane is the matched original and map the 32-bin tone curve.
+export function matchOriginal(photoGray, origGray, w, h, opts = {}) {
+  const n = w * h;
+  const pairMax = opts.pairMax ?? 120;
+  const bins = 32;
+  const b1 = boxBlur(origGray, w, h, 1);
+  const ladder = [
+    () => origGray,
+    () => { const m = new Float32Array(n); for (let i = 0; i < n; i += 1) m[i] = 0.5 * (origGray[i] + b1[i]); return m; },
+    () => b1,
+    () => boxBlur(b1, w, h, 1),
+    () => boxBlur(origGray, w, h, 2),
+    () => boxBlur(boxBlur(origGray, w, h, 2), w, h, 2),
+  ];
+  // Sample pixels near the original's edges, on a stride.
+  const pick = [];
+  {
+    const stride = Math.max(1, Math.round(Math.sqrt(n / 400000)));
+    for (let y = 1; y < h - 1; y += stride) for (let x = 1; x < w - 1; x += stride) {
+      const i = y * w + x;
+      if (Math.abs(origGray[i + 1] - origGray[i - 1]) + Math.abs(origGray[i + w] - origGray[i - w]) > 40) pick.push(i);
+    }
+  }
+  const fit = (plane, idx) => {
+    const hist = new Uint32Array(bins * 256);
+    for (const i of idx) {
+      const o = plane[i];
+      const p = photoGray[i];
+      if (Math.abs(p - o) > pairMax) continue;
+      hist[Math.min(bins - 1, (o * bins / 256) | 0) * 256 + Math.max(0, Math.min(255, p | 0))] += 1;
+    }
+    const map = new Float32Array(bins).fill(NaN);
+    for (let b = 0; b < bins; b += 1) {
+      let total = 0;
+      for (let v = 0; v < 256; v += 1) total += hist[b * 256 + v];
+      if (total < 8) continue;
+      let acc = 0;
+      for (let v = 0; v < 256; v += 1) { acc += hist[b * 256 + v]; if (acc * 2 >= total) { map[b] = v + 0.5; break; } }
+    }
+    // Fill empty bins: paper end is 255, between filled bins linear, below the darkest at slope 1; then non-decreasing.
+    if (Number.isNaN(map[bins - 1])) map[bins - 1] = 255;
+    for (let b = bins - 2; b >= 0; b -= 1) if (Number.isNaN(map[b])) {
+      let lo = b - 1;
+      while (lo >= 0 && Number.isNaN(map[lo])) lo -= 1;
+      const hi = b + 1;
+      map[b] = lo < 0 ? Math.max(0, map[hi] - 256 / bins) : map[lo] + ((map[hi] - map[lo]) * (b - lo)) / (hi - lo);
+    }
+    for (let b = 1; b < bins; b += 1) if (map[b] < map[b - 1]) map[b] = map[b - 1];
+    return map;
+  };
+  const apply = (plane, map) => {
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i += 1) {
+      const f = Math.max(0, Math.min(bins - 1, (plane[i] * bins) / 256 - 0.5));
+      const b = Math.min(bins - 2, f | 0);
+      const t = f - b;
+      out[i] = map[b] + (map[b + 1] - map[b]) * t;
+    }
+    return out;
+  };
+  const errOf = (plane, map) => {
+    let e = 0;
+    for (const i of pick) {
+      const f = Math.max(0, Math.min(bins - 1, (plane[i] * bins) / 256 - 0.5));
+      const b = Math.min(bins - 2, f | 0);
+      const d = Math.abs(photoGray[i] - (map[b] + (map[b + 1] - map[b]) * (f - b)));
+      e += d < pairMax ? d : pairMax;
+    }
+    return e;
+  };
+  let best = { err: Infinity, blur: 0, plane: origGray, map: null };
+  const tries = opts.blur === undefined ? ladder.map((_, k) => k) : [opts.blur];
+  for (const k of tries) {
+    const plane = ladder[k]();
+    const map = fit(plane, pick);
+    const err = errOf(plane, map);
+    if (err < best.err) best = { err, blur: k, plane, map };
+  }
+  // Refit on all pixels (paper included) for the chosen blur.
+  const all = [];
+  const stride = Math.max(1, Math.round(Math.sqrt(n / 300000)));
+  for (let y = 0; y < h; y += stride) for (let x = 0; x < w; x += stride) all.push(y * w + x);
+  const map = fit(best.plane, pick.concat(all));
+  return { plane: apply(best.plane, map), blur: best.blur, map };
+}
+
 // Split ink from print. photoFlat and original are images of one size; opts.scale is raster pixels per sheet unit
 // (default 8); opts.ignore lists { x, y, w, h } rectangles in raster pixels (the marks). Returns
 // { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker }.
@@ -125,7 +217,7 @@ export function inkMask(photoFlat, original, opts = {}) {
   const fd = photoFlat.data;
   const Lf = toGray(photoFlat);
   const Lo = toGray(original);
-  const Le = minFilter(Lo, w, h, o.dilate);
+  const Le = minFilter(o.matched || Lo, w, h, o.dilate);
   const ignore = rectMask(o.ignore, w, h);
   // The sheet's own edge: a bilinear read there mixes in the table, and paper edges shade in photos.
   const border = o.border ?? Math.max(2, Math.round(scale * 1.5));

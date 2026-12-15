@@ -10,7 +10,7 @@ import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from ".
 import { detectMarks, markCenters, markRects, readSheetCode } from "./marks.js";
 import { toGray, resizeArea } from "./raster.js";
 import { affineToH, alignmentResidual, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT } from "./register.js";
-import { flattenLighting, inkMask } from "./separate.js";
+import { flattenLighting, inkMask, matchOriginal } from "./separate.js";
 import { highlightRects, textLines, vectorizePen } from "./vectorize.js";
 
 export const LIFT_WORK_SIZE = 2400;
@@ -176,7 +176,9 @@ export async function liftPhoto(photo, opts = {}) {
   const ignore = marked
     ? markRects(sheet).map((r) => ({ x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy }))
     : [];
-  const sep = inkMask(flat, original, { scale, ignore, ...(opts.separate || {}) });
+  // Match the original to the photo (blur and tone) before subtracting. Off with opts.match === false.
+  const matched = opts.match === false ? null : matchOriginal(toGray(flat), origGray, W, Hh);
+  const sep = inkMask(flat, original, { scale, ignore, matched: matched ? matched.plane : null, ...(opts.separate || {}) });
   lap("separate");
   const strokes = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
   const lines = textLines(origGray, W, Hh);
@@ -200,6 +202,7 @@ export async function liftPhoto(photo, opts = {}) {
     residual,
     registration,
     field,
+    matched: matched ? { blur: matched.blur, map: Array.from(matched.map) } : null,
     scale,
     size: { w: W, h: Hh },
     strokes,

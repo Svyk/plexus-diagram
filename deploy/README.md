@@ -341,6 +341,24 @@ Highlight actions help you read; they do not read for you. No action writes a su
 
 Suggested rules: green finds the cited paper, red (Roam's nearest to orange) is a skeptical reading and purple asks with context. They are offered in the editor and stay off until you press Save. Nothing runs when a board opens, a highlight with its result card is not run again, at most three run at once, and a failed run leaves no card and one quiet message. The AI actions use your Ask AI model; with none set up they send nothing and say "Set up Ask AI first".
 
+## Posters: clip, print, mark up, lift
+
+Spread a paper out as a poster, mark it up with a pen, and bring the marks back. Clippings keep a live piece of a PDF page on the board; a print puts the board or PDF pages on paper with corner marks; a photo of the marked-up sheet lifts your ink back onto the board.
+
+| Do | How |
+|---|---|
+| Clip to board | In the reading pane, select text and press **Clip to board**, drag **Clip a region to the board** over a figure, or drag a selection onto the board. The clipping shows that part of the page with its highlights, pen notes and typed notes, and repaints when a highlight changes. Click it to scroll the reader there |
+| Reshape a clipping | Drag the card's edge handles. A pin only this card uses changes in place; a pin other cards share is copied, so they keep their view. One undo step |
+| Highlight and clipping | **Show as clipping** on a highlight card shows its page region; **Show as highlight** goes back. **Set highlight to this extent** moves the highlight to the clipping's rectangle |
+| Print as poster | Board menu, **Print as poster…**: the view, the selection or the whole board, on one sheet or tiled across and down, with paper, orientation and margin. Cards print with their text and open children; clippings print as pictures |
+| Print pages for markup | On a PDF card, **Print pages for markup…** prints a page range |
+| Print sheets | Each sheet gets corner marks and a sheet code. The print writes one record per sheet under a collapsed **Print sheets** block; it shows as a small chip, not a card. Cancel writes nothing |
+| Lift a photo | Drop or paste a photo of a printed sheet; Plexus offers **Lift onto board?** (or **Lift a photo…** in the board menu). The dialog finds the sheet from its code, or asks which sheet, and shows what it read: pen, highlighter and other marks, each with a toggle, and a Strength slider. Drag the corner handles if the paper's corners were cut off. Nothing is written until **Apply** |
+| What a lift writes | Pen marks become ink sketches; highlighter bands become highlights (on a PDF sheet, Roam PDF highlights with the words under them); handwritten words become notes you can type over; an arrow between two cards or notes becomes a connection; a circle round words marks those words. Apply is one undo step. Lifting the same photo again adds nothing; a new photo of the sheet adds only its new marks |
+| When a lift refuses | A photo with too much ink or texture, a board with no printed sheet, a sheet printed from Roam Plexus, or a PDF never opened in Roam's reader each get a plain message, and nothing is written |
+
+The lift runs on this computer; the photo is uploaded only when **Keep lifted photos** is on (Settings, Cards). Sheets printed from Roam Plexus lift in Roam Plexus.
+
 ## Parse a PDF
 
 Parse turns a PDF into text, headings, lists, tables and figures you can insert into Roam. Open the reading pane, then pick Parse. Read shows the PDF; Read + Outline puts the outline beside it (a narrow pane stacks them). The outline lists headings, tables, figures and formulas with their pages; search also finds paragraphs, and a heading row stands for its whole section when you insert, send, copy or drag. Nothing is written until you insert. The one exception is a read that cost time or money (High accuracy, the helper, or cloud): once it finishes, Plexus keeps it in the graph so your other computers can load it (Settings, Keep reads in the graph).

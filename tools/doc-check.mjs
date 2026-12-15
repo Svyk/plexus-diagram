@@ -39,6 +39,7 @@ export const MODULE_FILES = [
   "src/model/lift/register.js",
   "src/model/lift/separate.js",
   "src/model/lift/vectorize.js",
+  "src/model/lift/index.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";

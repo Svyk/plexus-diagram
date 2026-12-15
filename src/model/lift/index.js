@@ -202,7 +202,7 @@ export async function liftPhoto(photo, opts = {}) {
   }
   const strokes = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
   const lines = textLines(origGray, W, Hh);
-  const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale) });
+  const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale), gray: origGray, marker: sep.marker });
   lap("vectorize");
 
   const H = multiply([kx, 0, 0, 0, ky, 0, 0, 0, 1], multiply(Hr, [sx, 0, 0, 0, sy, 0, 0, 0, 1]));

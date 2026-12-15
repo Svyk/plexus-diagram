@@ -382,9 +382,27 @@ function occupancyRect(mask, w, labels, id, x0, y0, x1, y1) {
   return { x0: rx0, y0: ry0, x1: rx1, y1: ry1, total };
 }
 
+// Whether the gap between two pieces on one line, columns gx0..gx1 over rows ya..yb, is made only of print and
+// marker: the paper pixels there (the original lighter than 128) read as highlighter in at least half the cases. A
+// band drawn across a ruled table loses its mask beside each rule, where small type leaves only slivers of marker; an
+// unmarked word between two highlights has paper without marker.
+function markerGap(gray, marker, w, gx0, gx1, ya, yb) {
+  let paper = 0;
+  let on = 0;
+  for (let y = ya; y <= yb; y += 1) for (let x = gx0; x <= gx1; x += 1) {
+    const i = y * w + x;
+    if (gray[i] < 128) continue;
+    paper += 1;
+    if (marker[i]) on += 1;
+  }
+  return paper > 0 && on >= paper * 0.5;
+}
+
 // Highlighter masks to rectangles: each patch is cut at the midlines between text lines and each piece becomes
 // one rectangle (columns and rows at least half as full as the fullest). Output { color, x, y, w, h } in sheet
-// fractions 0..1. opts.lines from textLines; opts.minArea and opts.maxGap in pixels.
+// fractions 0..1. opts.lines from textLines; opts.minArea and opts.maxGap in pixels. With opts.gray (the original's
+// grey plane) and opts.marker (inkMask's marker), pieces of one colour on one line further apart than maxGap are still
+// one stroke when the gap is print and marker only (markerGap).
 export function highlightRects(highlights, w, h, opts = {}) {
   const lines = opts.lines || [];
   const minArea = opts.minArea ?? 20;
@@ -417,7 +435,10 @@ export function highlightRects(highlights, w, h, opts = {}) {
   const merged = [];
   for (const p of pieces) {
     const last = merged[merged.length - 1];
-    if (last && last.color === p.color && last.slot === p.slot && p.x0 - last.x1 <= maxGap && p.y0 < last.y1 && p.y1 > last.y0) {
+    const same = last && last.color === p.color && last.slot === p.slot && p.y0 < last.y1 && p.y1 > last.y0;
+    const bridged = same && p.x0 - last.x1 > maxGap && opts.gray && opts.marker
+      && markerGap(opts.gray, opts.marker, w, last.x1, p.x0 - 1, Math.max(last.y0, p.y0), Math.min(last.y1, p.y1) - 1);
+    if (same && (p.x0 - last.x1 <= maxGap || bridged)) {
       const tw = last.total + p.total;
       last.y0 = Math.round((last.y0 * last.total + p.y0 * p.total) / tw);
       last.y1 = Math.round((last.y1 * last.total + p.y1 * p.total) / tw);

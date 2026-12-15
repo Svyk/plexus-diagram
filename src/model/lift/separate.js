@@ -308,7 +308,8 @@ function closeInBoxes(mask, w, h, r, boxes, closed, ring) {
 
 // Split ink from print. photoFlat and original are images of one size; opts.scale is raster pixels per sheet unit
 // (default 8); opts.ignore lists { x, y, w, h } rectangles in raster pixels (the marks). Returns
-// { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker }.
+// { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker, restored, fringe, marker }; marker is
+// every pixel that reads as highlighter over plain paper, before the opening drops thin slivers (between glyphs).
 export function inkMask(photoFlat, original, opts = {}) {
   const o = { ...SEPARATE_DEFAULTS, ...opts };
   const scale = o.scale || 8;
@@ -560,5 +561,5 @@ export function inkMask(photoFlat, original, opts = {}) {
     for (let i = 0; i < n; i += 1) area += mask[i];
     highlights.push({ color: name, mask, area });
   }
-  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker, restored, fringe };
+  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker, restored, fringe, marker: hl };
 }

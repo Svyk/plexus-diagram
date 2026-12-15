@@ -104,6 +104,8 @@ const ALL_ON = {
   slowLog: true, viewFirst: true, paintFirst: true,
   openOnSurface: true,
   linkOnSurface: true,
+  parseMemo: true,
+  badgeMemo: true,
   bodyAttrs: true,
   coveredChips: true,
   quietSnapCanvas: true,

@@ -1,9 +1,11 @@
 // Task cards read Better Tasks attribute children (BT_attrDue:: and friends) off a card's children. Plexus never
 // writes them: every change goes through the Better Tasks tools (src/host/bt.js).
+import { trim } from "../text-fast.js";
+import { clearParseMemos, memoOf } from "./parse-memo.js";
 import { attrNameOf } from "./schema.js";
 
 const ACTIVITY_LOG = "**Activity log**";
-const lower = (s) => String(s ?? "").trim().toLowerCase();
+const lower = (s) => trim(String(s ?? "")).toLowerCase();
 
 // Default labels by Better Tasks attribute id. Names can be renamed in Better Tasks: setTaskAttrNames() holds the
 // live labels from bt_get_attributes, and /^BT_attr/ covers the rest until they arrive.
@@ -18,20 +20,26 @@ let namesSig = "";
 
 export function setTaskAttrNames(map) {
   liveNames = map instanceof Map && map.size ? map : null;
+  clearParseMemos();
   namesSig = liveNames ? [...liveNames].map(([id, set]) => `${id}=${[...set].sort().join("|")}`).join(";") : "";
 }
 export const taskNamesSig = () => namesSig;
 
 // The Better Tasks attribute id of a child string ("due", "project", ...), "other" for any other BT_attr* label, or null.
-export function taskAttrId(text, names = liveNames) {
+function taskAttrIdOf(text, names) {
   // Better Tasks keeps a "**Activity log**" child on every task it edits. It is bookkeeping, not a subtask.
-  if (String(text ?? "").trim() === ACTIVITY_LOG) return "activity";
+  if (trim(String(text ?? "")) === ACTIVITY_LOG) return "activity";
   const name = attrNameOf(text);
   if (!name) return null;
   const key = lower(name);
   if (names) for (const [id, set] of names) if (set.has(key)) return id;
   if (DEFAULT_IDS.has(key)) return DEFAULT_IDS.get(key);
   return key.startsWith("bt_attr") ? "other" : null;
+}
+// P1-3: the answer for the live names is memoised per string (setTaskAttrNames clears it); explicit names are not.
+const taskAttrIdLive = memoOf((text) => taskAttrIdOf(text, liveNames));
+export function taskAttrId(text, names = liveNames) {
+  return names === liveNames ? taskAttrIdLive(text) : taskAttrIdOf(text, names);
 }
 
 export function isTaskAttr(child, names = liveNames) {
@@ -48,7 +56,7 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 const DAILY_RE = new RegExp(`^(${MONTHS.join("|")}) (\\d{1,2})(st|nd|rd|th), (\\d{4})$`);
 
 export function parseRoamDay(title) {
-  const m = DAILY_RE.exec(String(title ?? "").trim());
+  const m = DAILY_RE.exec(trim(String(title ?? "")));
   if (!m) return null;
   const day = Number(m[2]);
   const suffix = day >= 11 && day <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[day % 10] ?? "th");
@@ -80,9 +88,9 @@ export function dueChip(content, today = new Date()) {
     const text = String(childString(child));
     if (taskAttrId(text) !== "due") continue;
     raw = text;
-    const rest = text.slice(text.indexOf("::") + 2).trim();
+    const rest = trim(text.slice(text.indexOf("::") + 2));
     const wiki = /^\[\[([\s\S]+)\]\]$/.exec(rest);
-    title = (wiki ? wiki[1] : rest).trim();
+    title = trim(wiki ? wiki[1] : rest);
     break;
   }
   if (raw == null || !title) return null;
@@ -113,10 +121,10 @@ export function dayChoices(today = new Date()) {
 }
 
 function attrValue(text) {
-  const rest = String(text).slice(String(text).indexOf("::") + 2).trim();
+  const rest = trim(String(text).slice(String(text).indexOf("::") + 2));
   const ref = /\[\[([^\]]+)\]\]/.exec(rest);
-  if (ref) return ref[1].trim();
-  return rest.replace(/\{\{[\s\S]*$/, "").trim();
+  if (ref) return trim(ref[1]);
+  return trim(rest.replace(/\{\{[\s\S]*$/, ""));
 }
 
 const PRIORITY_GLYPH = { low: "!", medium: "!!", high: "!!!" };
@@ -128,7 +136,7 @@ export function taskMeta(string, content, today = new Date(), names = liveNames)
   if (!state) return null;
   const meta = { done: state === "DONE", status: "", cancelled: false, due: null, project: "", priority: "", priorityGlyph: "", repeat: "", waitingFor: "", gtd: "", energy: "", context: "", notes: "" };
   const tag = STATUS_TAG.exec(String(string));
-  if (tag) { meta.status = tag[1].trim(); meta.cancelled = lower(meta.status) === "cancelled"; }
+  if (tag) { meta.status = trim(tag[1]); meta.cancelled = lower(meta.status) === "cancelled"; }
   const seen = new Set();
   for (const child of content || []) {
     const text = String(childString(child));

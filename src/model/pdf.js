@@ -1,5 +1,7 @@
 // PDF-1 cover plan. The reader is Roam's. No fetch and no :pdf write.
 
+import { trim } from "../text-fast.js";
+import { memoOf } from "./parse-memo.js";
 import { capTitle, isBannerOf, isBannerTitle, isCutPrefix, isJunkTitleText, segmentTitle, titleWordCount } from "./title-cap.js";
 
 const PDF_MACRO = /^\{\{\s*(?:\[\[pdf\]\]|pdf)\s*:/;
@@ -8,9 +10,10 @@ export const PDF_READER_W = 640;
 export const PDF_READER_H = 820;
 export const PDF_CARD_MAX = 4000;
 
-export function pdfMacroUrl(s) {
+export const pdfMacroUrl = memoOf(pdfMacroUrlOf);
+function pdfMacroUrlOf(s) {
   if (typeof s !== "string") return "";
-  const text = s.trim();
+  const text = trim(s);
   const head = PDF_MACRO.exec(text);
   if (!head) return "";
   const match = /https?:\/\/[^\s}]+/.exec(text.slice(head[0].length));
@@ -299,12 +302,12 @@ export function posterThumb(source) {
 // A pdf highlight is not a reader. A bare http url is not an embed.
 export function heavyEmbed(string, opts) {
   if (opts && postersEnabled(opts) === false) return null;
-  const text = String(string ?? "").trim();
+  const text = trim(String(string ?? ""));
   if (!text) return null;
   const match = HEAVY_ONE.exec(text);
   if (match) {
     const name = match[1].toLowerCase();
-    const body = String(match[2] || "").trim();
+    const body = trim(String(match[2] || ""));
     const urlMatch = /https?:\/\/[^\s}]+/.exec(body);
     const url = urlMatch ? urlMatch[0] : body;
     const kind = embedKind(name);
@@ -317,7 +320,7 @@ export function heavyEmbed(string, opts) {
 
 // ((uid)) or {{[[embed]]: ((uid))}} and nothing else. One hop, resolved by the caller.
 export function heavyRefUid(string) {
-  const text = String(string ?? "").trim();
+  const text = trim(String(string ?? ""));
   const block = REF_ONLY.exec(text);
   if (block) return block[1];
   const embed = EMBED_ONLY.exec(text);
@@ -354,7 +357,7 @@ export function posterModel(source) {
 export function embedPoster(string, opts = {}) {
   if (postersEnabled(opts) === false) return null;
   const { read, cover, uid = "" } = opts;
-  const text = String(string ?? "").trim();
+  const text = trim(String(string ?? ""));
   if (!text) return null;
   let hit = heavyEmbed(text);
   let mountUid = uid || "";

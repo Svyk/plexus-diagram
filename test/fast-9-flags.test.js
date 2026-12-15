@@ -120,6 +120,8 @@ const ALL_ON = {
   menuWatch: true,
   atlasBudget: true,
   quietAnims: true,
+  floatSet: true,
+  sidebarSkip: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

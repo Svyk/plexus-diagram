@@ -5,6 +5,7 @@ import { clearBodyState, BODY_FULLSCREEN, hasBodyState, onBodyState } from "./bo
 import { acquireSession as acquireSessionDefault, hasSession } from "./session.js";
 import { resetSharedTaskProbe, sharedTaskProbe } from "./long-tasks.js";
 import { bindBgBudgetFlag, bindBgGateFlag, bindBgGestureFlag, resetSharedBgBudget, sharedBgBudget } from "./bg-budget.js";
+import { resetSharedFrameClock } from "./frame-clock.js";
 import { clearPinnedToast, mountBoardView, viewportStorageId } from "./view/board-view.js";
 import {
   captureSketch,
@@ -517,7 +518,7 @@ export async function installPlexusDiagram({
     context: (span) => slowContext(span),
     names: extNames,
     ledger: speedLedger,
-    builtins: () => checkBuiltins({ g: win, findSource: (snippet) => extNames.findSource(snippet), findKey: (snippet) => extNames.findKey(snippet) }),
+    builtins: () => checkBuiltins({ g: win, findSources: (snippets) => extNames.findSources(snippets) }),
   });
   // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
   // The ledger's window listeners and its Event Timing observer are attached at idle (never during install), and its
@@ -641,10 +642,12 @@ export async function installPlexusDiagram({
   };
   // W1-2 (patchListeners): a publish that changed a few cards rewrites only those cards' cache entries.
   const cardNoter = createCardNoter({ cache: cardCache, pageUid: pageTarget });
-  const noteCards = (board) => {
+  // F1a-4: `memo` false for a board that is only swept (not shown): its cards are written in full and the noter keeps
+  // nothing of it.
+  const noteCards = (board, { memo = true } = {}) => {
     if (!board?.uid || !board.items) return;
     const title = board.title || parseBoardTitle(board.string) || "";
-    cardNoter.note(board, title, { patch: speedFlags().patchListeners !== false });
+    cardNoter.note(board, title, { patch: speedFlags().patchListeners !== false, memo });
     previewBoards.delete(board.uid);
   };
   const cardChips = createCardChips({
@@ -812,12 +815,14 @@ export async function installPlexusDiagram({
   lifecycle.add(() => previewBoards.clear());
   lifecycle.add(() => clearPinnedToast());
   lifecycle.add(() => resetSharedBgBudget());
+  lifecycle.add(() => resetSharedFrameClock());
   lifecycle.add(() => resetSharedTaskProbe());
   let cacheLoadMs = null;
   // A board that left the enhanced set or was deleted takes its chips with it.
   const dropBoardCards = (uid) => {
     if (!uid) return;
     cardCache.setBoard(uid, "", []);
+    cardNoter.forget(uid);
     previewBoards.delete(uid);
     editSeen.delete(uid);
     boardChips.scan(doc?.body);
@@ -852,6 +857,10 @@ export async function installPlexusDiagram({
     return next;
   };
   const cardsDue = (uids, next) => uids.filter((uid) => !(editSeen.has(uid) && editSeen.get(uid) === (next.has(uid) ? next.get(uid) : null)));
+  const boardShown = (uid) => {
+    for (const rec of mounts.values()) if (rec.session?.board?.uid === uid) return true;
+    return false;
+  };
   const pullCards = (uid, next) => {
     let board = null;
     let read = true;
@@ -863,7 +872,7 @@ export async function installPlexusDiagram({
     // The stamp is remembered only after a pull that did not throw, so a failed read is tried again.
     if (read) editSeen.set(uid, next.has(uid) ? next.get(uid) : null);
     previewBoards.delete(uid);
-    if (board?.uid) noteCards(board);
+    if (board?.uid) noteCards(board, { memo: boardShown(board.uid) });
     else cardCache.setBoard(uid, "", []);
   };
   const finishCards = (started) => {
@@ -930,7 +939,7 @@ export async function installPlexusDiagram({
       previewBoards.delete(uid);
       cardCache.setBoard(uid, "", []);
     },
-    onLiveBoard: (board) => noteCards(board),
+    onLiveBoard: (board) => noteCards(board, { memo: boardShown(board?.uid) }),
     scanChips: () => {
       boardChips.scan(doc?.body);
       cardChips.scan(doc?.body);
@@ -3791,6 +3800,7 @@ export async function installPlexusDiagram({
       if (other.session?.board?.uid === boardUid) still = true;
     }
     if (!still && boardUid) {
+      cardNoter.forget(boardUid);
       boardChips.dispose();
       boardChips.scan(doc?.body);
       cardChips.scan(doc?.body);
@@ -5924,6 +5934,7 @@ export async function installPlexusDiagram({
       try { void snapStore.remove(uid); } catch { /* snapshots */ }
       try { void modelStore.forget(uid); } catch { /* models */ }
       try { cardCache.forgetBlock(uid); } catch { /* cards */ }
+      cardNoter.forget(uid);
     }
     try { host.forgetBoards?.([...set]); } catch { /* host caches */ }
     clearPathCache();

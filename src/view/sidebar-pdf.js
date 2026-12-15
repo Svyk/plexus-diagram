@@ -1,6 +1,8 @@
 // R4. <html class="pxd-sidebar-pdf"> while Roam's right sidebar holds a PDF. It replaces a .roam-app:has() rule: a
 // :has() anchor above the board re-ran its style invalidation on every DOM change inside the board.
 
+import { notedSpeedFlags } from "../settings.js";
+
 export const SIDEBAR_PDF_CLASS = "pxd-sidebar-pdf";
 const PDF = ".rm-pdf-container";
 
@@ -35,7 +37,9 @@ const isBoardGraphics = (node) => {
 // costs one contains() per sidebar; board SVG/label batches skip the lookup entirely and repeated targets check once.
 export function sidebarPdfDirty(records, marked, doc = globalThis.document) {
   // No PDF shown and no sidebar open at the last look: only a sidebar being added can change that.
-  if (!marked && doc && barState.get(doc) === false && !doc.getElementById?.("right-sidebar")) {
+  let skipOn = true;
+  try { skipOn = notedSpeedFlags().sidebarSkip !== false; } catch { skipOn = true; }
+  if (skipOn && !marked && doc && barState.get(doc) === false && !doc.getElementById?.("right-sidebar")) {
     for (const record of records || []) {
       if (isBoardGraphics(record.target)) continue;
       for (const node of record.addedNodes || []) {

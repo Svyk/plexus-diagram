@@ -504,6 +504,7 @@ export function createVideoPane({
     transcriptBtn.textContent = source.provider === "youtube" ? "Get transcript" : "Transcript…";
     hidePaste();
     if (!pane.parentElement) root?.append?.(pane);
+    markFloat(pane, { modal: true });
     open = true;
     try { root?.classList?.add?.("pxd-root--video"); } catch { /* stub */ }
     mountPlayer(want ?? source.startSeconds ?? 0, want != null);

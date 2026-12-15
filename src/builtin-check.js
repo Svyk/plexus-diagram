@@ -27,7 +27,9 @@ function cases(g) {
 
 // Which of the cases are replaced and how much slower each is than a plain loop of the same size.
 // g: the global scope to read (injected in tests). now: a millisecond clock. findSource(snippet) -> Promise<name>.
-export async function checkBuiltins({ g = globalThis, now = () => globalThis.performance.now(), findSource = null, findKey = null } = {}) {
+// F1a-8: findSources(snippets) -> Promise<Map(snippet -> { key, name })> searches every replaced built-in's source in
+// one pass over the blobs (each read once); when given, it answers for both findSource and findKey.
+export async function checkBuiltins({ g = globalThis, now = () => globalThis.performance.now(), findSource = null, findKey = null, findSources = null } = {}) {
   const toString = g.Function?.prototype?.toString;
   // setImmediateBlob: the blob key of the extension that replaced setImmediate, "" when native, missing or not found.
   const out = { replaced: [], toStringReplaced: false, checked: 0, setImmediateBlob: "" };
@@ -40,6 +42,7 @@ export async function checkBuiltins({ g = globalThis, now = () => globalThis.per
   for (let i = 0; i < CHECK_CALLS; i += 1) sink += i & 7;
   const base = Math.max(0.05, now() - t0);
   if (sink < 0) out.checked = -1;
+  const wanted = [];
   for (const c of cases(g)) {
     let fn;
     try { fn = c.fn(); } catch { fn = undefined; }
@@ -53,6 +56,15 @@ export async function checkBuiltins({ g = globalThis, now = () => globalThis.per
         c.run(CHECK_CALLS);
         ms = now() - s;
       } catch { ms = null; }
+    }
+    if (findSources) {
+      let src = "";
+      try { src = String(Function.prototype.toString.call(fn)); } catch { src = ""; }
+      const snippet = src.length > 120 ? src.slice(Math.floor(src.length / 3), Math.floor(src.length / 3) + 80) : src;
+      const rec = { name: c.name, ms: ms == null ? null : Math.round(ms * 10) / 10, baseMs: Math.round(base * 10) / 10, slowdown: ms == null ? null : Math.round((ms / base) * 10) / 10, by: "" };
+      out.replaced.push(rec);
+      wanted.push({ rec, src, snippet, imm: c.name === "setImmediate" });
+      continue;
     }
     let by = "";
     if (findSource) {
@@ -73,6 +85,15 @@ export async function checkBuiltins({ g = globalThis, now = () => globalThis.per
     }
     if (c.name === "setImmediate") out.setImmediateBlob = blob;
     out.replaced.push({ name: c.name, ms: ms == null ? null : Math.round(ms * 10) / 10, baseMs: Math.round(base * 10) / 10, slowdown: ms == null ? null : Math.round((ms / base) * 10) / 10, by });
+  }
+  if (wanted.length) {
+    let hits = null;
+    try { hits = await findSources(wanted.flatMap((w) => [w.snippet, w.src])); } catch { hits = null; }
+    for (const w of wanted) {
+      const hit = hits?.get?.(w.snippet) || hits?.get?.(w.src) || null;
+      w.rec.by = hit?.name || "";
+      if (w.imm) out.setImmediateBlob = hit?.key || "";
+    }
   }
   return out;
 }

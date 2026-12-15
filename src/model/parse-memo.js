@@ -3,6 +3,8 @@
 // settings.js turns it off with the parseMemo speed flag; off, every call computes as before.
 
 const CAP = 4000;
+// F1a-9: a longer string is computed each call and never kept (4,000 keys of 10 kB blocks would pin tens of MB).
+export const MEMO_MAX_CHARS = 2000;
 let on = true;
 const maps = new Set();
 export const memoStats = { hits: 0, misses: 0 };
@@ -15,13 +17,15 @@ export function setParseMemo(value) {
 }
 export const parseMemoOn = () => on;
 export function clearParseMemos() { for (const m of maps) m.clear(); }
+// F1a-9: entries held across every memo (a test counter).
+export function parseMemoEntries() { let n = 0; for (const m of maps) n += m.size; return n; }
 
 // memoOf(fn) -> a function with fn's signature for one string argument. Anything that is not a string skips the memo.
 export function memoOf(fn) {
   const map = new Map();
   maps.add(map);
   return (s, ...rest) => {
-    if (!on || typeof s !== "string" || rest.length) return fn(s, ...rest);
+    if (!on || typeof s !== "string" || rest.length || s.length > MEMO_MAX_CHARS) return fn(s, ...rest);
     const hit = map.get(s);
     if (hit !== undefined) { memoStats.hits += 1; return hit.v; }
     memoStats.misses += 1;

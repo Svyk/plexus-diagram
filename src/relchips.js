@@ -407,10 +407,14 @@ export function createConnectionCache({ host } = {}) {
   // W1-2 (speed flag patchListeners): what setBoard last wrote per board (title and each connection's string). The same
   // again (a publish that moved or added a card) writes nothing. A load replaces the maps, so it forgets these.
   const wrote = new Map();
+  // F1a-3: bumped by every write or delete of `ends` entries. An endpoint block can sit on two boards while its entry
+  // belongs to one, so another board's change can drop an entry this board still needs: the skip holds only while the
+  // revision is the one this board wrote at.
+  let endsRev = 0;
   let indexedRows = 0;
   const sameAsWritten = (boardUid, edgeUids, board) => {
     const last = wrote.get(boardUid);
-    if (!last || !board?.edges || last.title !== (board.title || "Untitled board")) return false;
+    if (!last || last.rev !== endsRev || !board?.edges || last.title !== (board.title || "Untitled board")) return false;
     const list = edgeUids || [];
     if (last.edges.size !== list.length || board.edges.size !== list.length) return false;
     for (const e of list) {
@@ -464,6 +468,7 @@ export function createConnectionCache({ host } = {}) {
           boardOf.clear();
           ends.clear();
           wrote.clear();
+          endsRev += 1;
           for (const [edgeUid, boardUid] of nextBoardOf) boardOf.set(edgeUid, boardUid);
           for (const [uid, info] of nextEnds) ends.set(uid, info);
           loaded = true;
@@ -476,6 +481,7 @@ export function createConnectionCache({ host } = {}) {
       boardOf.clear();
       ends.clear();
       wrote.clear();
+      endsRev += 1;
       if (typeof host?.listConnectionRefs === "function") {
         let rows = [];
         try { rows = host.listConnectionRefs() || []; } catch { rows = []; }
@@ -497,17 +503,19 @@ export function createConnectionCache({ host } = {}) {
       wrote.delete(boardUid);
       for (const [e, b] of [...boardOf]) if (b === boardUid) boardOf.delete(e);
       for (const e of edgeUids || []) boardOf.set(e, boardUid);
-      for (const [uid, info] of [...ends]) if (info.boardUid === boardUid) ends.delete(uid);
+      let touched = false;
+      for (const [uid, info] of [...ends]) if (info.boardUid === boardUid) { ends.delete(uid); touched = true; }
       if (board?.edges) {
         const rows = [];
         for (const edge of board.edges.values()) rows.push([edge.uid, boardUid, edge.string || "", board.title || "Untitled board"]);
         indexedRows += rows.length;
-        for (const [uid, info] of endpointIndex(rows)) ends.set(uid, info);
-        if (patch) {
-          const edges = new Map();
-          for (const edge of board.edges.values()) edges.set(edge.uid, edge.string || "");
-          wrote.set(boardUid, { title: board.title || "Untitled board", edges });
-        }
+        for (const [uid, info] of endpointIndex(rows)) { ends.set(uid, info); touched = true; }
+      }
+      if (touched) endsRev += 1;
+      if (patch && board?.edges) {
+        const edges = new Map();
+        for (const edge of board.edges.values()) edges.set(edge.uid, edge.string || "");
+        wrote.set(boardUid, { title: board.title || "Untitled board", edges, rev: endsRev });
       }
     },
     // W1-2: connection rows setBoard has indexed (a test counter).
@@ -519,7 +527,7 @@ export function createConnectionCache({ host } = {}) {
     endpointUids: () => new Set(ends.keys()),
     size: () => boardOf.size,
     isLoaded: () => loaded,
-    clear() { boardOf.clear(); ends.clear(); wrote.clear(); loaded = false; },
+    clear() { boardOf.clear(); ends.clear(); wrote.clear(); endsRev += 1; loaded = false; },
   };
 }
 

@@ -2,6 +2,7 @@
 // Pure: no Roam calls, one import (text-fast, a trim that ignores the page's String.prototype). Every reader, arrow label and write plan goes through this module.
 
 import { trim, trimStart } from "../text-fast.js";
+import { clearParseMemos, memoOf } from "./parse-memo.js";
 const NAME_RE = /^\s*([^:\n]{1,60})::/;
 const CLASS_RE = /[ \t]*(?:#\[\[\.(?:[^[\]]|\[\[[^[\]]*\]\])*\]\]|#\.[^\s#[\],]+)/g;
 const TAG_Y = /#([^\s,#[\]]+)/y;
@@ -30,6 +31,7 @@ export function setAttrOptions(next = {}) {
   }
   const now = attrOptions();
   if (`${now.commaRefs}|${now.remoteProxies}` !== before) {
+    clearParseMemos();
     for (const fn of [...optionListeners]) {
       try { fn(now); } catch { /* a view that is gone */ }
     }
@@ -117,7 +119,8 @@ function scanRefs(s, from, to) {
   return { tokens, classTags };
 }
 
-function nameOf(raw) {
+const nameOf = memoOf(nameOfRaw);
+function nameOfRaw(raw) {
   const t = trim(stripClass(raw));
   if (!t || !balanced(t)) return null;
   if (t.startsWith("[[") && wikiEnd(t, 0, t.length) === t.length) return trim(t.slice(2, -2)) || null;

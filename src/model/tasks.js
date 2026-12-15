@@ -1,6 +1,7 @@
 // Task cards read Better Tasks attribute children (BT_attrDue:: and friends) off a card's children. Plexus never
 // writes them: every change goes through the Better Tasks tools (src/host/bt.js).
 import { trim } from "../text-fast.js";
+import { clearParseMemos, memoOf } from "./parse-memo.js";
 import { attrNameOf } from "./schema.js";
 
 const ACTIVITY_LOG = "**Activity log**";
@@ -19,12 +20,13 @@ let namesSig = "";
 
 export function setTaskAttrNames(map) {
   liveNames = map instanceof Map && map.size ? map : null;
+  clearParseMemos();
   namesSig = liveNames ? [...liveNames].map(([id, set]) => `${id}=${[...set].sort().join("|")}`).join(";") : "";
 }
 export const taskNamesSig = () => namesSig;
 
 // The Better Tasks attribute id of a child string ("due", "project", ...), "other" for any other BT_attr* label, or null.
-export function taskAttrId(text, names = liveNames) {
+function taskAttrIdOf(text, names) {
   // Better Tasks keeps a "**Activity log**" child on every task it edits. It is bookkeeping, not a subtask.
   if (trim(String(text ?? "")) === ACTIVITY_LOG) return "activity";
   const name = attrNameOf(text);
@@ -33,6 +35,11 @@ export function taskAttrId(text, names = liveNames) {
   if (names) for (const [id, set] of names) if (set.has(key)) return id;
   if (DEFAULT_IDS.has(key)) return DEFAULT_IDS.get(key);
   return key.startsWith("bt_attr") ? "other" : null;
+}
+// P1-3: the answer for the live names is memoised per string (setTaskAttrNames clears it); explicit names are not.
+const taskAttrIdLive = memoOf((text) => taskAttrIdOf(text, liveNames));
+export function taskAttrId(text, names = liveNames) {
+  return names === liveNames ? taskAttrIdLive(text) : taskAttrIdOf(text, names);
 }
 
 export function isTaskAttr(child, names = liveNames) {

@@ -1,6 +1,7 @@
 // PDF-1 cover plan. The reader is Roam's. No fetch and no :pdf write.
 
 import { trim } from "../text-fast.js";
+import { memoOf } from "./parse-memo.js";
 import { capTitle, isBannerOf, isBannerTitle, isCutPrefix, isJunkTitleText, segmentTitle, titleWordCount } from "./title-cap.js";
 
 const PDF_MACRO = /^\{\{\s*(?:\[\[pdf\]\]|pdf)\s*:/;
@@ -9,7 +10,8 @@ export const PDF_READER_W = 640;
 export const PDF_READER_H = 820;
 export const PDF_CARD_MAX = 4000;
 
-export function pdfMacroUrl(s) {
+export const pdfMacroUrl = memoOf(pdfMacroUrlOf);
+function pdfMacroUrlOf(s) {
   if (typeof s !== "string") return "";
   const text = trim(s);
   const head = PDF_MACRO.exec(text);

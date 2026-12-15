@@ -2,6 +2,7 @@
 // strings, dedupe, clipboard payloads, and write counts. It does not touch the graph.
 
 import { trim } from "../text-fast.js";
+import { memoOf } from "./parse-memo.js";
 import { graphFromDeepLink, pageUidFromHash } from "./deeplink.js";
 import { normalizeFrac, parseRegion, PIN_CONTAINER_STRING, serializeRegion } from "./regions.js";
 import { parsedTableCaption, rowsCaption } from "./roam-table.js";
@@ -224,9 +225,7 @@ export function figureCopySize(block, doc, { source = false } = {}) {
   return { w: FIGURE_COPY_W, h: Math.round(FIGURE_COPY_PAD + image + text + chip) };
 }
 
-export function isSourceAttrString(text) {
-  return SOURCE_RE.test(trim(String(text ?? "")));
-}
+export const isSourceAttrString = memoOf((text) => SOURCE_RE.test(trim(String(text ?? ""))));
 
 // The parsed block a pin's page and fraction land on. Captions are the figure's label, not a part.
 // Two similar boxes still need IoU above `min`. A word-sized hit matches the tightest block whose

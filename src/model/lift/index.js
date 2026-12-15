@@ -186,6 +186,7 @@ export function printInkShare(penMask, origGray, w, h, scale, opts = {}) {
 // in sheet order when the code read or was guessed), sheet, H (sheet units to work px), sheetId, codeOk, codeGuess,
 // place (where a search found the strip, else null) } or null when no finders were found; with no read and no guess, the best quad and the first size.
 export function findSheet(work, gray, sizes, opts = {}) {
+  if (!sizes || !sizes.length) return null;
   const found = opts.found || detectMarks(work, { gray, sizes });
   if (!found) return null;
   const quads = found.quads && found.quads.length ? found.quads : [{ corners: found.corners }];
@@ -234,7 +235,9 @@ export function findSheet(work, gray, sizes, opts = {}) {
 // opts.sheetSize and opts.knownIds as for liftPhoto. Returns { marked, sheetId (null unless the code read or was
 // guessed), codeOk, codeGuess, sheet, corners (the finder centres in image px, TL TR BR BL), markScore }.
 export function probeMarks(image, opts = {}) {
-  const found = findSheet(image, toGray(image), sizeList(opts.sheetSize), { knownIds: opts.knownIds });
+  const sizes = sizeList(opts.sheetSize);
+  if (!sizes.length) return { marked: false, sheetId: null, codeOk: false, codeGuess: false, sheet: null, corners: null, markScore: 0, reason: "no-sheet-size" };
+  const found = findSheet(image, toGray(image), sizes, { knownIds: opts.knownIds });
   if (!found) return { marked: false, sheetId: null, codeOk: false, codeGuess: false, sheet: null, corners: null, markScore: 0 };
   const known = found.codeOk || found.codeGuess;
   return { marked: true, sheetId: known ? found.sheetId : null, codeOk: found.codeOk, codeGuess: found.codeGuess, sheet: { w: found.sheet.w, h: found.sheet.h }, corners: found.corners, markScore: found.markScore };
@@ -260,6 +263,9 @@ export async function liftPhoto(photo, opts = {}) {
     t = n;
   };
   const start = t;
+  // A size list with no entry whose w and h are over 0 (L6-4): nothing to map the photo to.
+  const sizes = sizeList(opts.sheetSize);
+  if (!sizes.length) return { ok: false, reason: "no-sheet-size", timings };
   const workSize = opts.workSize || LIFT_WORK_SIZE;
   const long = Math.max(photo.width, photo.height);
   const f = long > workSize ? long / workSize : 1;
@@ -269,7 +275,6 @@ export async function liftPhoto(photo, opts = {}) {
   const gray = toGray(work);
   lap("shrink");
 
-  const sizes = sizeList(opts.sheetSize);
   let sheet = sizes[0];
   let Hm = null;
   let corners = null;

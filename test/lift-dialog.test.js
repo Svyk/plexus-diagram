@@ -350,3 +350,26 @@ test("a suspect result warns, keeps Apply enabled and shows the corner handles; 
     wide.close();
   } finally { restore(); }
 });
+
+test("the Other toggle starts off; on, the filled regions show over the photo and Apply writes each as a translucent ink item", async () => {
+  const env = await setup();
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const other = [{ box: { x: 0.5, y: 0.5, w: 0.1, h: 0.1 }, color: "#d83b3b", area: 40 }];
+    const run = start(env, stub, { lift: fakeLift({ extra: { other } }) });
+    await run.ready;
+    const box = run.el.querySelector("[data-toggle=\"other\"]");
+    assert.equal(box.checked, false);
+    assert.equal(run.state.plan.ink.some((g) => g.other), false);
+    assert.equal(run.el.querySelectorAll(".pxd-lift-dialog__band").length, 0);
+    run.change({ reason: "toggles", toggles: { other: true } });
+    assert.equal(run.el.querySelector("[data-toggle=\"other\"]").checked, true);
+    assert.equal(run.el.querySelectorAll(".pxd-lift-dialog__band").length, 1);
+    assert.match(run.el.querySelector(".pxd-lift-dialog__counts").textContent, /1 other mark/);
+    await run.apply();
+    const band = [...env.session.board.items.values()].find((i) => i.lift?.layer === "band");
+    assert.ok(band, "the region landed as a band ink item");
+    assert.equal(band.lift.fp[0].k, "o");
+  } finally { restore(); }
+});

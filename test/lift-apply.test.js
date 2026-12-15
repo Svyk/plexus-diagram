@@ -69,7 +69,7 @@ test("pen ink becomes one ink item per card it sits over, in world units, with i
   assert.deepEqual(first.strokes[0].points[0], { x: 50, y: 50, p: 0.5 });
   assert.equal(first.fps.length, 2);
   assert.equal(first.layer, "ink");
-  assert.deepEqual(planCounts(plan), { pen: 3, highlights: 0, notes: 0, arrows: 0, total: 3 });
+  assert.deepEqual(planCounts(plan), { pen: 3, highlights: 0, notes: 0, arrows: 0, other: 0, total: 3 });
 });
 
 test("highlighter over a clipping becomes a highlight on its PDF page; away from one, a translucent band", () => {
@@ -120,7 +120,7 @@ test("marks: anchored note under its highlight, loose note as a card, arrow betw
   assert.deepEqual(plan.edges[0].to, { uid: "c2" });
   // The raw ink of the highlight's note, the loose note and the arrow stays as a hidden layer.
   assert.ok(plan.ink.every((g) => g.layer === "raw"));
-  assert.deepEqual(planCounts(plan), { pen: 0, highlights: 1, notes: 2, arrows: 1, total: 4 });
+  assert.deepEqual(planCounts(plan), { pen: 0, highlights: 1, notes: 2, arrows: 1, other: 0, total: 4 });
 });
 
 test("a note without typed text stays ink", () => {
@@ -144,7 +144,7 @@ test("re-lift: marks already lifted are listed and nothing new leaves nothing to
 test("toggles leave out a class of marks", () => {
   const res = result({ strokes: [stroke(10, 10, 20, 12)], highlights: [{ color: "yellow", x: 0.5, y: 0.5, w: 0.1, h: 0.05 }] });
   const plan = planBoardLift({ record: RECORD, result: res, toggles: { pen: false } });
-  assert.deepEqual(planCounts(plan), { pen: 0, highlights: 1, notes: 0, arrows: 0, total: 1 });
+  assert.deepEqual(planCounts(plan), { pen: 0, highlights: 1, notes: 0, arrows: 0, other: 0, total: 1 });
 });
 
 test("a plan over the write cap leaves the rest for the next lift", () => {
@@ -177,7 +177,7 @@ test("a PDF sheet: highlights, pen notes and notes in page fractions of the reco
   assert.deepEqual(plan.highlights[0].rects, [{ x1: 0.1, y1: 0.5, x2: 0.5, y2: 0.55 }]);
   assert.equal(plan.penNotes.length, 1, "nearby strokes are one pen note");
   assert.deepEqual(plan.penNotes[0].strokes[0][0], [0.1, 0.1]);
-  assert.deepEqual(planCounts(plan), { pen: 2, highlights: 1, notes: 0, arrows: 0, total: 3 });
+  assert.deepEqual(planCounts(plan), { pen: 2, highlights: 1, notes: 0, arrows: 0, other: 0, total: 3 });
 });
 
 test("PDF writes: the anchor once, then a highlight with its text, a pen note and its fingerprints", () => {
@@ -215,4 +215,26 @@ test("the words under a highlight come from the page's text items, whole words o
   // The box takes the middle of the first line (x 150..300 of 100..300) and nothing of the second.
   assert.equal(textInBox(items, view, { x1: 0.25, y1: 0.11, x2: 0.5, y2: 0.13 }), "brave new world");
   assert.equal(textInBox(items, view, { x1: 0, y1: 0.5, x2: 1, y2: 0.6 }), "");
+});
+
+test("other regions: off by default, a translucent band over the box when on, already lifted the second time", () => {
+  const other = [{ box: { x: 0.2, y: 0.4, w: 0.1, h: 0.2 }, color: "#d83b3b", area: 40 }];
+  const res = result({ other, strokes: [stroke(100, 10, 110, 12)] });
+  const off = planBoardLift({ record: RECORD, result: res });
+  assert.equal(planCounts(off).other, 0);
+  assert.equal(off.ink.filter((g) => g.other).length, 0);
+  const on = planBoardLift({ record: RECORD, result: res, toggles: { other: true } });
+  const band = on.ink.find((g) => g.other);
+  assert.ok(band, "an ink item for the region");
+  assert.equal(band.layer, "band");
+  assert.equal(band.color, "red");
+  assert.deepEqual(band.fps, [{ k: "o", b: [40, 40, 20, 20] }]);
+  assert.equal(band.strokes.length, 1, "no stroke tracing: one band stroke");
+  assert.equal(band.width, 100, "the band is as tall as the box (20 mm at 5 world units a mm)");
+  assert.deepEqual(planCounts(on), { pen: 1, highlights: 0, notes: 0, arrows: 0, other: 1, total: 2 });
+  const again = planBoardLift({ record: RECORD, result: res, toggles: { other: true }, existing: band.fps });
+  assert.equal(planCounts(again).other, 0);
+  assert.deepEqual(again.already, ["o1"]);
+  const pdf = planPdfLift({ record: { uid: "r", box: { x: 0, y: 0, w: 200, h: 100 }, page: { pageIndex: 0 } }, result: res, toggles: { other: true } });
+  assert.equal(planCounts(pdf).other, 1, "on a PDF page the region is a highlight over its box");
 });

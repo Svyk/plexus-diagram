@@ -24,7 +24,7 @@ export const RAW_LAYER = "raw";
 export const INK_LAYER = "ink";
 export const NOTE_LAYER = "note";
 export const EDGE_LAYER = "edge";
-export const MARK_CODES = Object.freeze({ pen: "p", drawing: "d", note: "n", arrow: "a", highlight: "h", underline: "u", sidebar: "s" });
+export const MARK_CODES = Object.freeze({ pen: "p", drawing: "d", note: "n", arrow: "a", highlight: "h", underline: "u", sidebar: "s", other: "o" });
 
 const finite = (n) => typeof n === "number" && Number.isFinite(n);
 const half = (n) => Math.round(n * 2) / 2;
@@ -96,7 +96,20 @@ export function separateOptionsFor(strength) {
 }
 
 // Which toggle a mark kind answers to.
-export const toggleOf = (kind) => (kind === "highlight" ? "highlighter" : kind === "drawing" ? "other" : "pen");
+// Heavy filled shapes and stamps the core reports as `result.other` answer to "other"; a drawing is pen ink.
+export const toggleOf = (kind) => (kind === "highlight" ? "highlighter" : "pen");
+
+// The regions of result.other, as marks: { id, kind: "other", color, box (sheet fractions) }. Only when the "other"
+// toggle is on (it is off by default).
+export function otherMarks(result, toggles = {}) {
+  if (toggles.other !== true) return [];
+  const out = [];
+  (Array.isArray(result?.other) ? result.other : []).forEach((r, i) => {
+    const b = r?.box;
+    if (fracBoxOk(b) && b.w > 0 && b.h > 0) out.push({ id: `o${i + 1}`, kind: "other", color: typeof r.color === "string" ? r.color : "", box: { x: b.x, y: b.y, w: b.w, h: b.h } });
+  });
+  return out;
+}
 
 // ---- marks ----
 
@@ -392,6 +405,13 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     if (!["pen", "drawing"].includes(m.kind) || !fresh(m)) continue;
     inkOf(m, INK_LAYER);
   }
+  // Other regions: a translucent band over the box, in the region's colour (no stroke tracing).
+  for (const m of otherMarks(result, toggles)) {
+    if (!fresh(m)) continue;
+    const w = worldOf(m);
+    const band = [{ points: [{ x: w.x, y: w.y + w.h / 2, p: 0.5 }, { x: w.x + w.w, y: w.y + w.h / 2, p: 0.5 }], width: w.h }];
+    inkMarks.push({ mark: m, layer: BAND_LAYER, strokes: band, world: true, color: boardInkColor(m.color), other: true });
+  }
 
   // Ink items: per card the ink sits over, else per cluster of nearby marks; one item per area, layer and colour.
   const groups = new Map();
@@ -411,10 +431,10 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     for (const s of x.strokes.map(toWorld)) {
       if (!s.points.length) continue;
       const color = x.layer === BAND_LAYER ? x.color : boardInkColor(x.strokes[0]?.color || x.mark.color);
-      const key = `${area}|${x.layer}|${color}`;
+      const key = `${area}|${x.layer}|${color}${x.other ? "|other" : ""}`;
       let g = groups.get(key);
       if (!g) {
-        g = { key, layer: x.layer, color, widths: [], strokes: [], fps: [], marks: [] };
+        g = { key, layer: x.layer, color, widths: [], strokes: [], fps: [], marks: [], other: x.other === true };
         groups.set(key, g);
       }
       g.strokes.push({ points: s.points });
@@ -427,7 +447,7 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
   }
   for (const g of groups.values()) {
     const sorted = g.widths.slice().sort((a, b) => a - b);
-    plan.ink.push({ key: g.key, layer: g.layer, color: g.color, width: r1(Math.max(0.5, sorted[sorted.length >> 1] || 2)), strokes: g.strokes, fps: g.fps, marks: g.marks });
+    plan.ink.push({ key: g.key, layer: g.layer, color: g.color, width: r1(Math.max(0.5, sorted[sorted.length >> 1] || 2)), strokes: g.strokes, fps: g.fps, marks: g.marks, ...(g.other ? { other: true } : {}) });
   }
   trimToCap(plan, cap);
   return plan;
@@ -473,12 +493,13 @@ function dropFrom(list, pick, later, ids = null) {
 // What Apply would add, for the dialog: { pen, highlights, notes, arrows, total }.
 export function planCounts(plan) {
   const ink = (plan.ink || []).filter((g) => g.layer === INK_LAYER).reduce((n, g) => n + g.marks.length, 0);
-  const bands = (plan.ink || []).filter((g) => g.layer === BAND_LAYER).reduce((n, g) => n + g.marks.length, 0);
+  const bands = (plan.ink || []).filter((g) => g.layer === BAND_LAYER && !g.other).reduce((n, g) => n + g.marks.length, 0);
+  const other = (plan.ink || []).filter((g) => g.other).reduce((n, g) => n + g.marks.length, 0) + (plan.highlights || []).filter((h) => h.other).length;
   const pen = ink + (plan.penNotes || []).reduce((n, p) => n + p.marks.length, 0);
-  const highlights = (plan.highlights || []).length + bands;
+  const highlights = (plan.highlights || []).filter((h) => !h.other).length + bands;
   const notes = (plan.notes || []).length + (plan.highlights || []).reduce((n, h) => n + h.notes.length, 0) + (plan.textNotes || []).length;
   const arrows = (plan.edges || []).length;
-  return { pen, highlights, notes, arrows, total: pen + highlights + notes + arrows };
+  return { pen, highlights, notes, arrows, other, total: pen + highlights + notes + arrows + other };
 }
 
 // ---- the PDF plan ----
@@ -518,6 +539,11 @@ export function planPdfLift({ record, result, toggles = {}, texts = new Map(), e
     const entry = { markId: m.id, rects, colour, fp: fpOf(m), notes: [] };
     plan.highlights.push(entry);
     byId.set(m.id, entry);
+  }
+  for (const m of otherMarks(result, toggles)) {
+    if (!fresh(m)) continue;
+    const rect = pageRect(mmBox(m.box, sheet));
+    if (rect) plan.highlights.push({ markId: m.id, rects: [rect], colour: annotColorOf(m.color), fp: fpOf(m), notes: [], other: true });
   }
   for (const m of marks) {
     if (m.kind !== "note" || !fresh(m)) continue;
@@ -820,6 +846,14 @@ export function overlayShapes(result, toggles = {}, already = []) {
       const points = [apply(x0, y0), apply(x1, y0), apply(x1, y1), apply(x0, y1)];
       if (points.every(Boolean)) out.bands.push({ color: HL_HEX[r.color] || HL_HEX.yellow, points, done: old });
     }
+  }
+  for (const m of otherMarks(result, toggles)) {
+    const x0 = m.box.x * sheet.w;
+    const y0 = m.box.y * sheet.h;
+    const x1 = (m.box.x + m.box.w) * sheet.w;
+    const y1 = (m.box.y + m.box.h) * sheet.h;
+    const points = [apply(x0, y0), apply(x1, y0), apply(x1, y1), apply(x0, y1)];
+    if (points.every(Boolean)) out.bands.push({ color: /^#[0-9a-f]{6}$/i.test(m.color) ? m.color : HL_HEX.yellow, points, done: false });
   }
   return out;
 }

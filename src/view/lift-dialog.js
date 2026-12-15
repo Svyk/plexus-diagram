@@ -126,7 +126,7 @@ export function openLiftDialog(ctx) {
     const wrap = el("label", "pxd-lift-dialog__toggle", controls);
     const box = el("input", "", wrap);
     box.type = "checkbox";
-    box.checked = true;
+    box.checked = key !== "other";
     box.setAttribute("data-toggle", key);
     el("span", "", wrap).textContent = label;
     box.addEventListener("change", () => ctx.onChange?.({ reason: "toggles", toggles: { ...readToggles(), [key]: box.checked } }));
@@ -298,7 +298,7 @@ export function openLiftDialog(ctx) {
       }
       pick.value = view.picked || "";
     }
-    for (const [k, box] of Object.entries(toggles)) box.checked = view.toggles?.[k] !== false;
+    for (const [k, box] of Object.entries(toggles)) box.checked = k === "other" ? view.toggles?.[k] === true : view.toggles?.[k] !== false;
     if (view.strength !== undefined) strength.value = String(view.strength);
     drawMarks(view);
     drawNotes(view);
@@ -328,7 +328,7 @@ export function openLiftDialog(ctx) {
 export function countsText(c, already = 0) {
   const parts = [];
   const n = (count, one, many) => (count ? `${count} ${count === 1 ? one : many}` : "");
-  for (const p of [n(c.pen, "pen mark", "pen marks"), n(c.highlights, "highlight", "highlights"), n(c.notes, "note", "notes"), n(c.arrows, "arrow", "arrows")]) if (p) parts.push(p);
+  for (const p of [n(c.pen, "pen mark", "pen marks"), n(c.highlights, "highlight", "highlights"), n(c.notes, "note", "notes"), n(c.arrows, "arrow", "arrows"), n(c.other, "other mark", "other marks")]) if (p) parts.push(p);
   const head = parts.length ? `Apply adds ${parts.join(", ")}` : "Nothing new to add";
   return already ? `${head}. Already lifted: ${already}` : head;
 }
@@ -351,7 +351,7 @@ export function openLift(ctx) {
   const toast = ctx.toast || (() => {});
   const now = () => (typeof ctx.now === "function" ? ctx.now() : Date.now());
   const state = {
-    picked: "", corners: null, strength: 50, toggles: { pen: true, highlighter: true, other: true }, texts: new Map(),
+    picked: "", corners: null, strength: 50, toggles: { pen: true, highlighter: true, other: false }, texts: new Map(),
     result: null, record: null, plan: null, error: "", status: "", options: [], busy: true, seq: 0, applying: false,
     faces: new Map(), guess: false,
   };

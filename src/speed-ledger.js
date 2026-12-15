@@ -2,7 +2,8 @@
 // zoom step, card drag, typing in a card, opening a board. Fixed-size histograms only (typed arrays), no per-event
 // objects, no text, no ids. Memory only; "Copy speed report" prints it under "Your gestures".
 //
-// Interface the view can call: ledger.begin(kind), ledger.frame(ts), ledger.end(). The ledger also watches window
+// Interface the view can call: ledger.begin(kind, "view"), ledger.frame(ts), ledger.end("view") (W7 Q1-2: the board view
+// does, at its background hold and its zoom animation; a frame stamp seen twice counts once). The ledger also watches window
 // input in the capture phase (wheel, pointer drag, keys in a card, the rail zoom buttons) so it works without any
 // view edit. Frames come from a requestAnimationFrame loop that runs only while a gesture is live.
 //
@@ -76,6 +77,9 @@ export function createSpeedLedger({
     return s;
   };
   let live = ""; // the gesture kind now live
+  // W7 Q1-2: a gesture the board view opened (begin(kind, "view")). Until the view ends it (end("view")) the window
+  // listeners neither switch nor end it: the view knows the kind exactly and when its gesture is over.
+  let viewKind = "";
   let liveStart = 0;
   let lastTs = 0;
   let rafId = 0;
@@ -114,10 +118,12 @@ export function createSpeedLedger({
     rafId = raf(onFrame);
   };
 
-  function begin(kind) {
+  function begin(kind, by) {
     if (!enabled() || !kind) return;
+    if (by === "view") viewKind = kind;
+    else if (viewKind) return;
     if (live === kind) return;
-    if (live) end();
+    if (live) end("all");
     live = kind;
     liveStart = now();
     lastTs = 0;
@@ -145,7 +151,9 @@ export function createSpeedLedger({
     lastTs = t;
   }
 
-  function end() {
+  function end(by) {
+    if (by === "view") viewKind = "";
+    else if (viewKind && by !== "all") return;
     if (!live) return;
     const s = stat(live);
     s.spanMs += Math.max(0, now() - liveStart);
@@ -241,7 +249,8 @@ export function createSpeedLedger({
     }
   }
   function detach() {
-    end();
+    viewKind = "";
+    end("all");
     for (const id of timers.values()) clearTimer(id);
     timers.clear();
     if (listening) {
@@ -292,6 +301,6 @@ export function createSpeedLedger({
     live: () => live,
     frameInterval,
     snapshot,
-    clear() { end(); stats.clear(); },
+    clear() { viewKind = ""; end("all"); stats.clear(); },
   };
 }

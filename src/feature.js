@@ -131,6 +131,7 @@ import { checkBuiltins } from "./builtin-check.js";
 import { createExtNames } from "./ext-names.js";
 import { createSlowLog } from "./slow-log.js";
 import { createSpeedLedger } from "./speed-ledger.js";
+import { displayFrameMs } from "./frame-clock.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
 
@@ -509,7 +510,8 @@ export async function installPlexusDiagram({
     enabled: () => speedFlags().slowNames !== false,
     schedule: (fn) => sharedBgBudget().run(() => { fn(); return true; }, { label: "ext-names", timeout: 4000 }),
   });
-  const speedLedger = createSpeedLedger({ win, enabled: () => speedFlags().slowLog !== false });
+  // W7 Q1-2: hitches are counted in the display's own frames (Z1's frame clock; 16.7 ms with hzBudget off).
+  const speedLedger = createSpeedLedger({ win, frameMs: displayFrameMs, enabled: () => speedFlags().slowLog !== false });
   const slowLog = createSlowLog({
     win,
     context: (span) => slowContext(span),
@@ -2389,6 +2391,7 @@ export async function installPlexusDiagram({
       tableThumb: (item) => tableThumbFor(owner.rec, item),
       onTableShown: (item) => tableShown(owner.rec, item),
       sidebarDrag,
+      speedLedger,
       ...extra,
       host,
       session: rec0.session,

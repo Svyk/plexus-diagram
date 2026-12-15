@@ -55,38 +55,45 @@ export function scaleOriginalEdges(O) {
 // Bring the photo's gradient image to the original's scale, in place, and return the gain. Both images are scaled to
 // mean 1, but the photo's mean is set by noise and paper grain where the print is sparse (a thin table on a blank
 // page) and by the print where it is dense, so a print edge reads 2 in one and 40 in the other. The original's edge
-// pixels (above its mean) are counted, and the photo's as many strongest pixels are matched to them by their means.
+// pixels (above its mean) are counted, and the photo's as many strongest pixels are matched to them by their medians:
+// ink the original lacks (pen over highlighter) is among the photo's strongest pixels, and would pull a mean.
 export function matchEdgeScale(P, O) {
   const n = O.length;
   let count = 0;
-  let sumO = 0;
+  let maxO = 0;
   let maxP = 0;
   for (let i = 0; i < n; i += 1) {
-    if (O[i] > 1) { count += 1; sumO += O[i]; }
+    if (O[i] > 1) { count += 1; if (O[i] > maxO) maxO = O[i]; }
     if (P[i] > maxP) maxP = P[i];
   }
-  // A page dense with print needs no matching (both means are set by the print), and ink the original lacks (pen
-  // over highlighter) would skew the photo's strongest pixels: only a sparse original is matched.
-  if (!count || !(maxP > 0) || count >= SPARSE_EDGES * n) return 1;
+  if (!count || !(maxP > 0)) return 1;
+  const mo = topMedian(O, maxO, count, 1);
+  const mp = topMedian(P, maxP, count, -Infinity);
+  if (!(mo > 0) || !(mp > 0)) return 1;
+  const gain = Math.max(0.2, Math.min(20, mo / mp));
+  for (let i = 0; i < n; i += 1) P[i] *= gain;
+  return gain;
+}
+
+// The median of the `count` strongest values above `floor`, read from a histogram: the mean of the bin it falls in.
+function topMedian(A, max, count, floor) {
   const BINS = 2048;
   const hist = new Float64Array(BINS);
   const sums = new Float64Array(BINS);
-  const k = (BINS - 1) / maxP;
-  for (let i = 0; i < n; i += 1) {
-    const b = (P[i] * k) | 0;
+  const k = (BINS - 1) / max;
+  for (let i = 0; i < A.length; i += 1) {
+    if (!(A[i] > floor)) continue;
+    const b = (A[i] * k) | 0;
     hist[b] += 1;
-    sums[b] += P[i];
+    sums[b] += A[i];
   }
+  const half = Math.ceil(count / 2);
   let taken = 0;
-  let sumP = 0;
-  for (let b = BINS - 1; b >= 0 && taken < count; b -= 1) {
-    const take = Math.min(hist[b], count - taken);
-    if (take > 0) { sumP += (sums[b] / hist[b]) * take; taken += take; }
+  for (let b = BINS - 1; b >= 0; b -= 1) {
+    taken += hist[b];
+    if (taken >= half && hist[b] > 0) return sums[b] / hist[b];
   }
-  if (!(sumP > 0)) return 1;
-  const gain = Math.max(0.2, Math.min(20, sumO / count / (sumP / taken)));
-  for (let i = 0; i < n; i += 1) P[i] *= gain;
-  return gain;
+  return 0;
 }
 
 function derivatives(src, w, h) {

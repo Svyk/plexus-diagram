@@ -41,7 +41,17 @@ test("edge scales: a sparse original comes down to page-of-text scale and the ph
   assert.ok(Math.abs(P[1] - 7) < 1e-3);
 });
 
-test("a page dense with print is not matched: ink the original lacks would set the photo's gain", () => {
+test("a page dense with print is matched too: its photo's edges come to the original's", () => {
+  const O = new Float32Array(200).fill(0.5);
+  for (let i = 0; i < 40; i += 1) O[i * 5] = 4;
+  const P = new Float32Array(200).fill(0.25);
+  for (let i = 0; i < 40; i += 1) P[i * 5] = 2;
+  const g = matchEdgeScale(P, O);
+  assert.ok(Math.abs(g - 2) < 1e-3, `gain ${g}`);
+  assert.ok(Math.abs(P[0] - 4) < 1e-3);
+});
+
+test("ink the original lacks does not set the photo's gain (pen over highlighter on a page of print)", () => {
   const O = new Float32Array(200).fill(0.5);
   for (let i = 0; i < 40; i += 1) O[i * 5] = 4;
   const P = new Float32Array(200).fill(0.5);

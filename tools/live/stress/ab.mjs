@@ -11,12 +11,12 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { summarize, noiseFloor, verdict } from "./lib/stats.mjs";
 
-const VALUE = new Set(["a", "b", "scenario", "group", "n", "label", "out", "target", "wait", "soak-min"]);
-const BOOL = new Set(["aa", "dry", "force", "keep-going", "inline", "quick"]);
+const VALUE = new Set(["a", "b", "scenario", "group", "n", "label", "out", "target", "wait", "soak-min", "window"]);
+const BOOL = new Set(["aa", "dry", "force", "keep-going", "inline", "quick", "any-window"]);
 const METRICS = ["ttnp", "stalls.total", "stalls.worst", "stalls.n", "frames.max", "content.live.p95", "long.total"];
 
 export function parseArgs(argv) {
-  const a = { a: null, b: null, scenario: null, group: null, n: 5, label: "ab", aa: false, dry: false, force: false, keepGoing: false, inline: false, quick: false, out: null, target: null, waitS: 40, soakMin: null };
+  const a = { a: null, b: null, scenario: null, group: null, n: 5, label: "ab", aa: false, dry: false, force: false, keepGoing: false, inline: false, quick: false, out: null, target: null, waitS: 40, soakMin: null, window: null, anyWindow: false };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -124,6 +124,8 @@ export async function ab(argv, deps = {}) {
   if (a.inline) flags.push("--inline");
   if (a.quick) flags.push("--quick");
   if (a.soakMin != null) flags.push("--soak-min", String(a.soakMin));
+  if (a.window) flags.push("--window", a.window);
+  if (a.anyWindow) flags.push("--any-window");
 
   const startedAt = new Date().toISOString();
   let failed = 0;

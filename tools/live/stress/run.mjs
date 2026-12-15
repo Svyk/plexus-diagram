@@ -14,16 +14,17 @@ import { serveBuild } from "./lib/serve.mjs";
 import { startTrace, stopTrace } from "./lib/trace.mjs";
 import { analyseTrace } from "./lib/trace-analyse.mjs";
 import { nameScripts, attributeStalls } from "./lib/names.mjs";
+import { DEFAULT_WINDOW, parseWindowSpec, windowVerdict, notMeasured, notMeasuredLines } from "./lib/summary.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCENARIO_FILES = ["move", "open", "edit", "idle", "atlas"];
 const PX = "window.__pxdStress";
 
-const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level"]);
-const BOOL_FLAGS = new Set(["trace", "trace-only", "reanalyse", "selectors", "quick", "list", "dry", "cleanup", "keep-going", "inline"]);
+const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level", "window"]);
+const BOOL_FLAGS = new Set(["trace", "trace-only", "reanalyse", "selectors", "quick", "list", "dry", "cleanup", "keep-going", "inline", "any-window"]);
 
 export function parseArgs(argv) {
-  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null };
+  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null, window: DEFAULT_WINDOW, anyWindow: false };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -38,6 +39,7 @@ export function parseArgs(argv) {
     else if (k === "n") a.n = Math.max(1, Number(v) || 1);
     else if (k === "soak-min") a.soakMin = Number(v) || 30;
     else if (k === "timeout") a.timeoutMs = Number(v) || 240000;
+    else if (k === "window") a.window = parseWindowSpec(v);
     else a[camel(k)] = v;
   }
   if (a.traceOnly) a.trace = true; // the traced pass only: no timed repeats
@@ -102,7 +104,7 @@ export async function main(argv, deps = {}) {
   }
   if (a.dry) {
     const bw = await import("./lib/bench-window.mjs");
-    console.log(`out ${bw.OUT_DIR}  label ${a.label}  n ${a.n}  build ${a.build || "installed"}  trace ${a.trace}  quick ${a.quick}`);
+    console.log(`out ${bw.OUT_DIR}  label ${a.label}  n ${a.n}  build ${a.build || "installed"}  trace ${a.trace}  quick ${a.quick}  window ${a.window.join("x")}${a.anyWindow ? " (any window)" : ""}`);
     if (!a.traceOnly) for (let i = 0; i < a.n; i++) for (const s of selected) console.log(`  run ${i + 1}/${a.n}  ${s.group}/${s.name}  needs ${s.needs}${s.leaves ? "  (40 s pacer)" : ""}${s.heavy ? "  [heavy]" : ""}`);
     if (a.trace) for (const s of selected) console.log(`  trace pass  ${s.group}/${s.name}${a.selectors ? "  (selectors)" : ""}`);
     console.log(`${a.traceOnly ? 0 : selected.length * a.n} timed runs${a.trace ? ` + ${selected.length} traced` : ""}`);
@@ -182,8 +184,19 @@ export async function main(argv, deps = {}) {
     release = await bw.acquireLock(c, session);
     const fix = await bw.repairCamera(c);
     if (fix.repaired) console.log(`repaired the shared camera key left by an earlier run: ${fix.was} -> ${fix.now}`);
-    const win = await bw.windowInfo(c);
+    let win = await bw.windowInfo(c);
     if (win.vis !== "visible" || !(win.hz >= 20)) throw new Error(`the bench window must be on screen: visibility ${win.vis}, refresh ${win.hz} Hz (needs visible and 20 Hz or more)`);
+    // the window the numbers are taken in: the target size, or a stop (a small window hides the editing scenarios)
+    if (!a.cleanup) {
+      const fit = await bw.fitWindow(c, a.window);
+      if (fit.tries) console.log(`window ${fit.before.join("x")} -> ${fit.after.join("x")} (target ${a.window.join("x")}, ${fit.tries} resize${fit.tries === 1 ? "" : "s"})`);
+      win = await bw.windowInfo(c);
+      const wv = windowVerdict(a.window, win.inner);
+      if (!wv.ok) {
+        if (!a.anyWindow) throw new Error(wv.msg);
+        console.log(`WARNING ${wv.msg}`);
+      }
+    }
     await bw.saveSidebar(c);
     // the right sidebar takes about 438 px from the board: it must be as closed as it was at start-up before every scenario
     const sidebarOpenNow = () => c.evJson(`JSON.stringify((() => { const el = document.querySelector("#right-sidebar"); return !!el && el.getBoundingClientRect().width > 40; })())`);
@@ -214,6 +227,7 @@ export async function main(argv, deps = {}) {
       take: () => guard(() => evj(`${PX}.take()`)),
       quiet: (o = {}) => guard(() => c.ev(`${PX}.quiet(${J(o)})`, { timeout: (o.max || 20000) + 30000 })),
       info: () => guard(() => evj(`${PX}.info()`)),
+      calibrate: () => guard(() => c.ev(`${PX}.calibrate()`, { timeout: 15000 })),
       cards: () => guard(() => evj(`${PX}.cards()`)),
       mark: (n) => guard(() => c.ev(`(${PX}.mark(${J(n)}), 1)`)),
       act: () => guard(() => c.ev(`(${PX}.act(), 1)`)),
@@ -285,6 +299,7 @@ export async function main(argv, deps = {}) {
       origin = await c.ev(`performance.timeOrigin`);
       plexusStale = true;
       ctx.plexusUrl = null;
+      try { await probe.calibrate(); } catch { /* the probe falls back to its own estimate */ }
     };
     ctx.findBtns = async (re) => c.evJson(`(() => { const v = ${VIEW_JS}; if (!v) return "[]"; const re = new RegExp(${J(re.source)}, ${J(re.flags)}); const out = [];
       for (const b of v.root.querySelectorAll(".pxd-rail .pxd-btn, .pxd-btn")) { const t = (b.getAttribute("title") || "") + " | " + (b.getAttribute("aria-label") || ""); if (!re.test(t)) continue;
@@ -548,6 +563,9 @@ export async function main(argv, deps = {}) {
         const size0 = ctx.size ? { w: Math.round(ctx.size.w), h: Math.round(ctx.size.h) } : null;
         if (s.leaves) await ctx.pace();
         try { info0 = await probe.info(); } catch { /* board not mounted for daily */ }
+        let frameMs = null;
+        try { frameMs = await probe.calibrate(); } catch { /* idle page not reachable */ }
+        line.win = { w: win.inner[0], h: win.inner[1], dpr: win.dpr, board: size0 ? [size0.w, size0.h] : null, frameMs };
         let fs0 = null;
         try { fs0 = await ctx.fsState(); } catch { /* ignore */ }
         if (traced) { await ctx.trace.start(); tracing = true; ctx.trace.on = true; }
@@ -632,6 +650,8 @@ export async function main(argv, deps = {}) {
         if (bad) exitCode = 1;
       } catch (e) { console.log(`WARNING leftovers failed: ${String((e && e.message) || e).slice(0, 200)}`); exitCode = 1; }
     }
+    const nm = notMeasured(lines);
+    if (nm.length) console.log(`NOT MEASURED (${nm.length}):\n${notMeasuredLines(nm).join("\n")}`);
     console.log(`${lines.length} lines in ${resultsFile}${exitCode ? " (some failed)" : ""}`);
     return exitCode;
   } catch (e) {

@@ -8,6 +8,7 @@ import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { median, summarize } from "./lib/stats.mjs";
+import { notMeasured } from "./lib/summary.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BUDGETS_FILE = join(HERE, "budgets.json");
@@ -236,11 +237,16 @@ export function buildReport(opts = {}) {
   const first = mine[0] || {};
   const runs = [...new Set(mine.map((l) => l.run))];
   const win = first.window || {};
+  const wn = first.win || null;
   const out = [];
 
   // 1
   out.push(`# ${opts.title || `Stress board round: ${label}`}`);
-  out.push(`${(first.at || new Date().toISOString()).slice(0, 10)}. Plexus ${first.version || "?"}. Window ${win.inner ? win.inner.join("x") : "?"}, dpr ${win.dpr ? r1(win.dpr) : "?"}, ${win.hz || "?"} Hz. ${mine.length} result lines (${timed.length} timed, ${traced.length} traced). Build sha ${[...new Set(mine.map((l) => l.build && l.build.sha).filter(Boolean))].join(", ") || "none (installed build)"}. ${runs.length} distinct run ids for label ${label}: ${runs.join(", ") || "none"}.`);
+  out.push(`${(first.at || new Date().toISOString()).slice(0, 10)}. Plexus ${first.version || "?"}. Window ${win.inner ? win.inner.join("x") : "?"}${wn && wn.board ? ` (board ${wn.board.join("x")})` : ""}, dpr ${win.dpr ? r1(win.dpr) : "?"}, ${win.hz || "?"} Hz${wn && wn.frameMs ? ` (${f(wn.frameMs)} ms frame)` : ""}. ${mine.length} result lines (${timed.length} timed, ${traced.length} traced). Build sha ${[...new Set(mine.map((l) => l.build && l.build.sha).filter(Boolean))].join(", ") || "none (installed build)"}. ${runs.length} distinct run ids for label ${label}: ${runs.join(", ") || "none"}.`);
+
+  // 1b
+  const nm = notMeasured(timed);
+  if (nm.length) out.push(`## NOT MEASURED\n\nThese scenarios produced no numbers in at least one run. Do not read a missing row as fast.\n\n${table(["scenario", "runs without numbers", "runs", "why"], nm.map((e) => [e.scenario, e.lost, e.runs, `${e.kind}: ${e.reason}`]))}`);
 
   // 2
   out.push(`## Quick check\n\n${table(["Command", "Should print", "Takes"], QUICK_CHECKS.map((r) => r.map((c, i) => (i === 0 ? `\`${c}\`` : c))))}\n\n${WINDOW_NOTE}`);

@@ -218,10 +218,35 @@ export function writeLimiter(perMin = 1200) {
   };
 }
 
+// Resize the window so its INNER size is w x h. Electron has no Browser.setWindowBounds, so the page does it itself:
+// window.resizeTo(outerWidth + (W - innerWidth), outerHeight + (H - innerHeight)). Returns the inner size after each try.
+export async function fitWindow(c, [w, h], { tries = 3, settleMs = 600, tol = 1 } = {}) {
+  const read = () => c.evJson(`JSON.stringify([innerWidth, innerHeight])`);
+  const before = await read();
+  let now = before;
+  const steps = [];
+  for (let i = 0; i < tries; i++) {
+    if (Math.abs(now[0] - w) <= tol && Math.abs(now[1] - h) <= tol) break;
+    await c.ev(`(window.resizeTo(outerWidth + (${w} - innerWidth), outerHeight + (${h} - innerHeight)), 1)`);
+    await sleep(settleMs);
+    now = await read();
+    steps.push(now);
+  }
+  return { before, after: now, tries: steps.length, steps };
+}
+
+// the live board's box, or null when no board is mounted
+export async function boardBox(c) {
+  return c.evJson(`JSON.stringify((() => { const v = ${VIEW_JS}; if (!v) return null; const r = v.root.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; })())`);
+}
+
 export async function windowInfo(c) {
   return c.evJson(`(async () => {
-    const hz = await new Promise((res) => { const d = []; let last = 0; const to = setTimeout(() => res(null), 2500);
-      const f = (ts) => { if (last) d.push(ts - last); last = ts; if (d.length >= 30) { clearTimeout(to); d.sort((a, b) => a - b); res(Math.round(1000 / d[d.length >> 1])); } else requestAnimationFrame(f); }; requestAnimationFrame(f); });
-    return JSON.stringify({ id: ${JSON.stringify(c.id)}, title: document.title, inner: [innerWidth, innerHeight], dpr: devicePixelRatio, vis: document.visibilityState, focus: document.hasFocus(), hz,
+    const gaps = await new Promise((res) => { const d = []; let last = 0; const to = setTimeout(() => res(d), 2500);
+      const f = (ts) => { if (last) d.push(ts - last); last = ts; if (d.length >= 30) { clearTimeout(to); res(d); } else requestAnimationFrame(f); }; requestAnimationFrame(f); });
+    gaps.sort((a, b) => a - b);
+    const med = gaps.length ? gaps[gaps.length >> 1] : null;
+    const hz = med ? Math.round(1000 / med) : null;
+    return JSON.stringify({ id: ${JSON.stringify(c.id)}, title: document.title, inner: [innerWidth, innerHeight], dpr: devicePixelRatio, vis: document.visibilityState, focus: document.hasFocus(), hz, frameMs: med ? Math.round(med * 100) / 100 : null,
       version: window.__plexusDiagram ? window.__plexusDiagram.version : null, hash: location.hash, heapMB: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null }); })()`, { timeout: 15000 });
 }

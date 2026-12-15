@@ -1,0 +1,265 @@
+// Shared with roam-plexus (src/vendor/lift/): keep byte for byte. Separate handwriting from print: flatten the
+// lighting of a photo already warped onto the sheet, compare it with the rendered original, and sort what is new
+// into pen, highlighter and other. Highlighter colours snap to the Plexus highlight palette.
+//
+// Inputs are images of the same size in sheet raster pixels. Nothing here knows about marks or Roam.
+
+import { boxBlur, components, dilateMask, distanceSquared, erodeMask, expandPlane, maxFilter, minFilter, toGray } from "./raster.js";
+import { HIGHLIGHT_COLORS } from "./shared.js";
+
+// Marker ink as it reads on white paper (sRGB), one per HIGHLIGHT_COLORS name.
+export const HIGHLIGHT_INK = Object.freeze({
+  yellow: [255, 234, 70],
+  green: [150, 230, 120],
+  blue: [120, 195, 250],
+  pink: [250, 140, 200],
+  purple: [190, 150, 240],
+  orange: [255, 170, 80],
+  red: [250, 105, 105],
+});
+
+export const SEPARATE_DEFAULTS = Object.freeze({
+  margin: 45, // a pixel this much darker than the print (0..255) may be ink
+  strong: 90, // every ink stroke has some pixel at least this much darker
+  dilate: 2, // the print's dark pixels grow this many pixels, so a small misregistration is not ink
+  hlChroma: 0.15, // highlighter: saturation (max - min) / max at least this
+  hlLight: 115, // and luma at least this
+  hlMinMm2: 6, // a highlighter patch covers at least this many square sheet units
+  penMaxMm: 3, // pen marks are at most this thick; thicker dark ink is "other"
+  inHighlight: 50, // inside a highlighter patch, ink must be this much darker than the patch
+  highlightAlpha: 96,
+});
+
+const clamp255 = (v) => (v < 0 ? 0 : v > 255 ? 255 : v);
+
+// Divide out uneven lighting and paper tint. The background is the brightest channel (highlighter ink keeps it
+// high) under a wide max filter, blurred; the tint is the mean colour of near-white low-saturation pixels.
+// Returns a new RGBA image whose paper reads about 255.
+export function flattenLighting(img, opts = {}) {
+  const { width: w, height: h, data } = img;
+  const n = w * h;
+  const block = Math.max(2, Math.round(opts.block || Math.min(w, h) / 160));
+  const bw = Math.ceil(w / block);
+  const bh = Math.ceil(h / block);
+  const coarse = new Float32Array(bw * bh);
+  for (let y = 0; y < h; y += 1) {
+    const row = ((y / block) | 0) * bw;
+    for (let x = 0; x < w; x += 1) {
+      const k = (y * w + x) * 4;
+      const v = Math.max(data[k], data[k + 1], data[k + 2]);
+      const o = row + ((x / block) | 0);
+      if (v > coarse[o]) coarse[o] = v;
+    }
+  }
+  const radius = Math.max(2, Math.round(opts.radius || Math.max(w, h) / 50 / block));
+  const bg = boxBlur(boxBlur(maxFilter(coarse, bw, bh, radius), bw, bh, radius), bw, bh, radius);
+  const full = expandPlane(bg, bw, bh, block, w, h);
+  let sr = 0, sg = 0, sb = 0, cnt = 0;
+  for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+    const r = data[k], g = data[k + 1], b = data[k + 2];
+    const mx = Math.max(r, g, b);
+    if (mx < full[i] * 0.88 || mx < 40) continue;
+    if (mx - Math.min(r, g, b) > mx * 0.15) continue;
+    sr += r / mx; sg += g / mx; sb += b / mx; cnt += 1;
+  }
+  const tr = cnt ? sr / cnt : 1;
+  const tg = cnt ? sg / cnt : 1;
+  const tb = cnt ? sb / cnt : 1;
+  const out = new Uint8ClampedArray(n * 4);
+  for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+    const s = 255 / Math.max(1, full[i]);
+    out[k] = data[k] * s / tr;
+    out[k + 1] = data[k + 1] * s / tg;
+    out[k + 2] = data[k + 2] * s / tb;
+    out[k + 3] = 255;
+  }
+  return { width: w, height: h, data: out };
+}
+
+function hueOf(c) {
+  const [r, g, b] = c;
+  const mx = Math.max(r, g, b);
+  const mn = Math.min(r, g, b);
+  if (mx === mn) return 0;
+  const d = mx - mn;
+  let h;
+  if (mx === r) h = ((g - b) / d) % 6;
+  else if (mx === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  return (h * 60 + 360) % 360;
+}
+
+// Nearest palette name by hue: a photo washes marker ink out (less saturated) but keeps its hue.
+export function snapHighlightColor(rgb) {
+  const h = hueOf(rgb);
+  let best = HIGHLIGHT_COLORS[0];
+  let bestD = Infinity;
+  for (const name of HIGHLIGHT_COLORS) {
+    const d0 = Math.abs(h - hueOf(HIGHLIGHT_INK[name]));
+    const d = Math.min(d0, 360 - d0);
+    if (d < bestD) { bestD = d; best = name; }
+  }
+  return best;
+}
+
+function rectMask(rects, w, h) {
+  const mask = new Uint8Array(w * h);
+  for (const r of rects || []) {
+    const x0 = Math.max(0, Math.floor(r.x));
+    const y0 = Math.max(0, Math.floor(r.y));
+    const x1 = Math.min(w, Math.ceil(r.x + r.w));
+    const y1 = Math.min(h, Math.ceil(r.y + r.h));
+    for (let y = y0; y < y1; y += 1) mask.fill(1, y * w + x0, y * w + Math.max(x0, x1));
+  }
+  return mask;
+}
+
+// Split ink from print. photoFlat and original are images of one size; opts.scale is raster pixels per sheet unit
+// (default 8); opts.ignore lists { x, y, w, h } rectangles in raster pixels (the marks). Returns
+// { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker }.
+export function inkMask(photoFlat, original, opts = {}) {
+  const o = { ...SEPARATE_DEFAULTS, ...opts };
+  const scale = o.scale || 8;
+  const { width: w, height: h } = photoFlat;
+  const n = w * h;
+  const fd = photoFlat.data;
+  const Lf = toGray(photoFlat);
+  const Lo = toGray(original);
+  const Le = minFilter(Lo, w, h, o.dilate);
+  const ignore = rectMask(o.ignore, w, h);
+  // The sheet's own edge: a bilinear read there mixes in the table, and paper edges shade in photos.
+  const border = o.border ?? Math.max(2, Math.round(scale * 1.5));
+  for (let y = 0; y < h; y += 1) {
+    if (y < border || y >= h - border) { ignore.fill(1, y * w, y * w + w); continue; }
+    ignore.fill(1, y * w, y * w + Math.min(w, border));
+    ignore.fill(1, y * w + Math.max(0, w - border), y * w + w);
+  }
+
+  // Highlighter: light and saturated where the original is plain paper, opened so pen-edge fringes drop out.
+  const od = original.data;
+  const hl = new Uint8Array(n);
+  for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+    if (ignore[i] || Lf[i] < o.hlLight || Lo[i] < 200) continue;
+    if (Math.max(od[k], od[k + 1], od[k + 2]) - Math.min(od[k], od[k + 1], od[k + 2]) > 30) continue;
+    const mx = Math.max(fd[k], fd[k + 1], fd[k + 2]);
+    const mn = Math.min(fd[k], fd[k + 1], fd[k + 2]);
+    if (mx - mn >= 28 && mx - mn >= mx * o.hlChroma) hl[i] = 1;
+  }
+  const rOpen = Math.max(1, Math.round(scale * 0.3));
+  const opened = dilateMask(erodeMask(hl, w, h, rOpen), w, h, rOpen);
+  const hcc = components(opened, w, h);
+  const minArea = o.hlMinMm2 * scale * scale;
+  const patchColor = new Array(hcc.count + 1).fill(null);
+  const patchL = new Float32Array(hcc.count + 1);
+  {
+    const sum = new Float64Array((hcc.count + 1) * 4);
+    for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+      const id = hcc.labels[i];
+      if (!id || !hl[i]) continue;
+      sum[id * 4] += fd[k]; sum[id * 4 + 1] += fd[k + 1]; sum[id * 4 + 2] += fd[k + 2]; sum[id * 4 + 3] += 1;
+    }
+    for (let id = 1; id <= hcc.count; id += 1) {
+      const c = sum[id * 4 + 3];
+      if (hcc.area[id] < minArea || !c) continue;
+      const rgb = [sum[id * 4] / c, sum[id * 4 + 1] / c, sum[id * 4 + 2] / c];
+      patchColor[id] = snapHighlightColor(rgb);
+      if (o.debug) o.debug.push({ id, rgb: rgb.map(Math.round), color: patchColor[id], area: hcc.area[id] });
+      patchL[id] = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    }
+  }
+  // Each kept patch, closed over the print it covers, is the highlighter region; its luma is the expected paper.
+  const kept = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) if (patchColor[hcc.labels[i]]) kept[i] = 1;
+  const rClose = Math.max(1, Math.round(scale * 0.6));
+  const region = erodeMask(dilateMask(kept, w, h, rClose), w, h, rClose);
+  const near = dilateMask(region, w, h, 2);
+  // Region pixels that the closing added take the label of a kept neighbour patch.
+  const regionLabel = new Int32Array(n);
+  for (let i = 0; i < n; i += 1) if (kept[i]) regionLabel[i] = hcc.labels[i];
+  for (let pass = 0; pass < rClose + 3; pass += 1) {
+    let changed = false;
+    for (let y = 0; y < h; y += 1) for (let x = 0; x < w; x += 1) {
+      const i = y * w + x;
+      if (!near[i] || regionLabel[i]) continue;
+      const lab = (x > 0 && regionLabel[i - 1]) || (x < w - 1 && regionLabel[i + 1]) || (y > 0 && regionLabel[i - w]) || (y < h - 1 && regionLabel[i + w]) || 0;
+      if (lab) { regionLabel[i] = lab; changed = true; }
+    }
+    if (!changed) break;
+  }
+
+  // Darker-than-expected plane; inside a highlighter region the expected value is the patch's luma.
+  const darker = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    if (ignore[i]) continue;
+    let e = Le[i];
+    const lab = regionLabel[i];
+    if (lab && patchL[lab]) e = Math.min(e, patchL[lab] + o.margin - o.inHighlight);
+    darker[i] = e - Lf[i];
+  }
+  const peak = maxFilter(darker, w, h, Math.max(2, Math.round(scale * 0.4)));
+  const cand = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) if (darker[i] > o.margin && darker[i] >= 0.5 * peak[i]) cand[i] = 1;
+  const pcc = components(cand, w, h);
+  const strong = new Uint8Array(pcc.count + 1);
+  for (let i = 0; i < n; i += 1) if (pcc.labels[i] && darker[i] > o.strong) strong[pcc.labels[i]] = 1;
+  const minInk = Math.max(6, 0.4 * scale * scale);
+  const keepInk = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const id = pcc.labels[i];
+    if (id && strong[id] && pcc.area[id] >= minInk) keepInk[i] = 1;
+  }
+  const dist = distanceSquared(keepInk, w, h);
+  const thick = new Float32Array(pcc.count + 1);
+  for (let i = 0; i < n; i += 1) if (keepInk[i] && dist[i] > thick[pcc.labels[i]]) thick[pcc.labels[i]] = dist[i];
+  const penMask = new Uint8Array(n);
+  const otherMask = new Uint8Array(n);
+  const maxR = (o.penMaxMm * scale) / 2;
+  for (let i = 0; i < n; i += 1) {
+    if (!keepInk[i]) continue;
+    if (Math.sqrt(thick[pcc.labels[i]]) > maxR) otherMask[i] = 1;
+    else penMask[i] = 1;
+  }
+
+  // Ink layer: pen pixels in the ink's own colour with coverage as alpha; highlighter in its palette colour.
+  const coreSum = new Float64Array((pcc.count + 1) * 5);
+  for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+    const id = pcc.labels[i];
+    if (!keepInk[i] || darker[i] < 0.8 * peak[i]) continue;
+    coreSum[id * 5] += fd[k]; coreSum[id * 5 + 1] += fd[k + 1]; coreSum[id * 5 + 2] += fd[k + 2];
+    coreSum[id * 5 + 3] += darker[i]; coreSum[id * 5 + 4] += 1;
+  }
+  const inkLayer = new Uint8ClampedArray(n * 4);
+  const highlightMasks = new Map();
+  for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+    if (keepInk[i]) {
+      const id = pcc.labels[i];
+      const c = coreSum[id * 5 + 4] || 1;
+      if (otherMask[i]) {
+        inkLayer[k] = fd[k]; inkLayer[k + 1] = fd[k + 1]; inkLayer[k + 2] = fd[k + 2]; inkLayer[k + 3] = 255;
+      } else {
+        inkLayer[k] = coreSum[id * 5] / c;
+        inkLayer[k + 1] = coreSum[id * 5 + 1] / c;
+        inkLayer[k + 2] = coreSum[id * 5 + 2] / c;
+        inkLayer[k + 3] = clamp255((255 * darker[i]) / Math.max(1, coreSum[id * 5 + 3] / c));
+      }
+      continue;
+    }
+    const lab = regionLabel[i];
+    if (!lab || !region[i] || !patchColor[lab]) continue;
+    const name = patchColor[lab];
+    let m = highlightMasks.get(name);
+    if (!m) { m = new Uint8Array(n); highlightMasks.set(name, m); }
+    m[i] = 1;
+    const ink = HIGHLIGHT_INK[name];
+    inkLayer[k] = ink[0]; inkLayer[k + 1] = ink[1]; inkLayer[k + 2] = ink[2]; inkLayer[k + 3] = o.highlightAlpha;
+  }
+  const highlights = [];
+  for (const name of HIGHLIGHT_COLORS) {
+    const mask = highlightMasks.get(name);
+    if (!mask) continue;
+    let area = 0;
+    for (let i = 0; i < n; i += 1) area += mask[i];
+    highlights.push({ color: name, mask, area });
+  }
+  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker };
+}

@@ -1,0 +1,182 @@
+// Shared with roam-plexus (src/vendor/lift/): keep byte for byte. Lift handwriting from a photo of a printed sheet:
+// find the sheet (marks, or the page outline), warp it flat, line it up with the original, separate the ink and
+// turn it into strokes and highlight rectangles.
+//
+// liftPhoto(photo, { renderOriginal, sheetSize, workSize }) is async because renderOriginal may be (pdf.js renders
+// are). renderOriginal(w, h, info) returns the printed sheet without marks as an image of w x h. Nothing here touches the
+// DOM or Roam.
+
+import { apply, homographyFrom4, invert, multiply, pageQuadGuess, warp } from "./homography.js";
+import { detectMarks, markCenters, markRects, readSheetCode } from "./marks.js";
+import { toGray, resizeArea } from "./raster.js";
+import { affineToH, refineRegistration } from "./register.js";
+import { flattenLighting, inkMask } from "./separate.js";
+import { highlightRects, textLines, vectorizePen } from "./vectorize.js";
+
+export const LIFT_WORK_SIZE = 2400;
+
+// Paper sizes in mm, portrait; liftPhoto also tries each turned sideways.
+export const PAPER_SIZES = Object.freeze({
+  letter: { w: 215.9, h: 279.4 },
+  a4: { w: 210, h: 297 },
+  tabloid: { w: 279.4, h: 431.8 },
+  a3: { w: 297, h: 420 },
+});
+
+const now = () => (globalThis.performance && typeof globalThis.performance.now === "function" ? globalThis.performance.now() : Date.now());
+
+function sizeList(sheetSize) {
+  if (Array.isArray(sheetSize)) return sheetSize.filter((s) => s && s.w > 0 && s.h > 0);
+  if (sheetSize && sheetSize.w > 0 && sheetSize.h > 0) return [sheetSize];
+  const out = [];
+  for (const s of Object.values(PAPER_SIZES)) out.push({ w: s.w, h: s.h }, { w: s.h, h: s.w });
+  return out;
+}
+
+// Lift a photo. Options:
+//   renderOriginal(w, h, { sheetId, codeOk, corners, marked }) -> image (or a promise of one): the sheet as printed,
+//   without marks. sheetId is null when no code was read; corners are the page corners in photo px, TL TR BR BL.
+//   sheetSize: { w, h } in sheet units (mm), or a list to try in order (default: the PAPER_SIZES, both ways round).
+//   workSize: long side the photo is shrunk to first (default 2400).
+//   corners: four photo points TL TR BR BL of the paper edge, when the user placed them (skips mark detection).
+// Returns { ok, reason, marked, sheetId, codeOk, sheet, corners, H, residual, registration, scale, size, strokes,
+//   highlights, inkLayer, penMask, timings }. H maps sheet units to photo pixels. Strokes are in sheet units;
+//   highlight rectangles in sheet fractions.
+export async function liftPhoto(photo, opts = {}) {
+  const timings = {};
+  let t = now();
+  const lap = (name) => {
+    const n = now();
+    timings[name] = Math.round((n - t) * 10) / 10;
+    t = n;
+  };
+  const start = t;
+  const workSize = opts.workSize || LIFT_WORK_SIZE;
+  const long = Math.max(photo.width, photo.height);
+  const f = long > workSize ? long / workSize : 1;
+  const work = f > 1 ? resizeArea(photo, Math.round(photo.width / f), Math.round(photo.height / f)) : photo;
+  const kx = photo.width / work.width;
+  const ky = photo.height / work.height;
+  const gray = toGray(work);
+  lap("shrink");
+
+  const sizes = sizeList(opts.sheetSize);
+  let sheet = sizes[0];
+  let Hm = null;
+  let corners = null;
+  let marked = false;
+  let sheetId = 0;
+  let codeOk = false;
+  let markScore = 0;
+  if (Array.isArray(opts.corners) && opts.corners.length === 4) {
+    corners = opts.corners.map((p) => ({ x: p.x / kx, y: p.y / ky }));
+  } else {
+    const found = detectMarks(work, { gray });
+    if (found) {
+      marked = true;
+      markScore = found.score;
+      corners = found.corners;
+      let chosen = null;
+      for (const size of sizes) {
+        for (let r = 0; r < 4 && !chosen; r += 1) {
+          const dst = [0, 1, 2, 3].map((k) => found.corners[(k + r) % 4]);
+          const H = homographyFrom4(markCenters(size), dst);
+          if (!H) continue;
+          const code = readSheetCode(work, H, size, { gray });
+          if (code.ok) chosen = { size, H, id: code.id, dst };
+        }
+        if (chosen) break;
+      }
+      if (chosen) {
+        sheet = chosen.size;
+        Hm = chosen.H;
+        sheetId = chosen.id;
+        codeOk = true;
+        corners = chosen.dst;
+      } else {
+        Hm = homographyFrom4(markCenters(sheet), found.corners);
+      }
+    }
+  }
+  lap("marks");
+  if (!corners) {
+    const guess = pageQuadGuess(work);
+    if (!guess) return { ok: false, reason: "no-page", timings };
+    corners = guess.corners;
+    markScore = guess.score;
+  }
+  if (!Hm) {
+    Hm = homographyFrom4([{ x: 0, y: 0 }, { x: sheet.w, y: 0 }, { x: sheet.w, y: sheet.h }, { x: 0, y: sheet.h }], corners);
+  }
+  if (!Hm) return { ok: false, reason: "no-geometry", timings };
+
+  // Raster scale: the photo's own pixels per sheet unit (from the mapped sheet edges), capped by the work size.
+  const tl = apply(Hm, { x: 0, y: 0 });
+  const tr = apply(Hm, { x: sheet.w, y: 0 });
+  const br = apply(Hm, { x: sheet.w, y: sheet.h });
+  const bl = apply(Hm, { x: 0, y: sheet.h });
+  const pxPerUnit = (Math.hypot(tr.x - tl.x, tr.y - tl.y) + Math.hypot(br.x - bl.x, br.y - bl.y)) / (2 * sheet.w) / 2
+    + (Math.hypot(bl.x - tl.x, bl.y - tl.y) + Math.hypot(br.x - tr.x, br.y - tr.y)) / (2 * sheet.h) / 2;
+  const scaleWanted = Math.min(pxPerUnit * (opts.oversample || 1), workSize / Math.max(sheet.w, sheet.h));
+  const W = Math.max(16, Math.round(sheet.w * scaleWanted));
+  const Hh = Math.max(16, Math.round(sheet.h * scaleWanted));
+  const sx = W / sheet.w;
+  const sy = Hh / sheet.h;
+  const scale = (sx + sy) / 2;
+  const rasterToSheet = [1 / sx, 0, 0, 0, 1 / sy, 0, 0, 0, 1];
+  let Hr = multiply(Hm, rasterToSheet);
+  lap("geometry");
+
+  // The renderer is told what the photo showed, so a caller can pick the sheet (or ask) before it draws: the id read
+  // from the code (null when none read), whether the code passed its check, the page corners in photo pixels
+  // (TL TR BR BL) and whether marks were found. It may return a promise.
+  const pageCorners = [tl, tr, br, bl].map((p) => ({ x: p.x * kx, y: p.y * ky }));
+  const original = await opts.renderOriginal(W, Hh, { sheetId: codeOk ? sheetId : null, codeOk, corners: pageCorners, marked });
+  lap("original");
+  const origGray = toGray(original);
+  let warped = warp(work, Hr, W, Hh);
+  let flat = flattenLighting(warped);
+  lap("warp");
+  const registration = refineRegistration(toGray(flat), origGray, W, Hh, opts.register);
+  if (registration.moved > 0.15) {
+    Hr = multiply(Hr, affineToH(registration.A));
+    warped = warp(work, Hr, W, Hh);
+    flat = flattenLighting(warped);
+  }
+  lap("register");
+
+  const ignore = marked
+    ? markRects(sheet).map((r) => ({ x: r.x * sx, y: r.y * sy, w: r.w * sx, h: r.h * sy }))
+    : [];
+  const sep = inkMask(flat, original, { scale, ignore, ...(opts.separate || {}) });
+  lap("separate");
+  const strokes = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
+  const lines = textLines(origGray, W, Hh);
+  const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale) });
+  lap("vectorize");
+
+  const H = multiply([kx, 0, 0, 0, ky, 0, 0, 0, 1], multiply(Hr, [sx, 0, 0, 0, sy, 0, 0, 0, 1]));
+  const Hn = H.map((v) => v / H[8]);
+  timings.total = Math.round((now() - start) * 10) / 10;
+  return {
+    ok: true,
+    reason: registration.ok ? "" : "not-lined-up",
+    marked,
+    markScore,
+    sheetId,
+    codeOk,
+    sheet: { w: sheet.w, h: sheet.h },
+    corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })),
+    H: Hn,
+    Hinv: invert(Hn),
+    residual: registration.residual,
+    registration,
+    scale,
+    size: { w: W, h: Hh },
+    strokes,
+    highlights,
+    inkLayer: sep.inkLayer,
+    penMask: sep.penMask,
+    timings,
+  };
+}

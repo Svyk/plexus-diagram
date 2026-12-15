@@ -113,3 +113,63 @@ test("H1-3: thirty sweep moves query the chrome zones once and take the budget h
     f.restore();
   }
 });
+
+// F1b-3: on a big board the hit shield takes the moves and the rest call places the dot. The same-stamp skip holds only
+// while the dot is still up.
+async function mountBigHero() {
+  const cards = [HERO];
+  for (let i = 0; i < 405; i += 1) cards.push({ uid: `padC${String(i).padStart(5, "0")}`, string: `Pad ${i}`, plexus: { x: 600 + (i % 20) * 260, y: 220 + Math.floor(i / 20) * 160, w: 220, h: 120 } });
+  const f = mountUx({ cards, view: { initialViewport: { x: 0, y: 0, zoom: 1 } } });
+  f.view.root.parentElement.className = "pxd-mount";
+  await show(f);
+  for (let i = 0; i < 6; i += 1) { await tick(20); f.stub.flushFrames(); f.stub.flushIdle(); }
+  const hero = f.view.root.querySelector("[data-uid=cardHero1]");
+  const row1 = hero.querySelector("[data-pxd-row=kidH00001] .pxd-block__text");
+  assert.ok(row1, "row mounted");
+  const pad = f.view.root.querySelector("[data-uid=padC00000]");
+  assert.ok(pad, "pad card attached");
+  let calls = 0;
+  let under = row1;
+  f.stub.document.elementFromPoint = () => { calls += 1; return under; };
+  const move = (target, x, y) => f.stub.dispatch(target, "pointermove", { pointerId: 1, buttons: 0, clientX: x, clientY: y });
+  const rest = async () => { for (let i = 0; i < 4; i += 1) { await tick(40); f.stub.flushTimers(); f.stub.flushFrames(); } };
+  const dot = () => f.view.root.querySelector(".pxd-row-port")?.getAttribute?.("data-pxd-row-port") || "";
+  return { f, row1, pad, move, rest, dot, calls: () => calls, reset: () => { calls = 0; }, setUnder: (n) => { under = n; } };
+}
+
+test("F1b-3: rest on a row, move off without resting (dot hidden), return to the same pixel and rest: one read, the dot shows", async () => {
+  const h = await mountBigHero();
+  try {
+    h.move(h.row1, 340, 270);
+    await h.rest();
+    assert.equal(h.dot(), "kidH00001", "the rest placed the dot");
+    // Onto the pad card: the sweep hides the dot. Straight back before the rest timer fires.
+    h.setUnder(h.pad);
+    h.move(h.pad, 700, 300);
+    assert.equal(h.dot(), "", "the sweep hid the dot");
+    // The pad move raised the shield: the return move reaches the board through it, not through the row.
+    const shield = h.f.stub.document.body.querySelector(".pxd-hit-shield");
+    assert.ok(shield, "the hit shield is up");
+    h.setUnder(h.row1);
+    h.reset();
+    h.move(shield, 340, 270);
+    assert.equal(h.dot(), "", "no dot before the rest");
+    await h.rest();
+    assert.equal(h.calls(), 1, "one read at the returned pixel");
+    assert.equal(h.dot(), "kidH00001", "the dot shows again");
+  } finally { h.f.view.dispose(); h.f.restore(); }
+});
+
+test("F1b-3: same pixel with the dot still up does no read", async () => {
+  const h = await mountBigHero();
+  try {
+    h.move(h.row1, 340, 270);
+    await h.rest();
+    assert.equal(h.dot(), "kidH00001");
+    h.reset();
+    h.move(h.row1, 340, 270);
+    await h.rest();
+    assert.equal(h.calls(), 0, "no read while the dot is up at the same pixel");
+    assert.equal(h.dot(), "kidH00001");
+  } finally { h.f.view.dispose(); h.f.restore(); }
+});

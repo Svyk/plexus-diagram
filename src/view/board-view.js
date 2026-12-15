@@ -4167,10 +4167,12 @@ function buildBoardView(onFail, {
   // rail-zoom run on the stress board. The key is kept per card while the board object and the card's own string
   // are the same (a data change rebuilds the board), and at most COVER_ROWS_TTL_MS, like coverRowsIndex.
   const coverKeyMemo = new Map();
-  const coverKeyStats = { reads: 0, hits: 0 };
-  const coverKeyMemoOn = () => { try { return notedSpeedFlags().coverKeyMemo !== false; } catch { return false; } };
-  const coverUrlOf = (item) => {
-    if (!item || !coverKeyMemoOn()) return coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+  const coverKeyStats = { reads: 0, hits: 0, flagReads: 0 };
+  // F1b-1: a loop reads the flag once at its top and hands it to coverUrlOf / canvasCoverOf; a lone call reads it itself.
+  const coverKeyMemoOn = () => { coverKeyStats.flagReads += 1; try { return notedSpeedFlags().coverKeyMemo !== false; } catch { return false; } };
+  const coverUrlOf = (item, memoOn) => {
+    if (!item) return coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    if (!(memoOn === undefined ? coverKeyMemoOn() : memoOn)) return coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
     const current = board();
     const at = Date.now();
     const memo = typeof item.uid === "string" ? coverKeyMemo.get(item.uid) : null;
@@ -4267,8 +4269,9 @@ function buildBoardView(onFail, {
   const uidForCoverUrl = (url) => {
     const key = coverKey(url);
     if (!key) return "";
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
-      if (item?.kind === "pdf" && coverUrlOf(item) === key) return item.uid;
+      if (item?.kind === "pdf" && coverUrlOf(item, memoOn) === key) return item.uid;
     }
     return "";
   };
@@ -4313,8 +4316,9 @@ function buildBoardView(onFail, {
   const takeCoverUids = (urls) => {
     const uids = [];
     const cull = coverCullOn();
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
-      if (item?.kind !== "pdf" || !urls?.has(coverUrlOf(item))) continue;
+      if (item?.kind !== "pdf" || !urls?.has(coverUrlOf(item, memoOn))) continue;
       if (cull && !coverBodyOnScreen(item)) continue;
       uids.push(item.uid);
     }
@@ -4399,13 +4403,14 @@ function buildBoardView(onFail, {
   const CANVAS_COVERS_MAX = 320;
   const PUBLIC_COVER_URL = /^https?:\/\//i;
   const ENC_COVER_URL = /\.enc(?:[?#]|$)/i;
-  const canvasCoverOf = (item) => {
+  const canvasCoverOf = (item, memoOn) => {
     if (!item || (item.kind !== "pdf" && item.kind !== "image")) return null;
     try { if (notedSpeedFlags().canvasCovers === false) return null; } catch { return null; }
     let src = null;
     if (item.kind === "pdf") {
       let key = "";
-      if (coverKeyMemoOn()) { try { key = coverUrlOf(item); } catch { key = ""; } } else key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
+      const memo = memoOn === undefined ? coverKeyMemoOn() : memoOn;
+      if (memo) { try { key = coverUrlOf(item, true); } catch { key = ""; } } else key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
       if (!key) return null;
       const face = coverFaces.get(key);
       // A card never built (overview canvas) asks the cover store once; the load redraws the canvas.
@@ -4470,9 +4475,10 @@ function buildBoardView(onFail, {
     const zoom = Number(vp?.zoom) > 0 ? Number(vp.zoom) : 1;
     const view = size.width ? visibleWorldRect(vp, size, 0) : null;
     const cards = [];
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
       if (!item || item.kind !== "pdf") continue;
-      const url = coverUrlOf(item);
+      const url = coverUrlOf(item, memoOn);
       if (!url || !firstPageAllowed(url)) continue;
       const rect = rects().get(item.uid);
       if (!rect) continue;
@@ -4635,9 +4641,10 @@ function buildBoardView(onFail, {
     const r = rects();
     const now = Date.now();
     let pending = 0;
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
       if (item?.kind !== "pdf") continue;
-      const url = coverUrlOf(item);
+      const url = coverUrlOf(item, memoOn);
       const blockUid = pdfBlockUid(item);
       if (!url || !blockUid) continue;
       const rect = r.get(item.uid);
@@ -5864,13 +5871,13 @@ function buildBoardView(onFail, {
   const burstPairs = new Map();
   let burstBoard = null;
   const wheelNoAllocOn = () => { try { return notedSpeedFlags().wheelNoAlloc !== false; } catch { return false; } };
-  const burstEntry = (item, rect) => {
+  const burstEntry = (item, rect, memoOn) => {
     let entry = burstEntries.get(item.uid);
     if (!entry) { entry = { uid: item.uid, rect, color: "", title: "", cover: "", coverFit: "cover" }; burstEntries.set(item.uid, entry); }
     entry.rect = rect;
     entry.color = item.color || "";
     entry.title = item.title || "";
-    entry.cover = canvasCoverOf(item);
+    entry.cover = canvasCoverOf(item, memoOn);
     entry.coverFit = item.kind === "image" ? "contain" : "cover";
     const shape = item.type === "text" && item.shape ? item.shape : undefined;
     if (shape !== undefined || "shape" in entry) entry.shape = shape;
@@ -5895,12 +5902,13 @@ function buildBoardView(onFail, {
     const items = [];
     const keep = wheelNoAllocOn();
     if (!keep || burstBoard !== b) { burstEntries.clear(); burstPairs.clear(); burstBoard = keep ? b : null; }
+    const memoOn = coverKeyMemoOn();
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
       if (!rect || itemsR.attachedUid(item.uid)) continue;
-      if (!keep) { items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) }); continue; }
-      items.push(burstEntry(item, rect));
+      if (!keep) { items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item, memoOn), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) }); continue; }
+      items.push(burstEntry(item, rect, memoOn));
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
@@ -5929,6 +5937,9 @@ function buildBoardView(onFail, {
   const coverOnceOn = () => { try { return notedSpeedFlags().coverOncePerSettle !== false; } catch { return false; } };
   const coverStats = { released: 0, painted: 0, held: 0, skipped: 0 };
   let coverReleaseFrame = null;
+  // F1b-2: the queued hand-off paint was skipped because a press began in that frame. A press that ends as a plain
+  // click has no settle to paint it, so the no-settle end of the gesture runs the release then.
+  let coverReleaseSkipped = false;
   // A card counts as drawn when its shell exists. A parked or detached shell was painted and then
   // taken out of the document, so it still counts. Map-zoom cover boxes are the same card colour as
   // the board, so they do not. Overview still releases an edge onto those boxes (3.31.0). An end
@@ -6011,6 +6022,7 @@ function buildBoardView(onFail, {
   // It is painted once, at the start of the next frame, after the browser has done that style pass in its own frame;
   // the canvas up now (the burst at the new zoom, or the last cover) stays until then. Requests in between share it.
   const releaseUnderlay = () => {
+    coverReleaseSkipped = false;
     if (overviewCanvasOn() && paintOverviewCanvas()) return;
     coverStats.released += 1;
     if (!coverOnceOn()) { releaseNow(); return; }
@@ -6019,7 +6031,7 @@ function buildBoardView(onFail, {
       coverReleaseFrame = null;
       if (disposed || suspended) return;
       // A gesture or a new settle's slices own the canvas now; their own hand-off paints the cover.
-      if (gesturing || wheelLayer || slicing) { coverStats.skipped += 1; return; }
+      if (gesturing || wheelLayer || slicing) { coverStats.skipped += 1; coverReleaseSkipped = true; return; }
       if (overviewCanvasOn() && paintOverviewCanvas()) return;
       releaseNow();
     }, "cover-release");
@@ -6032,11 +6044,12 @@ function buildBoardView(onFail, {
     const view = visibleWorldRect(vp, size, 0);
     const r = paintRects();
     const out = [];
+    const memoOn = coverKeyMemoOn();
     for (const item of b.items.values()) {
       if (item.type === "section" || skip?.has(item.uid)) continue;
       const rect = r.get(item.uid);
       if (!rect || !rectsIntersect(rect, view) || itemsR.attachedUid(item.uid)) continue;
-      out.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover" });
+      out.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item, memoOn), coverFit: item.kind === "image" ? "contain" : "cover" });
     }
     return out;
   };
@@ -6116,6 +6129,7 @@ function buildBoardView(onFail, {
     const r = paintRects();
     const sel = new Set(selection.items);
     const items = [];
+    const memoOn = coverKeyMemoOn();
     for (const uid of b.order) {
       const item = b.items.get(uid);
       if (!item || item.type === "section") continue;
@@ -6123,7 +6137,7 @@ function buildBoardView(onFail, {
       if (!rect || itemsR.attachedUid(uid)) continue;
       const hit = Boolean(canvasSearch?.has(uid));
       const dim = Boolean((canvasSearch && !hit) || (canvasFocus && !canvasFocus.has(uid)));
-      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
+      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item, memoOn), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     for (const e of b.edges.values()) {
@@ -13285,7 +13299,10 @@ function buildBoardView(onFail, {
           }
           // No settle. A badge read that was waiting out the gesture still goes; it is not a camera settle.
           if (settleOwed) { settleOwed = false; settle(); }
-          else refreshBadges();
+          else {
+            refreshBadges();
+            if (coverReleaseSkipped) releaseUnderlay();
+          }
           syncRowPortAtPointer(true);
           return;
         }
@@ -14946,7 +14963,9 @@ function buildBoardView(onFail, {
     if (!lastPointer || typeof doc.elementFromPoint !== "function") return;
     if (!rowPortLazyOn()) { readRowPort(); return; }
     if (!rowPortModelHasCard()) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
-    if (rowSyncSame(rowSyncStamp())) return;
+    // F1b-3: the same stamp skips only while the dot is still up; a dot hidden since (a sweep onto another card, a body
+    // re-render, a leave) is read again at the same pixel.
+    if (rowSyncSame(rowSyncStamp()) && (itemsR.rowPortCardUid?.() || "")) return;
     const run = () => {
       if (rowPortBlocked() || !lastPointer) return;
       if (pointInChrome(lastPointer.x, lastPointer.y)) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
@@ -14972,6 +14991,7 @@ function buildBoardView(onFail, {
     if (pointInChrome(event.clientX || 0, event.clientY || 0)) {
       dropSweepShield();
       itemsR.setHover(null);
+      rowSyncAt = null;
       itemsR.hideRowPort?.();
       return false;
     }
@@ -14986,7 +15006,7 @@ function buildBoardView(onFail, {
     const item = hit?.part === "body" ? b.items.get(hit.uid) : null;
     const uid = item?.type === "card" ? hit.uid : null;
     const portCard = itemsR.rowPortCardUid?.() || "";
-    if (portCard && portCard !== (uid || "")) itemsR.hideRowPort?.();
+    if (portCard && portCard !== (uid || "")) { rowSyncAt = null; itemsR.hideRowPort?.(); }
     itemsR.setHover(uid);
     if (sweepRest) { sweepRest(); sweepRest = null; }
     sweepRest = timers.later(() => {
@@ -15070,6 +15090,7 @@ function buildBoardView(onFail, {
     tablePointer = null;
     pointerInside = false;
     if (pointerBoard === root) pointerBoard = null;
+    rowSyncAt = null;
     itemsR.hideRowPort?.();
   });
   const closeHighlightDialog = () => {
@@ -18203,7 +18224,10 @@ function buildBoardView(onFail, {
         if (itemsR.attachedUid(item.uid)) attached += 1;
         else if (under?.has(item.uid)) covered += 1;
       }
-      return { inView, attached, covered, missing: inView - attached - covered, lod: tier, edges: edgesR.attachedCount?.() ?? 0 };
+      // F1b-2: boxes on the canvas for a card no longer on the board (a box a delete leaves), and boxes under an attached shell.
+      let gone = 0, under2 = 0;
+      if (under) for (const uid of under) { if (!b.items.has(uid)) gone += 1; else if (itemsR.attachedUid(uid)) under2 += 1; }
+      return { inView, attached, covered, missing: inView - attached - covered, gone, underShells: under2, lod: tier, edges: edgesR.attachedCount?.() ?? 0 };
     },
     // C2 probe: whether the overview canvas tier is on, and how many times it was drawn.
     flipStats() {
@@ -18211,7 +18235,7 @@ function buildBoardView(onFail, {
     },
     // E3 probe: underlay bitmap redraws and reallocations since the mount.
     underlayStats() {
-      return { ...underlay.stats(), cover: { ...coverStats } };
+      return { ...underlay.stats(), cover: { ...coverStats }, coverKey: { ...coverKeyStats }, shown: underlay.isShown(), kind: underlay.isShown() ? underlayKind : "" };
     },
     // W7 Q1 probe: the quiet animations' counters (null with the flag off).
     quietAnims() {

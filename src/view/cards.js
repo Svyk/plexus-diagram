@@ -8760,6 +8760,16 @@ export function createItemRenderer({
   let badgePassVal = null;
   let badgeArrayAllocs = 0;
   let badgePassKeys = 0;
+  // F1b-1: the badgeMemo speed flag is read once per pass (undefined: not read yet in this pass), once per lone call.
+  let badgeMemoPass;
+  let badgeMemoReads = 0;
+  const badgeMemoOn = () => {
+    if (badgePassOn && badgeMemoPass !== undefined) return badgeMemoPass;
+    badgeMemoReads += 1;
+    const on = speedOf().badgeMemo !== false;
+    if (badgePassOn) badgeMemoPass = on;
+    return on;
+  };
   const badgePassNow = () => {
     badgePassKeys += 1;
     const day = new Date();
@@ -8805,8 +8815,8 @@ export function createItemRenderer({
   const renderAllBadges = () => {
     const outer = badgePassOn;
     badgePassOn = true;
-    if (!outer) badgePassVal = null;
-    try { for (const rec of shells.values()) renderBadges(rec); } finally { if (!outer) { badgePassOn = false; badgePassVal = null; } }
+    if (!outer) { badgePassVal = null; badgeMemoPass = undefined; }
+    try { for (const rec of shells.values()) renderBadges(rec); } finally { if (!outer) { badgePassOn = false; badgePassVal = null; badgeMemoPass = undefined; } }
   };
   const renderBadges = (rec) => {
     const changed = Boolean(changedUids?.has(rec.uid));
@@ -8822,7 +8832,7 @@ export function createItemRenderer({
     // W7 P1-4 (badgeMemo): the chips are a function of these inputs. Same inputs as the last paint and the row still in
     // place means nothing to build. Property chips (picks) read outside state, so a picked board always builds.
     let memo = false;
-    if (!picked && speedOf().badgeMemo !== false) {
+    if (!picked && badgeMemoOn()) {
       memo = true;
       const same = badgeInputsSame(rec, item);
       if (same && rec.badgeKey === rec.badgeInKey && (rec.badgeEl ? rec.badgeEl.parentElement === rec.el : rec.badgeKey === null)) return;
@@ -11078,7 +11088,7 @@ export function createItemRenderer({
   return {
     sync,
     badgeBuildCount: () => badgeBuilds,
-    badgeAllocStats: () => ({ arrays: badgeArrayAllocs, passKeys: badgePassKeys }),
+    badgeAllocStats: () => ({ arrays: badgeArrayAllocs, passKeys: badgePassKeys, memoReads: badgeMemoReads }),
     scheduleContent,
     quiet,
     setPaused,

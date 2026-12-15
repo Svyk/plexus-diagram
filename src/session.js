@@ -3,7 +3,7 @@ import { LOCKED_TOAST, isBoardLocked, isItemLocked } from "./model/lock.js";
 import { READS_KEY, mergeReads } from "./host/read-keep.js";
 import { SYNC_HOLD_BATCH, SYNC_HOLD_CAP_MS, createSyncHold } from "./host/sync-hold.js";
 import { CONTAINER_STRING, isContainerString, parseRegion, PIN_CONTAINER_STRING, serializeRegion } from "./model/regions.js";
-import { clipCardSize } from "./model/clipping.js";
+import { clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
@@ -4398,7 +4398,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     // Poster P2: the pin (when new) and the card that shows it are one undo step.
-    makeClipping({ pin, x, y, pageSize } = {}) {
+    makeClipping({ pin, x, y, pageSize, hlUid } = {}) {
       if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
       if (!pin?.pdfUid || !Array.isArray(pin.frac)) return Promise.resolve({ ok: false, reason: "empty" });
       const wanted = clipCardSize(pin.frac, pageSize);
@@ -4409,7 +4409,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const made = await writePdfPin(pin);
         if (!made.uid) return { ok: false, reason: "no-pin" };
         const card = host.generateUid();
-        const plexus = serializeItemLayout({ x: rel.x, y: rel.y, w: size.w, h: size.h });
+        const layout = serializeItemLayout({ x: rel.x, y: rel.y, w: size.w, h: size.h });
+        const plexus = hlUid ? { ...layout, clipOf: hlUid } : layout;
         await host.createBlock({ parentUid: parent, order, uid: card, string: `((${made.uid}))`, props: { plexus } });
         repull();
         return { ok: true, uid: card, pinUid: made.uid };
@@ -4433,6 +4434,21 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     clipOfCard(cardUid) {
       const value = rawPlexus(cardUid).clipOf;
       return typeof value === "string" ? value : "";
+    },
+
+    // Rewrites the clipping's highlight so it covers the clipping's rectangle: one write, one undo step.
+    setHighlightExtent(cardUid) {
+      if (!board?.items.has(cardUid) || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
+      const hlUid = this.clipOfCard(cardUid);
+      const item = board.items.get(cardUid);
+      const clip = item?.target?.kind === "block" ? clippingOfString(host.blockString?.(item.target.uid) || "") : null;
+      if (!hlUid || !clip) return Promise.resolve({ ok: false, reason: "empty" });
+      return runParsed(async () => {
+        const position = extentPosition(host.pullProps?.(hlUid)?.["pdf-highlight"], clip.page, clip.frac);
+        if (!position) return { ok: false, reason: "no-highlight" };
+        await host.updateHighlightPosition(hlUid, position);
+        return { ok: true, uid: hlUid, page: clip.page };
+      });
     },
 
     showAsClipping(cardUid, { hlUid, pin } = {}) {

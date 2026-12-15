@@ -21,7 +21,7 @@ import { chromeObstacles } from "./avoid.js";
 import { createDragGhost, dispatchDrop } from "./drag-ghost.js";
 import { renderEnginesPanel } from "./engines-panel.js";
 import { makeHighlight, selectionBarPlacement, selectionInReader } from "./make-highlight.js";
-import { highlightShapes, highlightsInClips, paragraphRect } from "../model/clipping.js";
+import { highlightOfSelection, highlightShapes, highlightsInClips, paragraphRect } from "../model/clipping.js";
 import { renderParseStatus } from "./parse-status.js";
 import { readShowParsed, writeShowParsed } from "./page-chips.js";
 import { openAskAI } from "./ask-ai.js";
@@ -1144,7 +1144,7 @@ export function createReadPane({
   const dropPress = (p, x, y, alt) => {
     const spot = ghost && ghost.zone() === "board" ? ghost.dropPoint() : null;
     if (p.kind === "text") {
-      const clip = p.clip && !alt ? { pin: p.clip.pin, pageSize: p.clip.pageSize } : undefined;
+      const clip = p.clip && !alt ? { pin: p.clip.pin, pageSize: p.clip.pageSize, hlUid: p.clip.hlUid } : undefined;
       const json = JSON.stringify({ kind: "text", text: p.text, page: p.page, pdfUid: current.cardUid || "", quote: Boolean(alt), clip });
       return dispatchDrop({ doc, root, pointer: { x, y }, at: spot ? { x: spot.x, y: spot.y } : { x, y }, entries: [[PARSE_MIME, json], ["text/plain", p.text]] });
     }
@@ -1232,7 +1232,11 @@ export function createReadPane({
     try { spans = [...(info.pageEl.querySelectorAll?.(".textLayer span") || [])].map(rectOf).filter(Boolean).map(toFrac(box)); } catch { spans = []; }
     try { picked = [...(info.range.getClientRects?.() || [])].map(toFrac(box)); } catch { picked = []; }
     const frac = paragraphRect(spans, picked);
-    return frac ? clipSpec(info.page, frac, box, info.text) : null;
+    const spec = frac ? clipSpec(info.page, frac, box, info.text) : null;
+    // A selection over an existing highlight: the clipping remembers it, so its rectangle can become its extent.
+    let hlUid = "";
+    if (spec) { try { hlUid = highlightOfSelection(highlightShapes(treeOf()), info.page, picked); } catch { hlUid = ""; } }
+    return hlUid ? { ...spec, hlUid } : spec;
   };
   const clipToBoard = (spec) => {
     try { onClip?.(spec); } catch { /* host */ }

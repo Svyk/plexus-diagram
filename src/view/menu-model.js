@@ -416,6 +416,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.isPdf ? [make("read-inline", c.inlineReader ? "Show the cover" : "Read inside the card")] : []),
         ...(c.isHighlight ? [make("show-clipping", "Show as clipping")] : []),
         ...(c.clipOf ? [make("show-highlight", "Show as highlight")] : []),
+        ...(c.canSetExtent ? [make("set-highlight-extent", "Set highlight to this extent")] : []),
         ...(c.isPdf ? [make("parse-pdf", "Parse PDF…")] : []),
         ...(c.isPdf && c.hasParse ? [make("open-parsed", "Open parsed")] : []),
         ...(c.isPdf && c.hasParse ? [make("ask-ai", "Ask AI…", { icon: "ask-ai" }), make("add-to-ask", "Add to question")] : []),

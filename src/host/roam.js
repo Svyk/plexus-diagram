@@ -4932,6 +4932,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       noteWrite("update");
     },
 
+    // A highlight's position only; every other prop on the block, and the rest of its record, stays.
+    async updateHighlightPosition(uid, position) {
+      forgetUid(uid);
+      const props = host.pullProps(uid);
+      const record = props["pdf-highlight"];
+      if (!record || typeof record !== "object") return;
+      stats.writes++;
+      dropCoverIndex();
+      await mutate(() => data.block.update({ block: { uid, props: { ...props, "pdf-highlight": { ...record, position } } } }));
+      noteWrite("update");
+    },
+
     // Notes kept reads on a PDF block. Only the `plexus-reads` prop changes; every other prop stays.
     async updateReads(uid, reads) {
       forgetUid(uid);

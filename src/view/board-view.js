@@ -143,7 +143,7 @@ import { createThemeFollow, sampleRoam } from "./theme-follow.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./pdf-reader-dark.js";
 import { PDF_DARK_CLASSES, createPdfFlip, pdfDarkClass } from "./pdf-flip.js";
 import { createClippings } from "./clipping-view.js";
-import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, padRect, reshapedCardSize, clippingOfString } from "../model/clipping.js";
+import { boundsOfRects, clipCardSize, fracOf, highlightGeometry, padRect, reshapedCardSize, clippingOfString, canSetExtent } from "../model/clipping.js";
 import { openViewDialog } from "./view-dialog.js";
 import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
@@ -8078,7 +8078,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", isHighlight: item?.kind === "highlight", clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -9026,6 +9026,7 @@ function buildBoardView(onFail, {
       case "spread-children": if (item) spreadChildren(item.uid); break;
       case "show-clipping": if (item) void showHighlightAsClipping(item); break;
       case "show-highlight": if (item) void session.showAsHighlight?.(item.uid); break;
+      case "set-highlight-extent": if (item) void setHighlightExtent(item); break;
       case "extract-highlights": if (item) extractCardHighlights(item, mc.rowUid || null); break;
       case "connect-from-row":
         if (item && mc.rowUid) {
@@ -9508,7 +9509,7 @@ function buildBoardView(onFail, {
     const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
     const size = clipCardSize(spec.pin.frac, spec.pageSize);
     const at = clearBeside(live, size);
-    const made = await session.makeClipping?.({ pin: spec.pin, pageSize: spec.pageSize, x: at.x, y: at.y });
+    const made = await session.makeClipping?.({ pin: spec.pin, pageSize: spec.pageSize, x: at.x, y: at.y, ...(spec.hlUid ? { hlUid: spec.hlUid } : {}) });
     if (!disposed && made?.ok) { ctl.select([made.uid]); readPane?.refreshClips?.(); }
   };
   const showHighlightAsClipping = async (item) => {
@@ -9524,6 +9525,17 @@ function buildBoardView(onFail, {
     const caption = String(item.highlight?.text || "").replace(/\s+/g, " ").trim().slice(0, 200);
     await session.showAsClipping?.(item.uid, { hlUid, pin: { pdfUid, page: geo.page, frac, caption } });
     if (!disposed) { itemsR.repaintItems?.([item.uid]); readPane?.refreshClips?.(); }
+  };
+  const offersExtent = (item) => {
+    const hlUid = item?.target?.kind === "block" ? session.clipOfCard?.(item.uid) : "";
+    return Boolean(hlUid) && canSetExtent(host?.blockString?.(item.target.uid) || "", host?.pullProps?.(hlUid));
+  };
+  const setHighlightExtent = async (item) => {
+    const res = await session.setHighlightExtent?.(item.uid);
+    if (disposed) return;
+    if (res && !res.ok) toast("This highlight has no page position");
+    clippingsObj?.refresh();
+    readPane?.refreshClips?.();
   };
   const reshapeClipping = ({ cardUid, pinUid, spec, frac, face } = {}) => {
     const r = rects().get(cardUid);

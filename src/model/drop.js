@@ -327,6 +327,7 @@ export async function handleParseDrop({ payload, store, session, point, toast, u
     const res = await session.makeClipping({
       pin: payload.clip.pin,
       pageSize: payload.clip.pageSize,
+      ...(payload.clip.hlUid ? { hlUid: payload.clip.hlUid } : {}),
       x: Number.isFinite(point?.x) ? point.x : 0,
       y: Number.isFinite(point?.y) ? point.y : 0,
     });

@@ -92,6 +92,59 @@ export function highlightShapes(tree) {
   return out;
 }
 
+// The highlight a text selection lies on, or "": the one covering most of the selection, at least half of it.
+export function highlightOfSelection(shapes, page, selection) {
+  const picked = (selection || []).filter((r) => r?.w > 0 && r?.h > 0);
+  const area = picked.reduce((sum, r) => sum + r.w * r.h, 0);
+  if (!(area > 0)) return "";
+  let best = "";
+  let most = area * 0.5;
+  for (const shape of shapes || []) {
+    if (shape.page !== page) continue;
+    let covered = 0;
+    for (const r of picked) {
+      let top = 0;
+      for (const rect of shape.rects) {
+        const hit = intersect(r, rect);
+        if (hit) top += hit.w * hit.h;
+      }
+      covered += Math.min(top, r.w * r.h);
+    }
+    if (covered >= most) { best = shape.uid; most = covered; }
+  }
+  return best;
+}
+
+// A highlight's stored position (Roam's `:pdf-highlight :position`) moved to cover `frac` of its page. The page size
+// the highlight was made with is kept, so Roam's reader marks the same spot at any zoom. null when the rectangle is
+// empty, the stored size is missing, or the highlight is on another page.
+export function extentPosition(record, page, frac) {
+  const clip = clipRect(frac);
+  const bound = record?.position?.boundingRect;
+  const width = num(bound?.width);
+  const height = num(bound?.height);
+  const pageNumber = num(bound?.pageNumber ?? record?.position?.pageNumber);
+  if (!clip || !(width > 0) || !(height > 0) || pageNumber !== page) return null;
+  const two = (v) => Math.round(v * 100) / 100;
+  const rect = {
+    x1: two(clamp01(clip.x) * width),
+    y1: two(clamp01(clip.y) * height),
+    x2: two(clamp01(clip.x + clip.w) * width),
+    y2: two(clamp01(clip.y + clip.h) * height),
+    width,
+    height,
+    pageNumber,
+  };
+  return { boundingRect: rect, rects: [{ ...rect }], pageNumber };
+}
+
+// "Set highlight to this extent" is offered when the card's pin is a clipping and the highlight it was made from still
+// has a position on that page.
+export function canSetExtent(pinString, highlightBlockProps) {
+  const clip = clippingOfString(pinString);
+  return Boolean(clip) && highlightGeometry(highlightBlockProps)?.page === clip.page;
+}
+
 export function intersect(a, b) {
   const x = Math.max(a.x, b.x);
   const y = Math.max(a.y, b.y);

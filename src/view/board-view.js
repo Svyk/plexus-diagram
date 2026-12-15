@@ -4152,7 +4152,30 @@ function buildBoardView(onFail, {
     const item = cardUid ? board()?.items.get(cardUid) : null;
     return item?.kind === "pdf" ? pdfBlockUid(item) : (cardUid || "");
   };
-  const coverUrlOf = (item) => coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+  // W7 Z1-1 (speed flag coverKeyMemo): a PDF card that points at another block read that block's string from Roam
+  // (a pull) for its cover key on every canvas paint, cover warm and sharp-cover pass: 343 ms of Roam pull in a
+  // rail-zoom run on the stress board. The key is kept per card while the board object and the card's own string
+  // are the same (a data change rebuilds the board), and at most COVER_ROWS_TTL_MS, like coverRowsIndex.
+  const coverKeyMemo = new Map();
+  const coverKeyStats = { reads: 0, hits: 0 };
+  const coverKeyMemoOn = () => { try { return notedSpeedFlags().coverKeyMemo !== false; } catch { return false; } };
+  const coverUrlOf = (item) => {
+    if (!item || !coverKeyMemoOn()) return coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    const current = board();
+    const at = Date.now();
+    const memo = typeof item.uid === "string" ? coverKeyMemo.get(item.uid) : null;
+    if (memo && memo.board === current && memo.string === item.string && memo.target === (item.target?.uid || "") && Math.abs(at - memo.at) < COVER_ROWS_TTL_MS) {
+      coverKeyStats.hits += 1;
+      return memo.key;
+    }
+    coverKeyStats.reads += 1;
+    const key = coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    if (typeof item.uid === "string") {
+      if (memo?.board !== current && coverKeyMemo.size > 4096) coverKeyMemo.clear();
+      coverKeyMemo.set(item.uid, { board: current, string: item.string, target: item.target?.uid || "", at, key });
+    }
+    return key;
+  };
   const wholePage = (value) => {
     const n = Number(value);
     return Number.isInteger(n) && n >= 1 ? n : null;
@@ -4371,7 +4394,8 @@ function buildBoardView(onFail, {
     try { if (notedSpeedFlags().canvasCovers === false) return null; } catch { return null; }
     let src = null;
     if (item.kind === "pdf") {
-      const key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
+      let key = "";
+      if (coverKeyMemoOn()) { try { key = coverUrlOf(item); } catch { key = ""; } } else key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
       if (!key) return null;
       const face = coverFaces.get(key);
       // A card never built (overview canvas) asks the cover store once; the load redraws the canvas.

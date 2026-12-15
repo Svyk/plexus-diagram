@@ -2087,51 +2087,133 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return { structural, dirty };
   }
 
-  const publish = () => {
+  // W1-1 (speed flag burstPublish): a commit rebuilds the model at once (a read of the board right after a write sees
+  // it) but tells the listeners later, once for a burst: at the end of the task, or, when a fan-out already ran since
+  // the last frame, in the next frame. A read through the session object, an undo, idle() and destroy flush it first.
+  let fanoutDue = false;
+  let fanoutMicro = false;
+  let fanoutFrame = null;
+  let frameWarm = false;
+  let frameWarmHandle = null;
+  let fanouts = 0;
+  // Without frames (a test runtime, a worker) every burst is told at the end of its task.
+  const hasFrames = () => typeof globalThis.requestAnimationFrame === "function";
+  // A hidden tab runs no frames: a frame wait also ends after FANOUT_LATE_MS.
+  const FANOUT_LATE_MS = 100;
+  let fanoutLate = null;
+  const dropFanout = () => {
+    fanoutDue = false;
+    if (fanoutFrame != null) { globalThis.cancelAnimationFrame?.(fanoutFrame); fanoutFrame = null; }
+    if (fanoutLate != null) { clearTimeout(fanoutLate); fanoutLate = null; }
+  };
+  // The listeners heard a board in this frame: the next fan-out of a burst waits for the next frame.
+  const coolFrame = () => {
+    if (frameWarmHandle == null) return;
+    const h = frameWarmHandle;
+    frameWarmHandle = null;
+    frameWarm = false;
+    globalThis.cancelAnimationFrame?.(h.raf);
+    clearTimeout(h.late);
+  };
+  const warmFrame = () => {
+    if (!hasFrames()) return;
+    frameWarm = true;
+    if (frameWarmHandle != null) return;
+    const h = {};
+    frameWarmHandle = h;
+    h.raf = globalThis.requestAnimationFrame(() => { if (frameWarmHandle === h) coolFrame(); });
+    h.late = setTimeout(() => { if (frameWarmHandle === h) coolFrame(); }, FANOUT_LATE_MS);
+    h.late?.unref?.();
+  };
+  const flushFanout = () => {
+    if (!fanoutDue || inPublish || destroyed) return;
+    dropFanout();
+    if (!board) return;
+    inPublish = true;
+    try { fanout(); } finally { inPublish = false; }
+  };
+  const armFanout = () => {
+    if (frameWarm && hasFrames()) {
+      if (fanoutFrame == null) {
+        fanoutFrame = globalThis.requestAnimationFrame(() => { fanoutFrame = null; flushFanout(); });
+        fanoutLate = setTimeout(() => { fanoutLate = null; flushFanout(); }, FANOUT_LATE_MS);
+        fanoutLate?.unref?.();
+      }
+      return;
+    }
+    if (fanoutMicro) return;
+    fanoutMicro = true;
+    queueMicrotask(() => { fanoutMicro = false; flushFanout(); });
+  };
+  // commit(): the model now, the listeners for the burst.
+  const publishSoon = () => {
+    if (notedSpeedFlags().burstPublish === false) return publish();
     if (inPublish) return null;
     inPublish = true;
     try {
       rebuild();
-      if (!board) return null;
+      if (!board) { dropFanout(); return null; }
       applyArrowCache(board);
-      const prev = emitted;
-      const diffOf = notedSpeedFlags().fastStructuralPatch !== false ? diffQuick : diffBoards;
-      let diff = diffOf(prev, board);
-      if (host.boardUnverified?.(uid) === true) {
-        if (!arrowHeld) {
-          arrowHeld = true;
-          try {
-            host.onBoardVerified?.(uid, () => {
-              arrowHeld = false;
-              arrowReady = false;
-              // Fresh reads behind every card: the whole board is built again, never patched.
-              skipLayoutOnce = true;
-              if (!destroyed) publish();
-            });
-          } catch { /* listener */ }
-        }
-      } else if (diff.structural || !arrowReady) {
-        if (refreshArrowCache(board)) {
-          applyArrowCache(board);
-          diff = diffOf(prev, board);
-        }
-        arrowReady = true;
-      }
-      touchOutsides(diff, prev, board);
-      emitted = board;
-      if (diff.structural || diff.dirty.size) emit("change", diff);
-      recomputeLinks(false);
-      const nextRefs = linkRefKey(board);
-      if (nextRefs !== linkRefs) {
-        linkRefs = nextRefs;
-        refreshLinks({ edit: true });
-      }
-      queueDependentDrops(prev, board);
-      queueMindRefs();
-      return diff;
     } finally {
       inPublish = false;
     }
+    fanoutDue = true;
+    armFanout();
+    return null;
+  };
+
+  const publish = () => {
+    if (inPublish) return null;
+    inPublish = true;
+    try {
+      dropFanout();
+      rebuild();
+      if (!board) return null;
+      return fanout();
+    } finally {
+      inPublish = false;
+    }
+  };
+  // The listeners' half of a publish: the diff against the board they last heard, then links, drops and mind refs.
+  const fanout = () => {
+    fanouts += 1;
+    warmFrame();
+    applyArrowCache(board);
+    const prev = emitted;
+    const diffOf = notedSpeedFlags().fastStructuralPatch !== false ? diffQuick : diffBoards;
+    let diff = diffOf(prev, board);
+    if (host.boardUnverified?.(uid) === true) {
+      if (!arrowHeld) {
+        arrowHeld = true;
+        try {
+          host.onBoardVerified?.(uid, () => {
+            arrowHeld = false;
+            arrowReady = false;
+            // Fresh reads behind every card: the whole board is built again, never patched.
+            skipLayoutOnce = true;
+            if (!destroyed) publish();
+          });
+        } catch { /* listener */ }
+      }
+    } else if (diff.structural || !arrowReady) {
+      if (refreshArrowCache(board)) {
+        applyArrowCache(board);
+        diff = diffOf(prev, board);
+      }
+      arrowReady = true;
+    }
+    touchOutsides(diff, prev, board);
+    emitted = board;
+    if (diff.structural || diff.dirty.size) emit("change", diff);
+    recomputeLinks(false);
+    const nextRefs = linkRefKey(board);
+    if (nextRefs !== linkRefs) {
+      linkRefs = nextRefs;
+      refreshLinks({ edit: true });
+    }
+    queueDependentDrops(prev, board);
+    queueMindRefs();
+    return diff;
   };
 
   // The board block itself vanished (deleted, or undone away): tell the owner once so it can pop out.
@@ -2853,7 +2935,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       autoSizePending.set(id, { parent, x: stored?.x, y: stored?.y });
     }
     for (const op of list) for (const [f, v] of fieldsOf(op)) ledger.expect(op.uid, f, v);
-    publish();
+    publishSoon();
     // A drag's inverse is installed only past the native chunk size. Smaller moves stay native so one Cmd+Z still
     // walks them with data.undo(). Fold and the other callers pass no `when` and stay one custom entry at any size.
     const active = custom && (custom.when !== "over-native-limit" || writes > MAX_GROUP_WRITES) ? custom : null;
@@ -4001,7 +4083,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     uid,
     host,
     settings,
-    get board() { return board; },
+    get board() { flushFanout(); return board; },
     get editEpoch() { return localEpoch; },
     get gone() { return gone; },
     asUser(userUid, fn, { maxWrites } = {}) {
@@ -4012,9 +4094,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       try { return fn(session); } finally { actingUser = prev; actingLimit = prevLimit; }
     },
     get rects() { return rects; },
-    get links() { return visibleLinks; },
+    get links() { flushFanout(); return visibleLinks; },
     get linksPromise() { return linkPromise ?? Promise.resolve(); },
-    get coveredEdges() { return covered; },
+    get coveredEdges() { flushFanout(); return covered; },
     get busy() { return busy; },
     get linkMode() { return linkMode; },
 
@@ -4031,7 +4113,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!editingUid) settleLocalEdit();
     },
 
-    idle: () => queue.idle(),
+    idle: () => { flushFanout(); return queue.idle(); },
+    // W1-1: tell the listeners now about a burst still waiting for its fan-out (tests, and readers outside the view).
+    flush: () => flushFanout(),
+    // W1-1: how many times the listeners were told (one per publish, one per burst).
+    fanoutCount: () => fanouts,
 
     setLinkMode(mode) {
       if (!LINK_MODES.includes(mode)) return;
@@ -6914,6 +7000,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     // A pin reads the links as they are now: a drawn arrow (it has a key) the card's text no longer has is not written.
     pinLink(given) {
+      flushFanout();
       settleLocalEdit();
       const link = given?.key ? visibleLinks.find((l) => l.key === given.key) : given;
       if (!link) return Promise.resolve(null);
@@ -6924,6 +7011,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     // Up to PIN_BATCH faint links as connections in one undo step. Links a connection already covers are skipped.
     pinLinks(given) {
+      flushFanout();
       settleLocalEdit();
       const now = new Map(visibleLinks.map((l) => [l.key, l]));
       const links = (Array.isArray(given) ? given : []).map((l) => (l?.key ? now.get(l.key) : l)).filter(Boolean);
@@ -7024,6 +7112,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     async undo() {
+      flushFanout();
       try {
         await queue.run(async () => { ledger.clear(); await host.undo(); });
         resetLaneState();
@@ -7049,6 +7138,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     async undoChange(mark) {
+      flushFanout();
       try {
         const id = await mark;
         const undone = await queue.run(async () => {
@@ -7066,6 +7156,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     async redo() {
+      flushFanout();
       try {
         await queue.run(async () => { ledger.clear(); await host.redo(); });
         resetLaneState();
@@ -7172,6 +7263,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     release() { /* replaced by acquireSession */ },
     destroy() {
       if (destroyed) return;
+      flushFanout();
+      dropFanout();
       destroyed = true;
       offDerived?.();
       mindRefJob?.();

@@ -12,7 +12,7 @@ const DIR = "src/model/lift";
 
 test("every lift file says it is shared and imports only ./ files, so the folder stands alone", () => {
   const files = readdirSync(DIR).filter((f) => f.endsWith(".js"));
-  assert.deepEqual(files.sort(), ["homography.js", "index.js", "marks.js", "raster.js", "register.js", "separate.js", "shared.js", "vectorize.js"]);
+  assert.deepEqual(files.sort(), ["classify.js", "homography.js", "index.js", "marks.js", "raster.js", "register.js", "separate.js", "shared.js", "vectorize.js"]);
   for (const f of files) {
     const src = readFileSync(`${DIR}/${f}`, "utf8");
     assert.match(src.split("\n")[0], /^\/\/ Shared with roam-plexus/, f);

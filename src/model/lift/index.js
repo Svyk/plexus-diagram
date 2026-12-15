@@ -11,6 +11,7 @@ import { detectMarks, markCenters, markRects, readSheetCode } from "./marks.js";
 import { dilateMask, toGray, resizeArea } from "./raster.js";
 import { affineToH, alignmentCheck, alignmentResidual, edgeFraction, fieldRow, gradientMagnitude, localField, refineRegistration, REGISTER_LIMIT, scaleOriginalEdges, SHARP_LIMIT, SPARSE_EDGES } from "./register.js";
 import { flattenLighting, inkMask, matchOriginal, windowRadii } from "./separate.js";
+import { classifyMarks } from "./classify.js";
 import { highlightRects, textLines, vectorizePen } from "./vectorize.js";
 
 export const LIFT_WORK_SIZE = 2400;
@@ -204,6 +205,9 @@ export async function liftPhoto(photo, opts = {}) {
   const lines = textLines(origGray, W, Hh);
   const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale), gray: origGray, marker: sep.marker });
   lap("vectorize");
+  // Marks as structure (spec P6): the strokes and rectangles grouped into marks.
+  const marks = classifyMarks({ strokes, highlights, sheet }, { sheet });
+  lap("classify");
 
   const H = multiply([kx, 0, 0, 0, ky, 0, 0, 0, 1], multiply(Hr, [sx, 0, 0, 0, sy, 0, 0, 0, 1]));
   const Hn = H.map((v) => v / H[8]);
@@ -229,6 +233,7 @@ export async function liftPhoto(photo, opts = {}) {
     size: { w: W, h: Hh },
     strokes,
     highlights,
+    marks,
     inkLayer: sep.inkLayer,
     penMask: sep.penMask,
     timings,

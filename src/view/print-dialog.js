@@ -108,6 +108,33 @@ export function printFrame(doc, html, { win = doc.defaultView || globalThis, rem
   });
 }
 
+// ---- remembered between prints (this device only) ---------------------------
+
+const prefsKey = (graph) => `plexus-diagram:print:${graph || ""}`;
+const storageOf = (ctx) => {
+  try { return ctx.storage || ctx.doc.defaultView?.localStorage || null; } catch { return null; }
+};
+function readPrefs(ctx) {
+  try {
+    const value = JSON.parse(storageOf(ctx)?.getItem(prefsKey(ctx.graph)) || "{}");
+    return value && typeof value === "object" ? value : {};
+  } catch { return {}; }
+}
+// kind: "board" | "pdf". Only paper, tiles and margin are kept.
+function writePrefs(ctx, kind, value) {
+  try { storageOf(ctx)?.setItem(prefsKey(ctx.graph), JSON.stringify({ ...readPrefs(ctx), [kind]: value })); } catch { /* full or blocked */ }
+}
+// Stored values that still exist, else nothing (the dialog's own default stays).
+function knownPrefs(saved) {
+  const out = {};
+  if (PAPERS.some((p) => p.key === saved?.paper)) out.paper = saved.paper;
+  if (MARGINS.some((m) => m.key === saved?.margin)) out.margin = saved.margin;
+  for (const key of ["n", "m"]) if ([1, 2, 3, 4].includes(saved?.[key])) out[key] = saved[key];
+  return out;
+}
+
+const RECORD_NOTE = "Pressing Print keeps a record of this sheet so a photo of it can be read back.";
+
 // ---- the dialog shell ------------------------------------------------------
 
 function dialogShell(doc, label, onClose) {
@@ -128,6 +155,7 @@ function dialogShell(doc, label, onClose) {
   head.textContent = label;
   const fields = el("div", "pxd-print-dialog__fields", card);
   const preview = el("div", "pxd-print-dialog__preview", card);
+  el("p", "pxd-print-dialog__note", card).textContent = RECORD_NOTE;
   const status = el("p", "pxd-print-dialog__status", card);
   status.setAttribute("role", "status");
   const actions = el("div", "pxd-view-dialog__actions", card);
@@ -190,7 +218,7 @@ const dateNow = (now) => (typeof now === "function" ? now() : Date.now());
 export function openPosterDialog(ctx) {
   const { doc, host, boardUid, board, rects, blockText = null, toast = () => {} } = ctx;
   const areas = boardAreas(board, rects, { selected: ctx.selected, viewRect: ctx.viewRect });
-  const state = { area: areas.selection ? "selection" : "board", paper: "letter", orientation: "portrait", n: 1, m: 1, margin: "narrow" };
+  const state = { area: areas.selection ? "selection" : "board", paper: "letter", orientation: "portrait", n: 1, m: 1, margin: "narrow", ...knownPrefs(readPrefs(ctx).board) };
   let closed = false;
   let busy = false;
   const faces = new Map();
@@ -235,8 +263,8 @@ export function openPosterDialog(ctx) {
   const paper = ui.select("paper", "Paper", paperOptions(), state.paper, (v) => { state.paper = v; syncTiles(); update(); });
   ui.select("orientation", "Orientation", [{ value: "portrait", label: "Portrait" }, { value: "landscape", label: "Landscape" }], state.orientation, (v) => { state.orientation = v; update(); });
   const counts = [1, 2, 3, 4].map((v) => ({ value: v, label: String(v) }));
-  const across = ui.select("across", "Sheets across", counts, 1, (v) => { state.n = Number(v); update(); });
-  const down = ui.select("down", "Sheets down", counts, 1, (v) => { state.m = Number(v); update(); });
+  const across = ui.select("across", "Sheets across", counts, state.n, (v) => { state.n = Number(v); update(); });
+  const down = ui.select("down", "Sheets down", counts, state.m, (v) => { state.m = Number(v); update(); });
   ui.select("margin", "Margin", marginOptions(), state.margin, (v) => { state.margin = v; update(); });
   function syncTiles() {
     const { n, m } = tilesOf(paper.value, { n: state.n, m: state.m });
@@ -245,6 +273,7 @@ export function openPosterDialog(ctx) {
     down.disabled = !can;
     if (!can) { state.n = n; state.m = m; across.value = "1"; down.value = "1"; }
   }
+  syncTiles();
 
   const print = async () => {
     if (busy || loading || pending || closed) return false;
@@ -271,6 +300,7 @@ export function openPosterDialog(ctx) {
       const html = printHtml(pages, { head: defsSvg(content(made.area)), title: "Poster" });
       const res = await ctx.write(records);
       if (!res?.ok) { toast("Couldn't save the print record; nothing was printed"); return false; }
+      writePrefs(ctx, "board", { paper: state.paper, n: state.n, m: state.m, margin: state.margin });
       close();
       const printed = await (ctx.print || printFrame)(doc, html);
       if (!printed) toast("The print dialog could not be opened");
@@ -376,7 +406,8 @@ export function openPosterDialog(ctx) {
 // print, now, random }
 export function openPdfPrintDialog(ctx) {
   const { doc, host, pdfUid, url, toast = () => {} } = ctx;
-  const state = { from: 1, to: 1, paper: "letter", margin: "none", count: 0 };
+  const saved = knownPrefs(readPrefs(ctx).pdf);
+  const state = { from: 1, to: 1, paper: saved.paper || "letter", margin: saved.margin || "none", count: 0 };
   let closed = false;
   let busy = false;
   const close = () => {
@@ -439,6 +470,7 @@ export function openPdfPrintDialog(ctx) {
       if (closed) return false;
       const res = await ctx.write(records);
       if (!res?.ok) { toast("Couldn't save the print record; nothing was printed"); return false; }
+      writePrefs(ctx, "pdf", { paper: state.paper, margin: state.margin });
       close();
       const printed = await (ctx.print || printFrame)(doc, printHtml(pages, { title: "PDF pages" }));
       if (!printed) toast("The print dialog could not be opened");

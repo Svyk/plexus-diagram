@@ -221,3 +221,28 @@ test("a selection print draws only the clippings and pictures inside it", async 
     assert.deepEqual(asked.sort(), ["pic1", "pic2"]);
   } finally { f.restore(); }
 });
+
+test("paper, tiles and margin are remembered for the next print, on this device only", async () => {
+  const env = setup();
+  const kept = new Map();
+  const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) };
+  const before = env.host.stats.writes;
+  const first = openDialog(env, { storage, graph: "g" });
+  try {
+    await first.dialog.ready;
+    assert.ok(first.dialog.el.querySelector(".pxd-print-dialog__note").textContent.includes("keeps a record of this sheet"));
+    Object.assign(first.dialog.state, { paper: "a4", n: 2, m: 3, margin: "normal" });
+    first.dialog.refresh();
+    await first.dialog.print();
+  } finally { first.restore(); }
+  assert.deepEqual(JSON.parse(kept.get("plexus-diagram:print:g")).board, { paper: "a4", n: 2, m: 3, margin: "normal" });
+  const writes = env.host.stats.writes - before;
+  const second = openDialog(env, { storage, graph: "g" });
+  try {
+    await second.dialog.ready;
+    const { paper, n, m, margin } = second.dialog.state;
+    assert.deepEqual({ paper, n, m, margin }, { paper: "a4", n: 2, m: 3, margin: "normal" });
+    assert.equal(second.dialog.el.querySelector('[data-field="across"]').value, "2");
+    assert.equal(env.host.stats.writes - before, writes);
+  } finally { second.restore(); }
+});

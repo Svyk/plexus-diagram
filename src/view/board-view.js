@@ -3315,6 +3315,7 @@ function buildBoardView(onFail, {
   const printContext = () => ({
     doc,
     host,
+    graph: (() => { try { return String(host?.graphName?.() || ""); } catch { return ""; } })(),
     toast: (message) => toast(message),
     renderImage: (spec, opts) => clippings().renderImage(spec, opts),
     write: (records, targetUid) => session.writeSheets?.({ targetUid, records }),

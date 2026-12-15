@@ -5,6 +5,7 @@ import { clearBodyState, BODY_FULLSCREEN, hasBodyState, onBodyState } from "./bo
 import { acquireSession as acquireSessionDefault, hasSession } from "./session.js";
 import { resetSharedTaskProbe, sharedTaskProbe } from "./long-tasks.js";
 import { bindBgBudgetFlag, bindBgGateFlag, bindBgGestureFlag, resetSharedBgBudget, sharedBgBudget } from "./bg-budget.js";
+import { resetSharedFrameClock } from "./frame-clock.js";
 import { clearPinnedToast, mountBoardView, viewportStorageId } from "./view/board-view.js";
 import {
   captureSketch,
@@ -812,6 +813,7 @@ export async function installPlexusDiagram({
   lifecycle.add(() => previewBoards.clear());
   lifecycle.add(() => clearPinnedToast());
   lifecycle.add(() => resetSharedBgBudget());
+  lifecycle.add(() => resetSharedFrameClock());
   lifecycle.add(() => resetSharedTaskProbe());
   let cacheLoadMs = null;
   // A board that left the enhanced set or was deleted takes its chips with it.

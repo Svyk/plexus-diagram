@@ -8,10 +8,10 @@
 
 import { PALETTE } from "./schema.js";
 import {
-  ANNOT_COLORS, INK_KEY, NOTE_KEY, annotColor, cleanStrokes, hashProps, highlightProps, highlightString, inkPaths,
-  notesAnchorPlan, strokesBox, validHighlightProps,
+  ANNOT_COLORS, INK_KEY, INK_POINTS_MAX, NOTE_KEY, annotColor, cleanStrokes, hashProps, highlightProps, highlightString, inkPaths,
+  notesAnchorPlan, simplifyStroke as simplifyPageStroke, strokesBox, validHighlightProps,
 } from "./pdf-annotate.js";
-import { INK_MAX_WIDTH, INK_PAD, normalizeInkItem } from "./ink.js";
+import { INK_MAX_CHARS, INK_MAX_PATHS, INK_MAX_POINTS, INK_MAX_WIDTH, INK_PAD, normalizeInkItem, simplifyStroke } from "./ink.js";
 
 export const LIFT_CAP = 4000;
 export const FINGERPRINT_IOU = 0.6;
@@ -324,6 +324,10 @@ function clusters(boxes, gap) {
 // A band's height class: bands within about a quarter of each other's height share an ink item (one item, one width).
 const heightClass = (w) => Math.round(Math.log(Math.max(0.5, w)) / Math.log(1.25));
 
+// An upper bound of the characters one stroke takes in a stored ink item (normalizeInkItem: simplified, at most
+// INK_MAX_POINTS points of "x y p", each number at most 7 characters).
+const strokeChars = (points) => Math.min(INK_MAX_POINTS, simplifyStroke(points, 0.35).length) * 20 + 1;
+
 // The ink item for lifted strokes (world units). A pen's width cap would flatten a highlighter band or an Other region,
 // whose stroke width is its box height: a wider stroke is stored scaled down, and the item keeps its world size (the
 // card scales its ink into its box).
@@ -453,8 +457,24 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
   }
 
   // Ink items: per card the ink sits over, else per cluster of nearby marks; one item per area, layer and colour, and
-  // for bands per height class (one ink item has one width).
+  // for bands per height class (one ink item has one width). An item that would pass the ink caps (paths, characters)
+  // goes on in a new one, so no stroke is dropped: a mark is kept in one item when it fits in one.
   const groups = new Map();
+  const open = new Map();
+  const opened = new Map();
+  const chunkOf = (base, x, color, need) => {
+    let g = open.get(base);
+    if (g && g.strokes.length && (g.strokes.length + need.n > INK_MAX_PATHS || g.chars + need.chars > INK_MAX_CHARS)) g = null;
+    if (!g) {
+      const n = (opened.get(base) || 0) + 1;
+      opened.set(base, n);
+      const key = n === 1 ? base : `${base}#${n}`;
+      g = { key, layer: x.layer, color, widths: [], strokes: [], fps: [], marks: [], other: x.other === true, chars: 0 };
+      groups.set(key, g);
+      open.set(base, g);
+    }
+    return g;
+  };
   const free = inkMarks.map((x) => {
     const world = worldOf(x.mark);
     const card = cardHolding(cardList, world);
@@ -468,20 +488,25 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     const toWorld = (s) => (x.world === true || x.layer === BAND_LAYER
       ? s
       : { points: s.points.filter((p) => finite(p?.x) && finite(p?.y)).map((p) => ({ ...sheetToWorld(rect, sheet, p.x, p.y), p: finite(p.p) ? p.p : 0.5 })), width: (finite(x.mark.width) && x.mark.width > 0 ? x.mark.width : finite(s.width) && s.width > 0 ? s.width : 0.5) * k });
+    const color = x.layer === BAND_LAYER ? x.color : boardInkColor(x.strokes[0]?.color || x.mark.color);
+    const byBase = new Map();
     for (const s of x.strokes.map(toWorld)) {
       if (!s.points.length) continue;
-      const color = x.layer === BAND_LAYER ? x.color : boardInkColor(x.strokes[0]?.color || x.mark.color);
-      const key = `${area}|${x.layer}|${color}${x.other ? "|other" : ""}${x.layer === BAND_LAYER ? `|h${heightClass(s.width)}` : ""}`;
-      let g = groups.get(key);
-      if (!g) {
-        g = { key, layer: x.layer, color, widths: [], strokes: [], fps: [], marks: [], other: x.other === true };
-        groups.set(key, g);
-      }
-      g.strokes.push({ points: s.points });
-      g.widths.push(s.width);
-      if (!g.marks.includes(x.mark.id)) {
-        g.marks.push(x.mark.id);
-        if (x.layer !== RAW_LAYER) g.fps.push(fpOf(x.mark));
+      const base = `${area}|${x.layer}|${color}${x.other ? "|other" : ""}${x.layer === BAND_LAYER ? `|h${heightClass(s.width)}` : ""}`;
+      if (!byBase.has(base)) byBase.set(base, []);
+      byBase.get(base).push({ s, chars: strokeChars(s.points) });
+    }
+    for (const [base, list] of byBase) {
+      chunkOf(base, x, color, { n: list.length, chars: list.reduce((n, e) => n + e.chars, 0) });
+      for (const e of list) {
+        const g = chunkOf(base, x, color, { n: 1, chars: e.chars });
+        g.strokes.push({ points: e.s.points });
+        g.widths.push(e.s.width);
+        g.chars += e.chars;
+        if (!g.marks.includes(x.mark.id)) {
+          g.marks.push(x.mark.id);
+          if (x.layer !== RAW_LAYER) g.fps.push(fpOf(x.mark));
+        }
       }
     }
   }
@@ -601,21 +626,40 @@ export function planPdfLift({ record, result, toggles = {}, texts = new Map(), e
     if (["highlight", "underline", "sidebar", "note"].includes(m.kind) || !fresh(m)) continue;
     pens.push(m);
   }
-  // Pen marks near each other become one pen note.
+  // Pen marks near each other become one pen note; one that would pass a pen note's point cap (INK_POINTS_MAX)
+  // goes on in another, so no stroke is dropped. A mark stays in one pen note when it fits in one.
   const ids = clusters(pens.map((m) => mmBox(m.box, sheet)), CLUSTER_MM);
-  const groups = new Map();
+  const open = new Map();
+  const colors = new Map();
+  const noteFor = (id, need) => {
+    let g = open.get(id);
+    if (g && g.points && g.points + need > INK_POINTS_MAX) g = null;
+    if (!g) {
+      g = { marks: [], strokes: [], fps: [], color: colors.get(id), points: 0 };
+      plan.penNotes.push(g);
+      open.set(id, g);
+    }
+    return g;
+  };
   pens.forEach((m, i) => {
     const pts = m.strokes.map((s) => strokes[s]).filter((s) => s?.points?.length).map((s) => s.points
       .filter((p) => finite(p?.x) && finite(p?.y))
       .map((p) => { const q = sheetToPage(box, p.x, p.y); return [clamp01(q.x), clamp01(q.y)]; }));
     if (!pts.length) return;
-    const g = groups.get(ids[i]) || { marks: [], strokes: [], fps: [], color: annotColorOf(strokes[m.strokes[0]]?.color || m.color) };
-    g.marks.push(m.id);
-    g.strokes.push(...pts);
-    g.fps.push(fpOf(m));
-    groups.set(ids[i], g);
+    if (!colors.has(ids[i])) colors.set(ids[i], annotColorOf(strokes[m.strokes[0]]?.color || m.color));
+    const costs = pts.map((s) => simplifyPageStroke(s).length);
+    noteFor(ids[i], costs.reduce((n, c) => n + c, 0));
+    pts.forEach((s, j) => {
+      const g = noteFor(ids[i], costs[j]);
+      g.strokes.push(s);
+      g.points += costs[j];
+      if (!g.marks.includes(m.id)) {
+        g.marks.push(m.id);
+        g.fps.push(fpOf(m));
+      }
+    });
   });
-  for (const g of groups.values()) plan.penNotes.push(g);
+  for (const g of plan.penNotes) delete g.points;
   trimToCap(plan, cap);
   return plan;
 }

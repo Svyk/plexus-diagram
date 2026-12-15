@@ -40,3 +40,36 @@ test("LA-4: highlighter bands of different heights in one cluster keep their own
   assert.equal(planCounts(plan).highlights, 2);
 });
 
+test("LA-5: a cluster past an ink item's 300 strokes goes on in another item; every stroke is written", () => {
+  const strokes = Array.from({ length: 350 }, (_, i) => stroke(10 + (i % 20) * 0.5, 10 + Math.floor(i / 20) * 0.5, 10.2 + (i % 20) * 0.5, 10.2 + Math.floor(i / 20) * 0.5));
+  const plan = planBoardLift({ record: RECORD, result: result({ strokes }) });
+  const ink = plan.ink.filter((g) => g.layer === "ink");
+  assert.ok(ink.length >= 2, "more than one item");
+  assert.equal(ink.reduce((n, g) => n + g.strokes.length, 0), 350);
+  for (const g of ink) {
+    const made = normalizeInkItem(g.strokes, { width: g.width });
+    assert.equal(made.ink.paths.length, g.strokes.length, "the item keeps every stroke it was given");
+  }
+  assert.equal(planCounts(plan).pen, 350, "each mark counted once");
+});
+
+test("LA-5: a cluster past an ink item's 60000 characters goes on in another item", () => {
+  const strokes = Array.from({ length: 40 }, (_, i) => zigzag(10, 10 + i * 0.2, 300));
+  const plan = planBoardLift({ record: RECORD, result: result({ strokes }) });
+  const ink = plan.ink.filter((g) => g.layer === "ink");
+  assert.equal(ink.reduce((n, g) => n + g.strokes.length, 0), 40);
+  for (const g of ink) {
+    const made = normalizeInkItem(g.strokes, { width: g.width });
+    assert.equal(made.ink.paths.length, g.strokes.length, "no stroke cut by the character cap");
+  }
+});
+
+test("LA-5: on a PDF page, pen ink past a pen note's 6000 points goes on in another pen note", () => {
+  const strokes = Array.from({ length: 30 }, (_, i) => zigzag(10, 10 + i * 0.2, 300));
+  const plan = planPdfLift({ record: PDF_RECORD, result: result({ strokes }) });
+  assert.ok(plan.penNotes.length >= 2);
+  const kept = plan.penNotes.reduce((n, p) => n + cleanStrokes(p.strokes).length, 0);
+  assert.equal(kept, 30, "every stroke survives the pen note's point cap");
+  assert.equal(new Set(plan.penNotes.flatMap((p) => p.marks)).size, 30);
+});
+

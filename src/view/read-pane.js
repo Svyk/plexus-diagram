@@ -5,7 +5,7 @@
 import { CARD_MIME, PARSE_MIME } from "../model/drop.js";
 import { HIGHLIGHT_COLORS, highlightModel } from "../model/highlight.js";
 import { highlightRows } from "../model/highlight-pick.js";
-import { createFreshHighlights } from "../model/hl-rules.js";
+import { createFreshHighlights, dropNoteRows } from "../model/hl-rules.js";
 import { cleanPdfTitle, coverModel, nextParsedTitle, pdfFileTitle, pdfMacroUrl, readPaneKey, readPaneWidth, readerRule, writeReaderPage } from "../model/pdf.js";
 import { fracScrollTop, fracStyle } from "../model/pdf-pin.js";
 import { dragChipText, fiberOf, highlightById, highlighterContext, PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
@@ -856,8 +856,12 @@ export function createReadPane({
     if (typeof onNewHighlights !== "function" || !openFlag || !freshKey()) return false;
     try { return hlArmed?.() === true; } catch { return false; }
   };
+  // Pen notes and typed notes are highlight blocks too; they start no highlight action.
   const highlightNow = () => {
-    try { return highlightRows(treeOf(), {}); } catch { return []; }
+    try {
+      const tree = treeOf();
+      return dropNoteRows(tree, highlightRows(tree, {}));
+    } catch { return []; }
   };
   const noticeFresh = () => {
     if (!hlRulesOn()) return;

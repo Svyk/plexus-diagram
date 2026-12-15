@@ -133,6 +133,24 @@ export function liftedHighlightRows(ops, landed, pdfOf = () => "") {
   return out;
 }
 
+// The reader's highlight rows less the pen notes and typed notes among them: those are highlight blocks too (a "Pen
+// note" or "Note" with an ink or note child marker), the same test liftedHighlightRows makes. tree: the PDF page's
+// highlight tree ({ uid, props, children }); rows: highlightRows(tree).
+export function dropNoteRows(tree, rows) {
+  const notes = new Set();
+  const walk = (nodes, depth) => {
+    if (!Array.isArray(nodes) || depth > 8) return;
+    for (const node of nodes) {
+      if (!node || typeof node !== "object") continue;
+      const kids = Array.isArray(node.children) ? node.children : [];
+      if (node.uid && kids.some((k) => isNoteProps(k?.props))) notes.add(node.uid);
+      walk(kids, depth + 1);
+    }
+  };
+  walk(Array.isArray(tree) ? tree : tree ? [tree] : [], 0);
+  return notes.size ? (rows || []).filter((r) => !notes.has(r?.uid)) : rows || [];
+}
+
 // The rows whose colour has a rule. The check a new highlight pays: a scan of at most five rules per row.
 export function hlRuledRows(rules, rows) {
   if (!Array.isArray(rules) || !rules.length || !Array.isArray(rows)) return [];

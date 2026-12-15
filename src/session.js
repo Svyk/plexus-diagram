@@ -2217,10 +2217,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     emitted = board;
     if (diff.structural || diff.dirty.size) emit("change", diff);
     recomputeLinks(false);
-    const nextRefs = linkRefKey(board);
-    if (nextRefs !== linkRefs) {
-      linkRefs = nextRefs;
-      refreshLinks({ edit: true });
+    // W1-3 (patchListeners): the cards' refs only move with a card that came, went or changed its target.
+    if (notedSpeedFlags().patchListeners === false || refsMayMove(diff, prev, board)) {
+      linkKeyReads += 1;
+      const nextRefs = linkRefKey(board);
+      if (nextRefs !== linkRefs) {
+        linkRefs = nextRefs;
+        linkRefreshes += 1;
+        refreshLinks({ edit: true, delta: onlySelfCardsCame(diff, prev, board) });
+      }
     }
     queueDependentDrops(prev, board);
     queueMindRefs();
@@ -3653,6 +3658,34 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   };
 
   // ---- links ----
+  // W1-3: counters for tests: linkRefKey reads by a publish, link refreshes they started, a running link job kept.
+  let linkKeyReads = 0;
+  let linkRefreshes = 0;
+  let linkJobKept = 0;
+  const sameTarget = (a, b) => a === b || (Boolean(a) && Boolean(b) && a.kind === b.kind && (a.uid ?? null) === (b.uid ?? null) && (a.title ?? null) === (b.title ?? null));
+  // False only when no item came or went and every changed item kept its type and target: linkRefKey is the same.
+  function refsMayMove(diff, prev, next) {
+    if (!diff || diff.structural || !prev || !next || prev.items.size !== next.items.size) return true;
+    for (const id of diff.dirty) {
+      const a = prev.items.get(id);
+      const b = next.items.get(id);
+      if (!a && !b) continue;
+      if (!a || !b || a.type !== b.type || !sameTarget(a.target, b.target)) return true;
+    }
+    return false;
+  }
+  // True when the cards that came are their own blocks and no card that stayed changed its target: the link rows of
+  // before stay right, and linkDelta reads the new cards alone.
+  function onlySelfCardsCame(diff, prev, next) {
+    if (!diff || !prev || !next) return false;
+    for (const id of diff.dirty) {
+      const a = prev.items.get(id);
+      const b = next.items.get(id);
+      if (!b || b.type !== "card") continue;
+      if (a ? a.type !== "card" || !sameTarget(a.target, b.target) : b.target?.kind !== "self") return false;
+    }
+    return true;
+  }
   // Cards only. Page refs key on the title; every other card keys on its target uid.
   function linkRefKey(b) {
     if (!b) return "";
@@ -3846,6 +3879,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             recomputeLinks(false);
           } catch (err) { console.error("[plexus session] links", err); }
           linkJob = null;
+          if (linkRerun) {
+            linkRerun = false;
+            scheduleLinks();
+            return true;
+          }
           finishLinks();
           return true;
         }, { timeout: 1000, firstQuiet: LINK_QUIET_MS, partMs: () => partMs, label: "links" });
@@ -3883,6 +3921,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   let linkChain = null;
   let linkJob = null;
   let linksOwed = false;
+  // W1-3: an edit's refresh while a sliced read is running lets it finish; the read then runs again for the change
+  // (linkDelta: the rows of the cards that came) instead of starting over.
+  let linkRerun = false;
   const linksParked = () => holders > 0 && pausedHolds >= holders;
   function parkLinks() {
     if (!linkJob && !linkChain && linkTimer == null && linkIdleId == null) return;
@@ -3895,6 +3936,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     scheduleLinks();
   }
   function cancelScheduledLinks(keepChain = false) {
+    linkRerun = false;
     linkEpoch += 1;
     if (linkJob) { const stop = linkJob; linkJob = null; stop(); }
     if (!keepChain) linkChain = null;
@@ -3947,11 +3989,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   }
   // `edit`: the board's cards changed under an edit, and the last rows may stand in (linkDelta). Any other refresh
   // reads every card again.
-  function refreshLinks({ edit = false } = {}) {
+  function refreshLinks({ edit = false, delta = false } = {}) {
     if (destroyed) return Promise.resolve();
     if (linkMode === "off") return Promise.resolve();
     if (!edit) linkFull = true;
     if (!linkPromise) linkPromise = new Promise((resolve) => { linkResolve = resolve; });
+    if (edit && delta && linkJob && notedSpeedFlags().patchListeners !== false) {
+      linkRerun = true;
+      linkJobKept += 1;
+      return linkPromise;
+    }
     scheduleLinks();
     return linkPromise;
   }
@@ -4141,6 +4188,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     layoutPatchHits() { return layoutPatchHits; },
     structuralPatchHits() { return structuralPatchHits; },
     sameBlockHits() { return sameBlockHits; },
+    linkStats() { return { keyReads: linkKeyReads, refreshes: linkRefreshes, jobKept: linkJobKept }; },
     echoSkips() { return echoSkips; },
 
     commitMove(uids, dx, dy) {

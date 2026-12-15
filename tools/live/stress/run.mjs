@@ -1,7 +1,7 @@
 // Suite runner for the stress board (PXD-25). Bench window only.
 //   node tools/live/stress/run.mjs [--group move,open,build,type,idle] [--scenario a,b] [--n 3] [--label base]
 //        [--build <dir>] [--trace] [--trace-only] [--reanalyse] [--selectors] [--quick] [--soak-min 30] [--target <idPrefix>] [--out <dir>]
-//        [--list] [--dry] [--cleanup] [--keep-going] [--inline] [--chain a,b] [--atlas-level "Plexus Atlas scratch …"]
+//        [--list] [--dry] [--cleanup] [--keep-going] [--inline] [--no-warmup] [--chain a,b] [--atlas-level "Plexus Atlas scratch …"]
 // --list and --dry never connect. Everything else drives the marked bench window over CDP.
 import { readFile, appendFile, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -16,6 +16,7 @@ import { analyseTrace } from "./lib/trace-analyse.mjs";
 import { analyseFunctions, rowSlice } from "./lib/trace-functions.mjs";
 import { nameScripts, attributeStalls } from "./lib/names.mjs";
 import { markPeriodic } from "./lib/periodic.mjs";
+import { warmUp } from "./lib/warmup.mjs";
 import { installSource, parseFlagSpec, removeSource, seenSource, specOf } from "./lib/flag-override.mjs";
 import { DEFAULT_WINDOW, parseWindowSpec, windowVerdict, notMeasured, notMeasuredLines } from "./lib/summary.mjs";
 
@@ -24,10 +25,10 @@ const SCENARIO_FILES = ["move", "open", "edit", "idle", "atlas"];
 const PX = "window.__pxdStress";
 
 const VALUE_FLAGS = new Set(["group", "scenario", "n", "label", "build", "soak-min", "target", "out", "chain", "timeout", "atlas-level", "window", "cats", "flags"]);
-const BOOL_FLAGS = new Set(["trace", "trace-only", "reanalyse", "selectors", "quick", "list", "dry", "cleanup", "keep-going", "inline", "any-window"]);
+const BOOL_FLAGS = new Set(["trace", "trace-only", "reanalyse", "selectors", "quick", "list", "dry", "cleanup", "keep-going", "inline", "any-window", "no-warmup"]);
 
 export function parseArgs(argv) {
-  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null, window: DEFAULT_WINDOW, anyWindow: false, cats: [], flags: null };
+  const a = { group: null, scenario: null, n: 3, label: "base", build: null, trace: false, traceOnly: false, reanalyse: false, selectors: false, quick: false, soakMin: 30, target: null, out: null, list: false, dry: false, cleanup: false, keepGoing: false, inline: false, chain: null, timeoutMs: 240000, atlasLevel: null, window: DEFAULT_WINDOW, anyWindow: false, cats: [], flags: null, noWarmup: false };
   const camel = (k) => k.replace(/-(\w)/g, (_, c) => c.toUpperCase());
   for (let i = 0; i < argv.length; i++) {
     const t = argv[i];
@@ -113,6 +114,7 @@ export async function main(argv, deps = {}) {
     console.log(`out ${bw.OUT_DIR}  label ${a.label}  n ${a.n}  build ${a.build || "installed"}  trace ${a.trace}  quick ${a.quick}${a.flags ? `  flags ${specOf(a.flags)}` : ""}  window ${a.window.join("x")}${a.anyWindow ? " (any window)" : ""}`);
     if (!a.traceOnly) for (let i = 0; i < a.n; i++) for (const s of selected) console.log(`  run ${i + 1}/${a.n}  ${s.group}/${s.name}  needs ${s.needs}${s.leaves ? "  (40 s pacer)" : ""}${s.heavy ? "  [heavy]" : ""}`);
     if (a.trace) for (const s of selected) console.log(`  trace pass  ${s.group}/${s.name}${a.selectors ? "  (selectors)" : ""}`);
+    if (a.build && !a.cleanup) console.log(a.noWarmup ? "warm-up off (--no-warmup)" : "one unrecorded warm-up after the build is served");
     console.log(`${a.traceOnly ? 0 : selected.length * a.n} timed runs${a.trace ? ` + ${selected.length} traced` : ""}`);
     return 0;
   }
@@ -531,6 +533,10 @@ export async function main(argv, deps = {}) {
 
     // ---- first board open, fullscreen, home
     await ensureBoard(); // no fullscreen is forced here (fsWanted is still false)
+    // I1-4: after a build swap, one unrecorded warm-up, so the first measured scenario does not carry the extension load
+    if (a.build && !a.cleanup && !a.noWarmup && !a.dry) {
+      await warmUp({ ensure: ctx.ensure, findBtns: ctx.findBtns, input: ctx.input, cam: ctx.cam, quiet: (o) => probe.quiet(o), sleep, log: (m) => console.log(m) });
+    }
     if (a.cleanup) {
       await ctx.computeHome();
       const mod = (all.mods || {}).edit;

@@ -39,7 +39,7 @@ import { inkKey, inkSvgPaths } from "../model/ink.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PLEXUS_LIBRARIES_PREFIX, shapeRefModel } from "../model/plexus-library.js";
 import { defaultInflate, shapeSvgSrc } from "../host/roam-plexus.js";
-import { assertionsOf, displayValue } from "../model/attr-model.js";
+import { assertionsOf, attrOptions, displayValue } from "../model/attr-model.js";
 import { renderShapeCard } from "./shape-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { PROVIDER_LABEL, VIDEO_MACRO_RE, classifyVideoUrl, countTimestampBlocks, hasVideoTimestamp, parseVideoSource, parseVideoTimestamp } from "../model/video-macro.js";
@@ -8724,6 +8724,21 @@ export function createItemRenderer({
   };
 
   let changedUids = null;
+  let badgeBuilds = 0;
+  // Everything the chip list reads, as primitives and object identities (compared one by one with ===). item.string and
+  // item.content change in place on a typed edit, so both are in the list.
+  const badgeInputsOf = (rec, item) => {
+    const info = badgeMap?.get?.(rec.uid) || null;
+    const day = new Date();
+    return [
+      item, item.string, item.content, item.kind, item.type, rec.refString,
+      info?.refs, info?.boards, info?.open, info?.done, info?.comments, info?.commentThread,
+      commentCount(lastBoard, rec.uid), showBadges, taskChips, lod,
+      Boolean(bt?.available?.()) && typeof onTaskChip === "function", taskNamesSig(), attrOptionsSig(),
+      day.getFullYear() * 10000 + day.getMonth() * 100 + day.getDate(),
+    ];
+  };
+  const attrOptionsSig = () => { const o = attrOptions(); return `${o.commaRefs}|${o.remoteProxies}`; };
   const renderBadges = (rec) => {
     const changed = Boolean(changedUids?.has(rec.uid));
     if (changed !== (rec.changedPaint === true)) {
@@ -8733,8 +8748,21 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(rec.uid);
     const picked = picksOn();
     const visible = (showBadges || picked) && lod === "detail" && rec.type === "card" && item && editing?.uid !== rec.uid;
-    const clear = () => { if (rec.badgeEl) { rec.badgeEl.remove(); rec.badgeEl = null; } rec.badgeKey = null; };
+    const clear = () => { if (rec.badgeEl) { rec.badgeEl.remove(); rec.badgeEl = null; } rec.badgeKey = null; rec.badgeIn = null; };
     if (!visible) return clear();
+    // W7 P1-4 (badgeMemo): the chips are a function of these inputs. Same inputs as the last paint and the row still in
+    // place means nothing to build. Property chips (picks) read outside state, so a picked board always builds.
+    let inputs = null;
+    if (!picked && speedOf().badgeMemo !== false) {
+      inputs = badgeInputsOf(rec, item);
+      const last = rec.badgeIn;
+      if (last && last.length === inputs.length && rec.badgeKey === rec.badgeInKey && (rec.badgeEl ? rec.badgeEl.parentElement === rec.el : rec.badgeKey === null)) {
+        let same = true;
+        for (let i = 0; i < inputs.length; i += 1) if (last[i] !== inputs[i]) { same = false; break; }
+        if (same) return;
+      }
+    }
+    badgeBuilds += 1;
     const chips = [];
     let propChips = [];
     if (picked) {
@@ -8746,7 +8774,9 @@ export function createItemRenderer({
     }
     if (!showBadges) {
       for (const c of propChips) chips.push({ cls: "prop", text: `${c.name}: ${c.text}`, title: `${c.name}:: ${c.text}` });
-      return paintBadges(rec, chips, clear);
+      const painted = paintBadges(rec, chips, clear);
+      rec.badgeIn = inputs; rec.badgeInKey = rec.badgeKey;
+      return painted;
     }
     const info = badgeMap?.get?.(rec.uid) || null;
     if (info?.refs > 0) chips.push({ cls: "refs", text: countText(info.refs, "ref", "refs"), title: `${countText(info.refs, "reference", "references")} to this card` });
@@ -8768,7 +8798,9 @@ export function createItemRenderer({
     chips.splice(at, 0, ...propChips.map((c) => ({ cls: "prop", text: `${c.name}: ${c.text}`, title: `${c.name}:: ${c.text}` })));
     const shown = propChips.length ? new Set(propChips.map((c) => c.name)) : null;
     for (const text of attrChipsOf(rec, item, shown)) chips.push({ cls: "attr", text });
-    return paintBadges(rec, chips, clear);
+    const painted = paintBadges(rec, chips, clear);
+    rec.badgeIn = inputs; rec.badgeInKey = rec.badgeKey;
+    return painted;
   };
   const paintBadges = (rec, chips, clear) => {
     if (!chips.length) return clear();
@@ -10974,6 +11006,7 @@ export function createItemRenderer({
   }
   return {
     sync,
+    badgeBuildCount: () => badgeBuilds,
     scheduleContent,
     quiet,
     setPaused,

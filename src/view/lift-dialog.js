@@ -84,8 +84,9 @@ export function keepNoteTexts(texts, marks) {
 // ---- the dialog --------------------------------------------------------------
 
 // ctx: { doc, win, photoUrl, photoSize: { w, h }, onChange({ reason, ... }), onApply(), onRetry(corners),
-// onCorners(corners) (a handle was dragged), onCancel(), onRead(markId) -> Promise<string|null> }. Returns { el, render(view), close(), focus() }. view: { busy,
-// status, error, sheet, options, picked, toggles, strength, marks, already, counts, overlay, corners, texts, canApply }.
+// onCorners(corners) (a handle was dragged), onCancel(), onRead(markId) -> Promise<string|null> }. Returns { el,
+// render(view), close(), focus() }. view: { busy, status, error, sheet, options, picked, toggles, strength, marks,
+// already, counts, overlay, corners, texts, canApply }.
 export function openLiftDialog(ctx) {
   const { doc } = ctx;
   const win = ctx.win || doc.defaultView || globalThis;

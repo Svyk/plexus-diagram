@@ -16,7 +16,7 @@ import { dailyTitle } from "../model/journal.js";
 import {
   FOREIGN_TEXT, INK_LAYER, NOTE_LAYER, NO_SHEETS_TEXT, RAW_LAYER, GUESS_NOTE, cleanFingerprints, noteString, couldNotLineUp, knownSheetIds, lookupSheet,
   liftInkItem, marksOf, noteCropBox, overlayShapes, pdfWriteOps, pickOptions, planBoardLift, planCounts, planPdfLift,
-  mergeBands, separateOptionsFor, sheetLabel, sheetSizes, standingFingerprints, textInRects,
+  mergeBands, separateOptionsFor, shouldWarnLineUp, sheetLabel, sheetSizes, standingFingerprints, textInRects,
 } from "../model/lift-apply.js";
 import { liftedHighlightRows } from "../model/hl-rules.js";
 import { cropPhoto, decodePhoto, isLiftError, liftError, rasterSvg, SHEET_NOT_DRAWN } from "../host/lift-photo.js";
@@ -358,7 +358,7 @@ export function countsText(c, already = 0) {
 
 // ctx: { doc, win, host, kind: "board" | "pdf", targetUid, photo (Blob), photoUrl (a picture already in the graph,
 // kept instead of uploading again), session (liftedOnBoard, writeLift), board(), rects(), blockText(uid),
-// renderImage(spec, opts), imageHrefs(uids), pageText(pdfUid, pageNumber), pdfPageUid(pdfUid), authorTitle(),
+// renderImage(spec, opts), imageHrefs(uids), createdAt(uids) -> Map uid -> :create/time, pageText(pdfUid, pageNumber), pdfPageUid(pdfUid), authorTitle(),
 // contentHash(pageUid), refreshClips(pdfUid), readHandwriting(blob) -> Promise<string|null>, keepPhotos, toast,
 // onClose, onLifted(rows) (Poster P7: the highlights that landed, liftedHighlightRows), now, lift (liftPhoto, for
 // tests), decode (decodePhoto), raster (rasterSvg) }.
@@ -411,12 +411,19 @@ export function openLift(ctx) {
       const view = recordView(record);
       if (!b || !r || !view) throw liftError(SHEET_NOT_DRAWN);
       const only = Array.isArray(record.print?.uids) ? new Set(record.print.uids) : null;
-      const items = [...b.items.values()].filter((item) => {
+      const inView = [...b.items.values()].filter((item) => {
         const rect = r.get(item.uid);
-        if (!rect || rect.x > view.x + view.w || rect.x + rect.w < view.x || rect.y > view.y + view.h || rect.y + rect.h < view.y) return false;
+        return rect && !(rect.x > view.x + view.w || rect.x + rect.w < view.x || rect.y > view.y + view.h || rect.y + rect.h < view.y);
+      });
+      // Only what was on the board when the sheet printed: a card made later (the dropped photo itself, a note) was
+      // not on paper, and drawing it would read the printed paper around it as ink.
+      const born = printedAfter(record, inView);
+      const items = inView.filter((item) => {
         const mine = item.lift?.sheet === record.uid;
         if (mine && item.lift.layer === NOTE_LAYER) return false;
-        return !only || only.has(item.uid) || mine;
+        if (mine) return true;
+        if (born.has(item.uid)) return false;
+        return !only || only.has(item.uid);
       });
       const content = await sheetContent({ doc, host, board: b, rects: r, items, uids: items.map((i) => i.uid), blockText: ctx.blockText, renderImage: ctx.renderImage, imageHrefs: ctx.imageHrefs, rawInk: true, win });
       for (const [uid, aspect] of content.faces) state.faces.set(uid, aspect);
@@ -424,6 +431,20 @@ export function openLift(ctx) {
     }
     if (!svg) throw liftError(SHEET_NOT_DRAWN);
     return raster(svg, w, h, { win });
+  }
+
+  // The uids of `items` created after the record was printed (ctx.createdAt(uids) -> Map uid -> ms, one read).
+  function printedAfter(record, items) {
+    const made = Number(record?.made);
+    const out = new Set();
+    if (!(made > 0) || typeof ctx.createdAt !== "function" || !items.length) return out;
+    let times = null;
+    try { times = ctx.createdAt(items.map((item) => item.uid)); } catch { times = null; }
+    for (const item of items) {
+      const t = Number(times?.get?.(item.uid));
+      if (Number.isFinite(t) && t > made) out.add(item.uid);
+    }
+    return out;
   }
 
   const view = () => {
@@ -513,10 +534,10 @@ export function openLift(ctx) {
     if (res.sheet?.w > 0 && res.sheet?.h > 0) state.paper = { w: res.sheet.w, h: res.sheet.h };
     state.options = state.picked || state.guess || !res.codeOk ? pickOptions(records) : [];
     state.texts = keepNoteTexts(state.texts, marksOf(res));
-    state.corners = res.suspect ? paperCornersOf(res) || defaultCorners() : res.reason === "not-lined-up" || !res.marked ? paperCornersOf(res) : null;
+    state.corners = res.suspect ? paperCornersOf(res) || defaultCorners() : shouldWarnLineUp(res) || !res.marked ? paperCornersOf(res) : null;
     // The handles keep showing where the user put them.
     if (state.corners && state.userCorners) state.corners = state.userCorners;
-    state.status = res.suspect ? SUSPECT_TEXT : res.reason === "not-lined-up" ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";
+    state.status = res.suspect ? SUSPECT_TEXT : shouldWarnLineUp(res) ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";
     replan();
     state.busy = false;
     paint();

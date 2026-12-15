@@ -281,6 +281,8 @@ import { createShapeGallery } from "./shape-gallery.js";
 import { createBoardLookup } from "../model/on-board.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
+// A lift reads when its candidate cards were made (F2-6).
+const CREATED_PULL = "[:block/uid :create/time]";
 export const SHAPE_TOOL_KEY = "plexus-diagram:shape-tool";
 // Add ▸ Shape drops a shape this size (the Shape tool's click size).
 const SHAPE_MENU_SIZE = { w: 160, h: 100 };
@@ -3570,6 +3572,15 @@ function buildBoardView(onFail, {
     blockText: readBlock,
     renderImage: async (spec, opts) => (await clippings()?.renderImage(spec, opts)) ?? null,
     pageText: async (pdfUid, n) => (await clippings()?.pageText(pdfUid, n, { waitMs: 15000 })) ?? null,
+    // One read for the cards a lift's original could draw: a card made after the print was not on paper.
+    createdAt: (uids) => {
+      const out = new Map();
+      for (const row of host?.pullMany?.(CREATED_PULL, uids) || []) {
+        const uid = row?.[":block/uid"];
+        if (typeof uid === "string" && Number.isFinite(row[":create/time"])) out.set(uid, row[":create/time"]);
+      }
+      return out;
+    },
     imageHrefs: async (uids) => {
       const hrefs = new Map();
       for (const item of board()?.items?.values?.() || []) {

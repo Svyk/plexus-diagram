@@ -39,6 +39,15 @@ const clamp01 = (n) => Math.min(1, Math.max(0, n));
 
 export const couldNotLineUp = (reason) => reason === "could-not-line-up" || reason === "could not line up";
 
+// Whether the dialog warns that the photo did not line up. The core says "not-lined-up" when its residual is over the
+// limit, but on a sparse sheet (a few small cards on white) thin rules and small type blur, so a lined-up photo runs
+// over too. There, a photo whose four finder marks and code were all read, with no print lifted as ink (not suspect),
+// is held by the marks themselves: no warning.
+export function shouldWarnLineUp(res) {
+  if (res?.reason !== "not-lined-up") return false;
+  return !(res.sparse === true && res.marked === true && res.codeOk === true && res.suspect !== true && Number(res.markScore) >= 1);
+}
+
 // ---- fingerprints ----
 
 export const fingerprintOf = (kind, box) => ({ k: MARK_CODES[kind] || String(kind || "?"), b: box.map(half) });

@@ -8,7 +8,7 @@ import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { sheetRecord, sheetsOnBoard, recordView } from "../src/model/print-sheet.js";
 import { FOREIGN_TEXT } from "../src/model/lift-apply.js";
-import { SUSPECT_TEXT, countsText, keepNoteTexts, openLift, originalCache, serialRenders } from "../src/view/lift-dialog.js";
+import { NO_SIZE_TEXT, SUSPECT_TEXT, TOO_MUCH_INK_TEXT, countsText, keepNoteTexts, openLift, originalCache, serialRenders } from "../src/view/lift-dialog.js";
 import { isTextEntryTarget } from "../src/view/cards.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -387,5 +387,40 @@ test("a note with nothing typed lands as a card with one empty line per handwrit
     const note = [...env.session.board.items.values()].find((i) => i.lift?.layer === "note");
     assert.ok(note, "a note card landed");
     assert.equal(env.host.blockString(note.uid), "\n\n\n", "four lines");
+  } finally { restore(); }
+});
+
+test("the corner handles start on the paper's corners (pageCorners), and Retry holds the paper size the lift found", async () => {
+  const env = await setup();
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const finders = [{ x: 40, y: 40 }, { x: 360, y: 40 }, { x: 360, y: 480 }, { x: 40, y: 480 }];
+    const paper = [{ x: 10, y: 10 }, { x: 390, y: 10 }, { x: 390, y: 510 }, { x: 10, y: 510 }];
+    const calls = [];
+    const run = start(env, stub, { lift: fakeLift({ extra: { reason: "not-lined-up", suspect: true, corners: finders, pageCorners: paper } }, calls) });
+    await run.ready;
+    assert.deepEqual(run.state.corners, paper, "the handles sit on the paper, not on the finder centres");
+    run.el.querySelector(".pxd-lift-dialog__retry").click();
+    await run.state.job;
+    const last = calls[calls.length - 1];
+    assert.deepEqual(last.corners, paper, "Retry sends the paper's corners");
+    assert.deepEqual(last.sheetSize, [SHEET], "and the paper size the lift found");
+    run.close();
+  } finally { restore(); }
+});
+
+test("too much ink and no sheet size say why, with no corner handles", async () => {
+  const env = await setup();
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    for (const [reason, text] of [["too-much-ink", TOO_MUCH_INK_TEXT], ["no-sheet-size", NO_SIZE_TEXT]]) {
+      const run = start(env, stub, { lift: async () => ({ ok: false, reason, pageCorners: [] }) });
+      await run.ready;
+      assert.equal(run.el.querySelector(".pxd-lift-dialog__status").textContent, text);
+      assert.equal(run.el.querySelectorAll("[data-corner]").length, 0);
+      run.close();
+    }
   } finally { restore(); }
 });

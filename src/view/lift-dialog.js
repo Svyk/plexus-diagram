@@ -28,6 +28,12 @@ const STOP = "stop";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const BUSY_TEXT = "Reading the photo…";
 export const SUSPECT_TEXT = "The photo did not line up with the sheet. Check the result before you apply it.";
+export const TOO_MUCH_INK_TEXT = "This photo has too much ink or texture to lift. Take a photo of the printed sheet on a plain surface.";
+export const NO_SIZE_TEXT = "No printed sheet on this board to lift against. Print the board first.";
+// The handles go on the paper's corners (pageCorners, what opts.corners means); a core without them, or a photo
+// lifted without marks, gives its page corners as corners.
+export const paperCornersOf = (res) =>
+  (res?.pageCorners || []).length === 4 ? res.pageCorners : !res?.marked && (res?.corners || []).length === 4 ? res.corners : null;
 const CORNER_TEXT = "Drag the four handles onto the paper corners, then Retry";
 const NOTHING_WRITTEN = "Nothing was written.";
 
@@ -461,7 +467,8 @@ export function openLift(ctx) {
     let looked = null;
     const picked = records.find((r) => r.uid === state.picked && !r.foreign);
     const opts = {
-      sheetSize: picked ? [{ w: picked.w, h: picked.h }] : sheetSizes(records),
+      // With corners placed by hand, the paper size the last lift found holds the corners to that paper.
+      sheetSize: picked ? [{ w: picked.w, h: picked.h }] : Array.isArray(state.userCorners) && state.paper ? [state.paper] : sheetSizes(records),
       knownIds: knownSheetIds(records),
       separate: separateOptionsFor(state.strength),
       // Corners the user placed (dragged, or sent with Retry) hold for every re-run: Strength, a sheet pick, Retry.
@@ -491,17 +498,20 @@ export function openLift(ctx) {
       state.plan = null;
       state.busy = false;
       if (res.reason === "no-page") state.error = "No sheet found in this photo";
+      else if (res.reason === "too-much-ink") state.error = TOO_MUCH_INK_TEXT;
+      else if (res.reason === "no-sheet-size") state.error = NO_SIZE_TEXT;
       else {
-        state.corners = state.userCorners || ((res.corners || []).length === 4 ? res.corners : defaultCorners());
+        state.corners = state.userCorners || paperCornersOf(res) || defaultCorners();
         state.status = "Could not line the photo up with the sheet. " + CORNER_TEXT;
       }
       paint();
       return;
     }
     state.result = res;
+    if (res.sheet?.w > 0 && res.sheet?.h > 0) state.paper = { w: res.sheet.w, h: res.sheet.h };
     state.options = state.picked || state.guess || !res.codeOk ? pickOptions(records) : [];
     state.texts = keepNoteTexts(state.texts, marksOf(res));
-    state.corners = res.suspect ? ((res.corners || []).length === 4 ? res.corners : defaultCorners()) : res.reason === "not-lined-up" || !res.marked ? res.corners : null;
+    state.corners = res.suspect ? paperCornersOf(res) || defaultCorners() : res.reason === "not-lined-up" || !res.marked ? paperCornersOf(res) : null;
     // The handles keep showing where the user put them.
     if (state.corners && state.userCorners) state.corners = state.userCorners;
     state.status = res.suspect ? SUSPECT_TEXT : res.reason === "not-lined-up" ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";

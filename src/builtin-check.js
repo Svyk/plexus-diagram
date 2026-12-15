@@ -27,9 +27,10 @@ function cases(g) {
 
 // Which of the cases are replaced and how much slower each is than a plain loop of the same size.
 // g: the global scope to read (injected in tests). now: a millisecond clock. findSource(snippet) -> Promise<name>.
-export async function checkBuiltins({ g = globalThis, now = () => globalThis.performance.now(), findSource = null } = {}) {
+export async function checkBuiltins({ g = globalThis, now = () => globalThis.performance.now(), findSource = null, findKey = null } = {}) {
   const toString = g.Function?.prototype?.toString;
-  const out = { replaced: [], toStringReplaced: false, checked: 0 };
+  // setImmediateBlob: the blob key of the extension that replaced setImmediate, "" when native, missing or not found.
+  const out = { replaced: [], toStringReplaced: false, checked: 0, setImmediateBlob: "" };
   if (typeof toString !== "function") return out;
   out.toStringReplaced = !nativeText(toString);
   if (out.toStringReplaced) return out; // nothing it says can be trusted
@@ -62,6 +63,15 @@ export async function checkBuiltins({ g = globalThis, now = () => globalThis.per
         by = (await findSource(snippet)) || (await findSource(src)) || "";
       } catch { by = ""; }
     }
+    let blob = "";
+    if (findKey) {
+      try {
+        const src = String(Function.prototype.toString.call(fn));
+        const snippet = src.length > 120 ? src.slice(Math.floor(src.length / 3), Math.floor(src.length / 3) + 80) : src;
+        blob = (await findKey(snippet)) || (await findKey(src)) || "";
+      } catch { blob = ""; }
+    }
+    if (c.name === "setImmediate") out.setImmediateBlob = blob;
     out.replaced.push({ name: c.name, ms: ms == null ? null : Math.round(ms * 10) / 10, baseMs: Math.round(base * 10) / 10, slowdown: ms == null ? null : Math.round((ms / base) * 10) / 10, by });
   }
   return out;

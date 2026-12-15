@@ -1,7 +1,7 @@
 // Periodic foreign work: a long frame whose biggest script is a timer of another owner (a setInterval of an extension, or a
 // setTimeout chain that fires at a steady period). It lands in some runs and not in others, so it moves medians. It stays in
 // the result row, marked, and the A/B verdict leaves it out of the stall numbers.
-import { ownerOf } from "./names.mjs";
+import { isRelayed, ownerOf } from "./names.mjs";
 
 const num = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
 const r1 = (x) => Math.round(x * 10) / 10;
@@ -54,7 +54,7 @@ export function classifyStalls(line, { owners = null, names = null, history = []
     const top = topScript(st);
     if (!top) return null;
     const kind = timerKind(top.inv);
-    if (!kind) return null;
+    if (!kind || isRelayed(top, names)) return null; // relayed work is Roam's, never a foreign timer
     const owner = own(top.u);
     if (owner === "plexus" || owner === "(unknown)") return null;
     return { owner, kind, pos: top.pos, sig: sigOf(owner, kind, top.pos), st };

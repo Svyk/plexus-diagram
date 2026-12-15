@@ -33,6 +33,7 @@ export const MODULE_FILES = [
   "src/model/tabs.js",
   "src/model/touch.js",
   "src/model/public-api.js",
+  "src/model/lift/shared.js",
   "src/model/lift/raster.js",
   "src/model/lift/marks.js",
   "src/model/lift/homography.js",

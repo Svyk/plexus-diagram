@@ -4,8 +4,8 @@
 //
 // Inputs are images of the same size in sheet raster pixels. Nothing here knows about marks or Roam.
 
-import { HIGHLIGHT_COLORS } from "../highlight.js";
 import { boxBlur, components, dilateMask, distanceSquared, erodeMask, expandPlane, maxFilter, minFilter, toGray } from "./raster.js";
+import { HIGHLIGHT_COLORS } from "./shared.js";
 
 // Marker ink as it reads on white paper (sRGB), one per HIGHLIGHT_COLORS name.
 export const HIGHLIGHT_INK = Object.freeze({

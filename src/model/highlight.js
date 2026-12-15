@@ -1,8 +1,9 @@
 // PDF highlight card. Reads props and the block string. Tag rewrite returns a string. No writes.
 
+import { HIGHLIGHT_COLORS } from "./lift/shared.js";
 import { PALETTE, plainKeys } from "./schema.js";
 
-export const HIGHLIGHT_COLORS = ["yellow", "green", "blue", "pink", "purple", "orange", "red"];
+export { HIGHLIGHT_COLORS };
 
 const COLOR_TOKEN = /#h\/([A-Za-z]+)/;
 const TAG_TOKEN = /#h\/[A-Za-z]+/;

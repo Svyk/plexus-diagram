@@ -6,8 +6,8 @@
 // the stroke width at each point read from a distance transform and mapped to pressure the way ink.js draws it
 // (radius = width / 2 * (0.4 + 1.2 p)).
 
-import { simplifyStroke } from "../ink.js";
 import { components, distanceSquared } from "./raster.js";
+import { simplifyStroke } from "./shared.js";
 
 const N8X = [0, 1, 1, 1, 0, -1, -1, -1];
 const N8Y = [-1, -1, 0, 1, 1, 1, 0, -1];

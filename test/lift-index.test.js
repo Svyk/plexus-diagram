@@ -10,14 +10,15 @@ import { stopwatch } from "./fixtures/cpu-clock.js";
 
 const DIR = "src/model/lift";
 
-test("every lift file says it is shared and imports only lift files, ink.js and highlight.js", () => {
+test("every lift file says it is shared and imports only ./ files, so the folder stands alone", () => {
   const files = readdirSync(DIR).filter((f) => f.endsWith(".js"));
-  assert.deepEqual(files.sort(), ["homography.js", "index.js", "marks.js", "raster.js", "register.js", "separate.js", "vectorize.js"]);
+  assert.deepEqual(files.sort(), ["homography.js", "index.js", "marks.js", "raster.js", "register.js", "separate.js", "shared.js", "vectorize.js"]);
   for (const f of files) {
     const src = readFileSync(`${DIR}/${f}`, "utf8");
     assert.match(src.split("\n")[0], /^\/\/ Shared with roam-plexus/, f);
-    for (const m of src.matchAll(/^import .* from "([^"]+)";$/gm)) {
-      assert.ok(/^\.\/[a-z-]+\.js$/.test(m[1]) || m[1] === "../ink.js" || m[1] === "../highlight.js", `${f} imports ${m[1]}`);
+    for (const m of src.matchAll(/\b(?:import|export)\b[^;]*?\bfrom\s*["']([^"']+)["']|\bimport\s*\(\s*["']([^"']+)["']|^import\s+["']([^"']+)["']/gm)) {
+      const spec = m[1] || m[2] || m[3];
+      assert.ok(spec.startsWith("./"), `${f} imports ${spec}`);
     }
     assert.doesNotMatch(src, /\b(?:window|document|globalThis\.window)\s*\.|roamAlphaAPI/, f);
   }

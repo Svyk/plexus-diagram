@@ -4,8 +4,12 @@
 //
 // 1. Pen strokes cluster into marks by DBSCAN on (x, y, colour) with one radius for space and one for colour
 //    (Mazzei 2010): one handwritten word or one looped note is one mark, however many strokes the tracing made.
+// 2. Text lines come from the rendered original, so they are exact: row bands of print (textLines), each split into
+//    segments at wide blank gaps.
 //
 // Units: strokes are in sheet units (mm for the PAPER_SIZES); highlights, boxes and lines are sheet fractions.
+
+import { textLines } from "./vectorize.js";
 
 export const MARK_KINDS = Object.freeze(["highlight", "underline", "sidebar", "note", "arrow", "drawing"]);
 
@@ -15,6 +19,7 @@ export const CLASSIFY_DEFAULTS = Object.freeze({
   epsColor: 90, // DBSCAN colour radius (RGB distance); colour counts as much as space at this distance
   minPts: 3,
   noiseMm: 1, // a stroke shorter than this whose points are all noise belongs to no mark
+  segmentGapMm: 6, // a blank gap this wide splits a row band of print into line segments
   lineMm: 10, // a stroke this long and straight is a line (shaft, underline, bar), split from a cluster it touches
   bridgeMm: 4, // collinear line pieces this far apart are one line
   bridgeOverPrintMm: 16, // and this far apart when the gap runs over print (black pen over black print is lost)
@@ -132,6 +137,38 @@ export function clusterStrokes(strokes, opts = {}) {
   strokes.forEach((st, s) => {
     if (out[s] < 0 && lengthOf(st.points || []) >= o.noiseMm) { out[s] = next; next += 1; }
   });
+  return out;
+}
+
+// Text line segments of the original, as [{ x, y, w, h }] in sheet fractions, top to bottom then left to right: the
+// row bands of print (textLines) split where blank paper runs wider than opts.segmentGapMm.
+export function textLineBoxes(gray, w, h, opts = {}) {
+  const o = { ...CLASSIFY_DEFAULTS, ...opts };
+  const pxPerMm = opts.pxPerMm || w / 210;
+  const gap = Math.max(2, Math.round(o.segmentGapMm * pxPerMm));
+  const dark = opts.dark ?? 128;
+  const out = [];
+  for (const band of textLines(gray, w, h, opts)) {
+    const cols = new Uint8Array(w);
+    for (let y = band.y0; y < band.y1; y += 1) {
+      const row = y * w;
+      for (let x = 0; x < w; x += 1) if (gray[row + x] < dark) cols[x] = 1;
+    }
+    let start = -1;
+    let lastOn = -1;
+    for (let x = 0; x <= w; x += 1) {
+      const on = x < w && cols[x];
+      if (on) {
+        if (start < 0) start = x;
+        else if (x - lastOn > gap) {
+          out.push({ x: start / w, y: band.y0 / h, w: (lastOn + 1 - start) / w, h: (band.y1 - band.y0) / h });
+          start = x;
+        }
+        lastOn = x;
+      }
+    }
+    if (start >= 0) out.push({ x: start / w, y: band.y0 / h, w: (lastOn + 1 - start) / w, h: (band.y1 - band.y0) / h });
+  }
   return out;
 }
 
@@ -518,7 +555,9 @@ function highlightMarks(rects, segs, sw, sh) {
   return marks;
 }
 
-// Classify the lifted ink of a liftPhoto result. opts.sheet: { w, h } in sheet units (default result.sheet).
+// Classify the lifted ink of a liftPhoto result. opts.originalGray: the original's grey plane at result.size (or an
+// image { width, height, data } of grey values); opts.lines: text line segments already found (sheet fractions, as
+// textLineBoxes gives), in place of originalGray; opts.sheet: { w, h } in sheet units (default result.sheet).
 // Returns the marks (see liftPhoto) in reading order.
 export function classifyMarks(result, opts = {}) {
   const o = { ...CLASSIFY_DEFAULTS, ...opts };
@@ -527,7 +566,15 @@ export function classifyMarks(result, opts = {}) {
   const sh = sheet.h;
   const strokes = result.strokes || [];
   const rects = result.highlights || [];
-  const segs = [];
+  let segFr = opts.lines;
+  if (!segFr && opts.originalGray) {
+    const g = opts.originalGray;
+    const plane = g.data && g.width ? g.data : g;
+    const w = g.width || (result.size && result.size.w);
+    const h = g.height || (result.size && result.size.h);
+    segFr = w && h ? textLineBoxes(plane, w, h, { segmentGapMm: o.segmentGapMm, pxPerMm: w / sw }) : [];
+  }
+  const segs = (segFr || []).map((s) => ({ x0: s.x * sw, y0: s.y * sh, x1: (s.x + s.w) * sw, y1: (s.y + s.h) * sh }));
 
   // 1. Pen clusters.
   const cl = clusterStrokes(strokes, o);

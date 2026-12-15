@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { MARK_KINDS, classifyMarks, clusterStrokes } from "../src/model/lift/classify.js";
+import { MARK_KINDS, classifyMarks, clusterStrokes, textLineBoxes } from "../src/model/lift/classify.js";
 import { liftPhoto } from "../src/model/lift/index.js";
 import { makeCase } from "./fixtures/lift-synth.js";
 
@@ -71,14 +71,52 @@ test("nothing lifted, no marks; every mark carries the whole shape in sheet frac
   assert.equal(marks.find((m) => m.strokes.includes(1)).color, "#c8202a");
 });
 
-test("liftPhoto returns its marks: each stroke in at most one, every highlight in a highlight mark", async () => {
+test("text line segments come from the original: one per row of print, split at a wide blank gap", () => {
+  // 10 px per mm; two rows of words, the second with a 30 mm gap in it.
+  const w = 2160, h = 600;
+  const gray = new Uint8Array(w * h).fill(255);
+  const ink = (x0, y0, x1, y1) => { for (let y = y0 * 10; y < y1 * 10; y += 1) for (let x = x0 * 10; x < x1 * 10; x += 1) if ((x >> 3) % 3) gray[y * w + x] = 20; };
+  for (let x = 25; x < 185; x += 12) ink(x, 10, x + 9, 13);
+  for (let x = 25; x < 80; x += 12) ink(x, 18, x + 9, 21);
+  for (let x = 110; x < 185; x += 12) ink(x, 18, x + 9, 21);
+  const segs = textLineBoxes(gray, w, h, { pxPerMm: 10 });
+  assert.equal(segs.length, 3);
+  const near = (a, b, tol) => Math.abs(a - b) <= tol;
+  assert.ok(near(segs[0].y * h, 100, 2) && near((segs[0].y + segs[0].h) * h, 130, 2));
+  assert.ok(near(segs[1].x * w, 250, 2) && near((segs[1].x + segs[1].w) * w, 820, 6));
+  assert.ok(near(segs[2].x * w, 1100, 2));
+});
+
+test("liftPhoto returns its marks and the original's text lines; a highlight mark names the line it covers", async () => {
   const c = makeCase(6, { long: 1800 });
   const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
   assert.equal(r.ok, true);
+  assert.ok(r.textLines.length >= 20);
+  for (const s of r.textLines) assert.ok(s.x >= 0 && s.y >= 0 && s.x + s.w <= 1 && s.y + s.h <= 1);
   assert.ok(r.marks.length > 0);
   const seen = new Set();
   for (const m of r.marks) for (const s of m.strokes) { assert.ok(!seen.has(s), `stroke ${s} in two marks`); seen.add(s); }
   const hlIdx = r.marks.flatMap((m) => m.highlights).sort((a, b) => a - b);
   assert.deepEqual(hlIdx, r.highlights.map((_, i) => i));
-  assert.ok(r.marks.every((m) => m.kind === "highlight" ? m.highlights.length > 0 : m.strokes.length > 0));
+  for (const m of r.marks.filter((q) => q.kind === "highlight")) {
+    assert.ok(m.lines.length >= 1);
+    for (const l of m.lines) assert.ok(l.y < m.box.y + m.box.h && l.y + l.h > m.box.y);
+  }
 });
+
+// One page of the usual marks against printed rows at y = 60, 66, ... 162.
+function classScene() {
+  const strokes = [];
+  const add = (...s) => strokes.push(...s) - s.length;
+  const at = {};
+  at.underline = add(line({ x: 40, y: 75.3 }, { x: 85, y: 75.5 }, "#c8202a", 0.5));
+  at.sidebar = add(line({ x: 20, y: 84 }, { x: 20.3, y: 103 }, "#1f3f9f", 0.6));
+  at.arrow = add(...arrow({ x: 6, y: 132 }, { x: 50, y: 122 }, "#1f7f3f"));
+  at.note = add(stroke(wordPts(195, 150, 6), "#202020"), stroke(wordPts(202.5, 150, 5), "#202020"));
+  // A ring round a word on the row at y = 108.
+  at.ring = add(stroke(sample((t) => ({ x: 100 + 9 * Math.cos(t * 2.15 * Math.PI), y: 109.3 + 3.2 * Math.sin(t * 2.15 * Math.PI) }), 45), "#c8202a", 0.6));
+  // A zigzag in the empty foot of the page.
+  at.drawing = add(stroke(sample((t) => ({ x: 60 + 40 * t, y: 220 + (Math.floor(t * 12) % 2 ? 6 * (t * 12 % 1) : 6 - 6 * (t * 12 % 1)) }), 90), "#1f3f9f", 0.6));
+  const highlights = [rect(100, 59.8, 150, 62.8, "yellow")];
+  return { strokes, highlights, at, lines: textRows(60, 18) };
+}

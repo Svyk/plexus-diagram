@@ -5783,6 +5783,29 @@ function buildBoardView(onFail, {
   let underlayKind = "";
   // The tier the boxes were drawn for: a burst canvas kept through a settle that flipped the tier is drawn again.
   let underlayTier = "";
+  // W7 Z1-5 (wheelNoAlloc): the burst underlay's box for each card and the [from, to] pair for each edge are kept per
+  // board and updated in place, so a burst redraw (each time the camera leaves the drawn window) builds no new object
+  // per card and edge. Off, every redraw built them all again (stress board: ~6,400 objects a redraw).
+  const burstEntries = new Map();
+  const burstPairs = new Map();
+  let burstBoard = null;
+  const wheelNoAllocOn = () => { try { return notedSpeedFlags().wheelNoAlloc !== false; } catch { return false; } };
+  const burstEntry = (item, rect) => {
+    let entry = burstEntries.get(item.uid);
+    if (!entry) { entry = { uid: item.uid, rect, color: "", title: "", cover: "", coverFit: "cover" }; burstEntries.set(item.uid, entry); }
+    entry.rect = rect;
+    entry.color = item.color || "";
+    entry.title = item.title || "";
+    entry.cover = canvasCoverOf(item);
+    entry.coverFit = item.kind === "image" ? "contain" : "cover";
+    const shape = item.type === "text" && item.shape ? item.shape : undefined;
+    if (shape !== undefined || "shape" in entry) entry.shape = shape;
+    if (item.mind && item.mindLayout) {
+      const m = entry.mind;
+      if (!m || m.layout !== item.mindLayout || m.dx !== item.mindDx || m.dy !== item.mindDy) entry.mind = { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy };
+    } else if ("mind" in entry) entry.mind = undefined;
+    return entry;
+  };
   const showUnderlay = () => {
     // C2: the overview canvas is the underlay already. A pan or a zoom burst does not redraw it (unless it no longer
     // covers the view sharply, E2-1).
@@ -5796,17 +5819,25 @@ function buildBoardView(onFail, {
     if (!b) return;
     const r = paintRects();
     const items = [];
+    const keep = wheelNoAllocOn();
+    if (!keep || burstBoard !== b) { burstEntries.clear(); burstPairs.clear(); burstBoard = keep ? b : null; }
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
-      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
+      if (!rect || itemsR.attachedUid(item.uid)) continue;
+      if (!keep) { items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) }); continue; }
+      items.push(burstEntry(item, rect));
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
       for (const e of b.edges.values()) {
         if (edgesR.edgeShown(e.uid)) continue;
         const a = r.get(e.from), c = r.get(e.to);
-        if (a && c) edges.push([a, c]);
+        if (!a || !c) continue;
+        if (!keep) { edges.push([a, c]); continue; }
+        let pair = burstPairs.get(e.uid);
+        if (!pair || pair[0] !== a || pair[1] !== c) { pair = [a, c]; burstPairs.set(e.uid, pair); }
+        edges.push(pair);
       }
     }
     underlayTier = tier;

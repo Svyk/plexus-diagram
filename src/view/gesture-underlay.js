@@ -145,9 +145,14 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     let segs = linkSegments(links);
     if (!items.length && !edges.length && !segs.length) { hide(); return 0; }
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const { rect: r } of items) { x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
-    for (const [a, b] of edges) for (const r of [a, b]) { x0 = Math.min(x0, r.x + r.w / 2); y0 = Math.min(y0, r.y + r.h / 2); x1 = Math.max(x1, r.x + r.w / 2); y1 = Math.max(y1, r.y + r.h / 2); }
-    for (const [ax, ay, bx, by] of segs) { x0 = Math.min(x0, ax, bx); y0 = Math.min(y0, ay, by); x1 = Math.max(x1, ax, bx); y1 = Math.max(y1, ay, by); }
+    // W7 Z1-5: indexed loops; the destructuring and the [a, b] pair made an iterator and an array per edge per draw.
+    for (let i = 0; i < items.length; i += 1) { const r = items[i].rect; x0 = Math.min(x0, r.x); y0 = Math.min(y0, r.y); x1 = Math.max(x1, r.x + r.w); y1 = Math.max(y1, r.y + r.h); }
+    for (let i = 0; i < edges.length; i += 1) {
+      const e = edges[i];
+      for (let k = 0; k < 2; k += 1) { const r = e[k]; x0 = Math.min(x0, r.x + r.w / 2); y0 = Math.min(y0, r.y + r.h / 2); x1 = Math.max(x1, r.x + r.w / 2); y1 = Math.max(y1, r.y + r.h / 2); }
+    }
+    for (let i = 0; i < segs.length; i += 1) { const g = segs[i]; const ax = g[0], ay = g[1], bx = g[2], by = g[3]; x0 = Math.min(x0, ax, bx); y0 = Math.min(y0, ay, by); x1 = Math.max(x1, ax, bx); y1 = Math.max(y1, ay, by); }
+    const cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1;
     const want = zoom * Math.min(dpr, 1.25);
     // E2-1: a board bigger than the bitmap at this zoom draws the window around the view only.
     const windowed = Boolean(view) && ((x1 - x0) * want > MAX_SIDE || (y1 - y0) * want > MAX_SIDE);
@@ -184,12 +189,13 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     }
     if (windowed) {
       const box = { x: x0, y: y0, w, h };
-      items = items.filter(({ rect: r }) => r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y);
-      edges = edges.filter(([a, b]) => {
+      items = items.filter((item) => { const r = item.rect; return r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y; });
+      edges = edges.filter((e) => {
+        const a = e[0], b = e[1];
         const ax = a.x + a.w / 2, ay = a.y + a.h / 2, bx = b.x + b.w / 2, by = b.y + b.h / 2;
         return Math.max(ax, bx) >= box.x && Math.min(ax, bx) <= box.x + box.w && Math.max(ay, by) >= box.y && Math.min(ay, by) <= box.y + box.h;
       });
-      segs = segs.filter(([ax, ay, bx, by]) => Math.max(ax, bx) >= box.x && Math.min(ax, bx) <= box.x + box.w && Math.max(ay, by) >= box.y && Math.min(ay, by) <= box.y + box.h);
+      segs = segs.filter((g) => { const ax = g[0], ay = g[1], bx = g[2], by = g[3]; return Math.max(ax, bx) >= box.x && Math.min(ax, bx) <= box.x + box.w && Math.max(ay, by) >= box.y && Math.min(ay, by) <= box.y + box.h; });
       // W4-A: nothing in the window. A blank bitmap would be a raster and an upload for nothing.
       if (!items.length && !edges.length && !segs.length) { hide(); return 0; }
     }
@@ -226,7 +232,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     shown = true;
     lastItems = items;
     lastUids = null;
-    drawn = { x: x0, y: y0, w, h, scale, want, whole: !windowed };
+    drawn = { x: x0, y: y0, w, h, scale, want, whole: !windowed, cx0, cy0, cx1, cy1 };
     return items.length;
   };
   // E2-1: whether the bitmap still shows `view` at `zoom` sharply (inside the drawn window, not upscaled past
@@ -238,6 +244,15 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     if (zoom * Math.min(dpr, 1.25) > drawn.want * SHARP_UPSCALE) return false;
     if (drawn.whole) return true;
     const eps = 0.5 / drawn.scale;
+    // W7 Z1-5 (wheelNoAlloc): the part of the view past the drawn content (a view over the board's edge) is blank on
+    // any redraw, so only the view's overlap with the content has to lie in the window. Off, a view over the edge
+    // never fit the window (it stops at the content) and every wheel event redrew the whole bitmap.
+    if (wheelNoAllocOn() && Number.isFinite(drawn.cx0)) {
+      const vx0 = Math.max(view.x, drawn.cx0), vy0 = Math.max(view.y, drawn.cy0);
+      const vx1 = Math.min(view.x + view.w, drawn.cx1), vy1 = Math.min(view.y + view.h, drawn.cy1);
+      if (!(vx1 > vx0 && vy1 > vy0)) return true;
+      return vx0 >= drawn.x - eps && vy0 >= drawn.y - eps && vx1 <= drawn.x + drawn.w + eps && vy1 <= drawn.y + drawn.h + eps;
+    }
     return view.x >= drawn.x - eps && view.y >= drawn.y - eps && view.x + view.w <= drawn.x + drawn.w + eps && view.y + view.h <= drawn.y + drawn.h + eps;
   };
   // The uids of the boxes on the canvas now (the paint audit).
@@ -338,11 +353,12 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     ctx.globalAlpha = 1;
     ctx.fillStyle = c.card;
     ctx.beginPath();
-    for (const { rect } of items) shape(rect);
+    for (let i = 0; i < items.length; i += 1) shape(items[i].rect);
     ctx.fill();
     const fills = new Map();
     const lines = new Map();
-    for (const item of items) {
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
       const name = item.color && c.palette?.[item.color] ? item.color : "";
       const fill = name ? c.fills[name] : "";
       if (fill) { if (!fills.has(fill)) fills.set(fill, []); fills.get(fill).push(item.rect); }
@@ -355,7 +371,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       ctx.fillStyle = fill;
       ctx.globalAlpha = tier === "map" ? 0.5 : 1;
       ctx.beginPath();
-      for (const r of rects) shape(r);
+      for (let i = 0; i < rects.length; i += 1) shape(rects[i]);
       ctx.fill();
     }
     ctx.globalAlpha = 1;
@@ -363,7 +379,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
     for (const [line, rects] of lines) {
       ctx.strokeStyle = line;
       ctx.beginPath();
-      for (const r of rects) shape(r);
+      for (let i = 0; i < rects.length; i += 1) shape(rects[i]);
       ctx.stroke();
     }
     paintTitles(ctx, { items, c, tier, zoom, view, win });
@@ -390,6 +406,7 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
   const wordsByFamily = new Map();
   const ESTIMATE_OFF = /[\u0300-\u036f\u200b-\u200f\u20d0-\u20ff\ufe00-\ufe0f\ud800-\udfff]/;
   // W7 Z1-2: per font family, texts measured once (in ems), word estimates in ems, and each title's fits by ratio range.
+  const wheelNoAllocOn = () => { try { return notedSpeedFlags().wheelNoAlloc !== false; } catch { return false; } };
   const fitCacheOn = () => { try { return notedSpeedFlags().titleFitCache !== false; } catch { return false; } };
   const emTextsByFamily = new Map();
   const emWordsByFamily = new Map();
@@ -796,9 +813,10 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       ctx.globalAlpha = 0.28;
       ctx.lineWidth = Math.max(1 / scale, 0.75);
       ctx.beginPath();
-      for (const [ax, ay, bx, by] of links) {
-        ctx.moveTo(ax, ay);
-        ctx.lineTo(bx, by);
+      for (let i = 0; i < links.length; i += 1) {
+        const g = links[i];
+        ctx.moveTo(g[0], g[1]);
+        ctx.lineTo(g[2], g[3]);
       }
       ctx.stroke();
     }
@@ -807,7 +825,9 @@ export function createGestureUnderlay({ doc, world, root, before = null } = {}) 
       ctx.globalAlpha = 0.55;
       ctx.lineWidth = 1 / scale;
       ctx.beginPath();
-      for (const [a, b] of edges) {
+      // W7 Z1-5: indexed (destructuring made an iterator per edge per draw).
+      for (let i = 0; i < edges.length; i += 1) {
+        const a = edges[i][0], b = edges[i][1];
         ctx.moveTo(a.x + a.w / 2, a.y + a.h / 2);
         ctx.lineTo(b.x + b.w / 2, b.y + b.h / 2);
       }

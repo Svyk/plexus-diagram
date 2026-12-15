@@ -107,7 +107,7 @@ const ALL_ON = {
   bodyAttrs: true,
   coveredChips: true,
   quietSnapCanvas: true,
-  coverKeyMemo: true, titleFitCache: true, coverOncePerSettle: true, hzBudget: true,
+  coverKeyMemo: true, titleFitCache: true, coverOncePerSettle: true, hzBudget: true, wheelNoAlloc: true,
 };
 
 test("the panel has no speed-flags control, and bad JSON leaves the defaults (every flag on but edgeFingerprint, idlePark, quietBodies and sliceGrow)", () => {

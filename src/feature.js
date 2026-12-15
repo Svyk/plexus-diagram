@@ -73,7 +73,7 @@ import { disposeSharedClipEngine } from "./host/clip-web.js";
 import { disposeSharedImageVectorStore } from "./host/image-vectors.js";
 import { createDocCache } from "./host/doc-cache.js";
 import { createParseStore } from "./host/parse-store.js";
-import { pieceLoadAll, pieceLog } from "./piece-loader.js";
+import { bindPieceSheets, pieceLoadAll, pieceLog, piecePreloadCss } from "./piece-loader.js";
 import { createPdfTables } from "./host/pdf-tables.js";
 import { PDF_TABLES_CAPABILITIES } from "./model/pdf-capabilities.js";
 import { createAiTools, installAiMeta, installAiTools } from "./model/ai-tools.js";
@@ -127,7 +127,10 @@ import { applyPdfReaderDark, pdfReaderDarkOn } from "./view/pdf-reader-dark.js";
 import { sampleRoam } from "./view/theme-follow.js";
 import { highlighter, highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
+import { checkBuiltins } from "./builtin-check.js";
+import { createExtNames } from "./ext-names.js";
 import { createSlowLog } from "./slow-log.js";
+import { createSpeedLedger } from "./speed-ledger.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
 
@@ -498,11 +501,39 @@ export async function installPlexusDiagram({
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   bindBgGateFlag(() => speedFlags().idleGate !== false);
   // R6 D6.2: the slow-moment log (memory only; "Plexus Diagram: Copy speed report" in the commands sheet).
-  const slowLog = createSlowLog({ win, context: (span) => slowContext(span) });
+  // R1-6 (pieceSheets): a lazy piece's CSS goes in an adopted stylesheet, not a <head> child.
+  bindPieceSheets(() => notedSpeedFlags().pieceSheets !== false);
+  // R1-2 (slowNames): other extensions' names, read once per blob at idle. R1-3: the gesture ledger.
+  const extNames = createExtNames({
+    win,
+    enabled: () => speedFlags().slowNames !== false,
+    schedule: (fn) => sharedBgBudget().run(() => { fn(); return true; }, { label: "ext-names", timeout: 4000 }),
+  });
+  const speedLedger = createSpeedLedger({ win, enabled: () => speedFlags().slowLog !== false });
+  const slowLog = createSlowLog({
+    win,
+    context: (span) => slowContext(span),
+    names: extNames,
+    ledger: speedLedger,
+    builtins: () => checkBuiltins({ g: win, findSource: (snippet) => extNames.findSource(snippet) }),
+  });
   // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
-  const syncSlowLog = () => { if (speedFlags().slowLog === false) slowLog.stop(); else slowLog.start(); };
+  // The ledger's window listeners and its Event Timing observer are attached at idle (never during install), and its
+  // display frame interval is measured there once (R1-3; Z1's frame clock replaces it when merged).
+  let ledgerJob = null;
+  const syncSlowLog = () => {
+    if (speedFlags().slowLog === false) { slowLog.stop(); speedLedger.detach(); return; }
+    slowLog.start();
+    if (ledgerJob || speedLedger.armed()) return;
+    ledgerJob = sharedBgBudget().run(() => {
+      ledgerJob = null;
+      if (!stopped && speedFlags().slowLog !== false) speedLedger.arm();
+      return true;
+    }, { label: "ledger-arm", timeout: 5000 });
+  };
   syncSlowLog();
-  lifecycle.add(() => slowLog.stop());
+  lifecycle.add(() => { ledgerJob?.(); ledgerJob = null; });
+  lifecycle.add(() => { slowLog.stop(); speedLedger.detach(); });
   lifecycle.add(() => disposeTopbarCache());
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
   const liveSettings = { get: (id) => settings[id] };
@@ -1828,7 +1859,15 @@ export async function installPlexusDiagram({
     const jobs = [...by].map(([name, ms]) => ({ name, ms })).sort((a, b) => b.ms - a.ms);
     return { open, jobs };
   }
+  let pieceCssQueued = false;
   function publishOpen(rec, entry) {
+    // R1-3: the open's time to live joins the gesture ledger. R1-6: the pieces' CSS is added at idle after the first open.
+    if (entry && Number(entry.liveMs) > 0) speedLedger.discrete("opening a board", entry.liveMs);
+    if (!pieceCssQueued && speedFlags().pieceSheets !== false) {
+      pieceCssQueued = true;
+      const stopCss = piecePreloadCss((part) => sharedBgBudget().run(part, { label: "piece-css", timeout: 6000, partMs: 4 }));
+      lifecycle.add(() => stopCss());
+    }
     openPerf.lastOpen = entry;
     openPerf.opens.push(entry);
     if (openPerf.opens.length > 20) openPerf.opens.shift();
@@ -5002,11 +5041,11 @@ export async function installPlexusDiagram({
   }
   // R6 D6.2: the slow moments as text, for a bug report. No titles, block text or graph name.
   async function copySpeedReportCommand() {
-    const text = slowLog.report({ version: badge, flags: changedSpeedFlags() });
+    const text = await slowLog.reportFull({ version: badge, flags: changedSpeedFlags() });
     const clip = win?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
     let ok = false;
     try { if (typeof clip?.writeText === "function") { await clip.writeText(text); ok = true; } } catch { ok = false; }
-    say(ok ? `Speed report copied (${slowLog.moments().length} slow moments)` : "Could not copy the speed report");
+    say(ok ? `Speed report copied (${slowLog.moments().length + slowLog.repeating().length} slow moments)` : "Could not copy the speed report");
     return ok;
   }
 
@@ -6122,6 +6161,10 @@ export async function installPlexusDiagram({
     bgGate: () => sharedBgBudget().gateState(),
     slowMoments: () => slowLog.moments(),
     speedReport: () => slowLog.report({ version: badge, flags: changedSpeedFlags() }),
+    // R1: the report with other extensions named and the built-ins checked; the gesture ledger's data.
+    speedReportFull: () => slowLog.reportFull({ version: badge, flags: changedSpeedFlags() }),
+    speedLedger: () => speedLedger.snapshot(),
+    slowRepeating: () => slowLog.repeating(),
     // PXD-26: the background budget's recent slices by job, [{ name: "bg:<label>", start, ms }] (2 ms and up, the
     // last 600 spans of any kind), for the live speed checks: which job a 50-100 ms task was.
     bgSpans: () => sharedTaskProbe().spans().filter((s) => typeof s.name === "string" && s.name.startsWith("bg:")).map((s) => ({ name: s.name, start: Math.round(s.start), ms: Math.round(s.ms * 10) / 10 })),

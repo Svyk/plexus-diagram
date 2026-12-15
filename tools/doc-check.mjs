@@ -35,6 +35,7 @@ export const MODULE_FILES = [
   "src/model/public-api.js",
   "src/model/lift/raster.js",
   "src/model/lift/marks.js",
+  "src/model/lift/homography.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";

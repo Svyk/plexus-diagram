@@ -3,6 +3,7 @@
 import { isDiagramString, storedLayoutIn } from "../discovery.js";
 import { readNative } from "../host/migrate.js";
 import { boardPreview } from "./board.js";
+import { sharedBgBudget } from "../bg-budget.js";
 import { countCards, itemKind } from "./board-counts.js";
 import { createNameTree, splitTitle } from "./atlas-names.js";
 import { crumbBoardName } from "./crumbs.js";
@@ -489,8 +490,13 @@ function defaultIdle(fn) {
   return () => g.clearTimeout(id);
 }
 
-export function createAtlasIndex({ host, known = () => [], timers = null, flags = null, now = () => Date.now() } = {}) {
-  const idle = typeof timers?.idle === "function" ? (fn) => timers.idle(fn) : defaultIdle;
+// P2-2 (flag atlasBudget): the index's slices run in the shared background budget, so none starts while a gesture, a
+// zoom animation or typing holds it (a bare requestIdleCallback with a timeout fires after a second whatever the page
+// is doing, and its pulls landed in the middle of a zoom burst). The budget's own starvation rule still lets the first
+// build finish on a page that never idles. `budget` is injected by tests.
+export function createAtlasIndex({ host, known = () => [], timers = null, flags = null, now = () => Date.now(), budget = null } = {}) {
+  const budgetIdle = (fn) => (budget || sharedBgBudget()).idle(fn, { label: "atlas-index", timeout: 1500 });
+  const idle = typeof timers?.idle === "function" ? (fn) => timers.idle(fn) : (fn) => (flagOn(flags, "atlasBudget") ? budgetIdle(fn) : defaultIdle(fn));
   // Read 1 waits for the next task (spec 2: nothing is read inside the click).
   const task = typeof timers?.task === "function" ? (fn) => timers.task(fn) : idle;
   let list = [];

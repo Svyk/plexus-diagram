@@ -283,3 +283,19 @@ test("Q1 view: a board change (a card moved without a gesture) asks one sweep", 
     assert.equal(after.hushes, before.hushes, "a change is not a gesture");
   } finally { m.done(); }
 });
+
+test("Q1 view: the board's box changing size (fullscreen, a sidebar closing) asks a sweep", async () => {
+  const m = mountBig({ x: 300, y: 20, zoom: 0.5 }, { virtualClock: true });
+  try {
+    await m.pump(300); await tick(700); await m.pump(50);
+    const before = m.view.quietAnims();
+    // The stub's resize observers (a mutation observer keeps `targets`).
+    for (const obs of [...m.stub.observers]) if (obs.active && !("targets" in obs)) obs.cb([]);
+    const asked = m.view.quietAnims();
+    for (let i = 0; i < 10; i += 1) { await tick(100); await m.pump(4); }
+    const after = m.view.quietAnims();
+    assert.ok(asked.asks > before.asks, `the resize asks a sweep: ${JSON.stringify(asked)}`);
+    assert.ok(after.sweeps > before.sweeps, `a sweep ran: ${JSON.stringify(after)}`);
+    assert.equal(after.hushes, before.hushes, "a resize is not a gesture");
+  } finally { m.done(); }
+});

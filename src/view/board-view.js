@@ -16898,6 +16898,7 @@ function buildBoardView(onFail, {
       const ro = trackObserver(new RO(() => {
         if (disposed || suspended) return;
         measure(); markViewport(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
+        quiet?.sweepSoon(); // W7 Q1: a bigger box (fullscreen, a sidebar closing) can show a card whose animations are paused
       }));
       ro.observe(root);
       if (chrome.toolbar?.el) ro.observe(chrome.toolbar.el);

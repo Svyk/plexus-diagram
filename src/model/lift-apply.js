@@ -731,6 +731,7 @@ export function sheetLabel(record) {
   return `${paper}${page}${when} (sheet ${Number(record?.id ?? 0).toString(16).toUpperCase()})`;
 }
 
+export const GUESS_NOTE = "code partly read";
 export const FOREIGN_TEXT = "Printed from a Roam Plexus drawing";
 export const NO_RECORD_TEXT = "No print record on this board has that sheet code. Choose the sheet";
 export const NO_CODE_TEXT = "The sheet code did not read. Choose the sheet";
@@ -746,17 +747,22 @@ export function lookupSheet({ info, records, picked = "" } = {}) {
     const record = list.find((r) => r.uid === picked);
     if (record) return { status: "ok", record };
   }
-  if (info?.codeOk && info.sheetId) {
+  // A guessed code (the photo's code was damaged; the core picked the nearest known id) is "probably this sheet": the
+  // record comes back with guess: true so the dialog says so and keeps the picker open.
+  if ((info?.codeOk || info?.codeGuess) && info.sheetId) {
     const same = (records || []).filter((r) => r?.id === info.sheetId);
     if (same.length && same.every((r) => r.foreign)) return { status: "stop", message: FOREIGN_TEXT };
     const mine = same.find((r) => !r.foreign);
-    if (mine) return { status: "ok", record: mine };
+    if (mine) return info.codeOk ? { status: "ok", record: mine } : { status: "ok", record: mine, guess: true };
   }
   if (!list.length) return { status: "stop", message: NO_SHEETS_TEXT };
   if (!info?.marked) return { status: "pick", reason: "no-marks", message: NO_MARKS_TEXT };
   if (!info.codeOk || !info.sheetId) return { status: "pick", reason: "no-code", message: NO_CODE_TEXT };
   return { status: "pick", reason: "unknown-id", message: NO_RECORD_TEXT };
 }
+
+// The ids of this board's (or this PDF's) own sheet records, for the core's code guess.
+export const knownSheetIds = (records) => [...new Set((records || []).map((r) => Number(r?.id)).filter((n) => Number.isInteger(n) && n > 0))];
 
 // The sheet sizes the core may try: this board's (or PDF's) own records only, so a damaged code is not read against
 // a paper nobody printed here. Foreign records count: their code still names the sheet.

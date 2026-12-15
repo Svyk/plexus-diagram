@@ -36,9 +36,9 @@ async function setup({ records = [{ id: 11 }] } = {}) {
 function fakeLift(out = {}, calls = []) {
   return async (_photo, opts) => {
     calls.push(opts);
-    const info = { sheetId: out.sheetId ?? 11, codeOk: out.codeOk ?? true, marked: true, corners: [] };
+    const info = { sheetId: out.sheetId ?? 11, codeOk: out.codeOk ?? true, codeGuess: out.codeGuess ?? false, marked: true, corners: [] };
     await opts.renderOriginal(40, 52, info);
-    return { ok: true, reason: "", marked: true, codeOk: info.codeOk, sheetId: info.sheetId, sheet: SHEET, corners: [], H, strokes: out.strokes || [stroke(10, 10, 20, 12)], highlights: out.highlights || [], ...(out.marks ? { marks: out.marks } : {}) };
+    return { ok: true, reason: "", marked: true, codeOk: info.codeOk, sheetId: info.sheetId, codeGuess: info.codeGuess, sheet: SHEET, corners: [], H, strokes: out.strokes || [stroke(10, 10, 20, 12)], highlights: out.highlights || [], ...(out.marks ? { marks: out.marks } : {}), ...(out.extra || {}) };
   };
 }
 
@@ -301,4 +301,30 @@ test("small pieces: counts line, note texts by id, the record's view keeps its m
   const narrow = recordView({ rect: PAPER, w: SHEET.w, h: SHEET.h, print: { margin: "narrow" } });
   const none = recordView({ rect: PAPER, w: SHEET.w, h: SHEET.h, print: { margin: "none" } });
   assert.ok(none.w > narrow.w);
+});
+
+test("the lift gets this board's sheet ids; a guessed code shows the matched sheet, says so, keeps the picker open and applies nothing", async () => {
+  const env = await setup({ records: [{ id: 11 }, { id: 12 }] });
+  const stub = createDomStub();
+  const restore = stub.install();
+  try {
+    const calls = [];
+    const writesBefore = env.host.stats.writes;
+    const run = start(env, stub, { lift: fakeLift({ codeOk: false, codeGuess: true, sheetId: 12 }, calls) });
+    await run.ready;
+    assert.deepEqual(calls[0].knownIds.slice().sort(), [11, 12]);
+    const line = run.el.querySelector(".pxd-lift-dialog__sheet").textContent;
+    assert.match(line, /\(sheet C\)/);
+    assert.match(line, /\(code partly read\)/);
+    assert.equal(run.state.record.id, 12);
+    assert.equal(run.el.querySelector(".pxd-lift-dialog__pick").hidden, false, "the sheet picker is open");
+    assert.equal(env.host.stats.writes, writesBefore, "nothing is applied silently");
+    assert.equal(run.state.applying, false);
+    // A read code says nothing of the kind.
+    const clean = start(env, stub, { lift: fakeLift({ sheetId: 12 }) });
+    await clean.ready;
+    assert.doesNotMatch(clean.el.querySelector(".pxd-lift-dialog__sheet").textContent, /partly/);
+    clean.close();
+    run.close();
+  } finally { restore(); }
 });

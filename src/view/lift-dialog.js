@@ -14,7 +14,7 @@ import { clippingOfString } from "../model/clipping.js";
 import { normalizeInkItem, INK_STRING } from "../model/ink.js";
 import { dailyTitle } from "../model/journal.js";
 import {
-  FOREIGN_TEXT, INK_LAYER, NOTE_LAYER, NO_SHEETS_TEXT, RAW_LAYER, cleanFingerprints, couldNotLineUp, lookupSheet,
+  FOREIGN_TEXT, INK_LAYER, NOTE_LAYER, NO_SHEETS_TEXT, RAW_LAYER, GUESS_NOTE, cleanFingerprints, couldNotLineUp, knownSheetIds, lookupSheet,
   marksOf, noteCropBox, overlayShapes, pdfWriteOps, pickOptions, planBoardLift, planCounts, planPdfLift,
   separateOptionsFor, sheetLabel, sheetSizes, standingFingerprints, textInRects,
 } from "../model/lift-apply.js";
@@ -352,7 +352,7 @@ export function openLift(ctx) {
   const state = {
     picked: "", corners: null, strength: 50, toggles: { pen: true, highlighter: true, other: true }, texts: new Map(),
     result: null, record: null, plan: null, error: "", status: "", options: [], busy: true, seq: 0, applying: false,
-    faces: new Map(),
+    faces: new Map(), guess: false,
   };
   let closed = false;
   let settle = null;
@@ -411,9 +411,9 @@ export function openLift(ctx) {
       busy: state.busy,
       status: state.status,
       error: state.error,
-      sheet: state.record ? sheetLabel(state.record) : "",
+      sheet: state.record ? sheetLabel(state.record) + (state.guess ? ` (${GUESS_NOTE})` : "") : "",
       options: state.options,
-      picked: state.picked,
+      picked: state.picked || (state.guess && state.record ? state.record.uid : ""),
       toggles: state.toggles,
       strength: state.strength,
       marks,
@@ -448,6 +448,7 @@ export function openLift(ctx) {
     const picked = records.find((r) => r.uid === state.picked && !r.foreign);
     const opts = {
       sheetSize: picked ? [{ w: picked.w, h: picked.h }] : sheetSizes(records),
+      knownIds: knownSheetIds(records),
       separate: separateOptionsFor(state.strength),
       ...(Array.isArray(state.corners) && reason === "corners" ? { corners: state.corners } : {}),
       ...(field ? {} : { field: false }),
@@ -469,6 +470,7 @@ export function openLift(ctx) {
     if (stale()) return;
     if (!res.ok && couldNotLineUp(res.reason) && field) return attempt(my, reason, false);
     state.record = looked?.status === "ok" ? looked.record : state.record;
+    state.guess = Boolean(looked?.status === "ok" && looked.guess && !state.picked);
     if (!res.ok) {
       state.result = null;
       state.plan = null;
@@ -482,7 +484,7 @@ export function openLift(ctx) {
       return;
     }
     state.result = res;
-    state.options = state.picked || !res.codeOk ? pickOptions(records) : [];
+    state.options = state.picked || state.guess || !res.codeOk ? pickOptions(records) : [];
     state.texts = keepNoteTexts(state.texts, marksOf(res));
     state.corners = res.reason === "not-lined-up" || !res.marked ? res.corners : null;
     state.status = res.reason === "not-lined-up" ? "The photo did not line up well. Check the marks, or move the corners and Retry" : "";

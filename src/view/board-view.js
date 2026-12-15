@@ -224,6 +224,8 @@ import { createHlRunner, liveAiFor } from "./hl-actions.js";
 import { openHlRulesEditor } from "./hl-actions-editor.js";
 import { hlColorOf, hlRuledRows } from "../model/hl-rules.js";
 import { quickLook } from "../host/lift-photo.js";
+import { sheetsOnBoard } from "../model/print-sheet.js";
+import { knownSheetIds } from "../model/lift-apply.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
 import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
@@ -3618,7 +3620,9 @@ function buildBoardView(onFail, {
   // A picture dropped or pasted on its own: a quick look for corner marks (decoded small, given up after 1.5 s). With
   // marks the new card offers a lift; without, nothing changes.
   const offerLift = (file, cardUid) => {
-    void Promise.resolve(quickLook(file, { win })).then((look) => {
+    let knownIds = [];
+    try { knownIds = knownSheetIds(sheetsOnBoard(host, boardUid)); } catch { knownIds = []; }
+    void Promise.resolve(quickLook(file, { win, knownIds })).then((look) => {
       if (disposed || !look?.offer || !cardUid) return;
       liftOffers.set(cardUid, { file });
       chrome.toast.show({ message: "This looks like a printed sheet", action: { label: "Lift onto board?", run: () => { void liftImageCard(board()?.items?.get?.(cardUid) || { uid: cardUid }); } } });

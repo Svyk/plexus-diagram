@@ -238,9 +238,11 @@ export function probeMarks(image, opts = {}) {
 //   sheetSize: { w, h } in sheet units (mm), or a list to try in order (default: the PAPER_SIZES, both ways round).
 //   workSize: long side the photo is shrunk to first (default 2400).
 //   corners: four photo points TL TR BR BL of the paper edge, when the user placed them (skips mark detection).
-// Returns { ok, reason, marked, sheetId, codeOk, sheet, corners, H, residual, registration, scale, size, strokes,
-//   highlights, inkLayer, penMask, otherMask, other, timings }. H maps sheet units to photo pixels. Strokes are in sheet units;
-//   highlight rectangles in sheet fractions.
+// Returns { ok, reason, marked, sheetId, codeOk, sheet, corners, pageCorners, H, residual, registration, scale, size,
+//   strokes, highlights, inkLayer, penMask, otherMask, other, timings }. H maps sheet units to photo pixels. Strokes are in
+//   sheet units; highlight rectangles in sheet fractions. corners are the finder centres when marks were found (else the
+//   paper corners used); pageCorners (L6-2) are the paper corners in photo px, TL TR BR BL, as opts.corners takes them:
+//   fed back, with sheetSize the result's sheet, they give the same lift.
 export async function liftPhoto(photo, opts = {}) {
   const timings = {};
   let t = now();
@@ -353,7 +355,7 @@ export async function liftPhoto(photo, opts = {}) {
     if (!field.usable) field = null;
     if (field && !field.ok) {
       timings.total = Math.round((now() - start) * 10) / 10;
-      return { ok: false, reason: "could-not-line-up", marked, sheetId, codeOk, sheet: { w: sheet.w, h: sheet.h }, corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })), registration, field, timings };
+      return { ok: false, reason: "could-not-line-up", marked, sheetId, codeOk, sheet: { w: sheet.w, h: sheet.h }, corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })), pageCorners: pageCorners.map((p) => ({ x: p.x, y: p.y })), registration, field, timings };
     }
     if (field && field.spread > 0.2) {
       const shift = (y, dxRow, dyRow) => fieldRow(field, y, dxRow, dyRow);
@@ -483,6 +485,7 @@ export async function liftPhoto(photo, opts = {}) {
     codeGuess,
     sheet: { w: sheet.w, h: sheet.h },
     corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })),
+    pageCorners: pageCorners.map((p) => ({ x: p.x, y: p.y })),
     H: Hn,
     Hinv: invert(Hn),
     residual,

@@ -24,3 +24,21 @@ test("L6-1: corners placed on the paper's edge never lift the finders or the cod
   assert.ok(Math.abs(r.strokes.length - a.strokes.length) <= 1, `${r.strokes.length} strokes, normal lift ${a.strokes.length}`);
   assert.deepEqual(r.marks.map((m) => m.kind), a.marks.map((m) => m.kind));
 });
+
+test("L6-2: pageCorners are the paper's corners, and fed back as corners they give the same lift", async () => {
+  const a = await auto();
+  assert.equal(a.pageCorners.length, 4);
+  // Near the true paper corners (a few photo px), not the finder centres about 18.5 mm in.
+  const px = c.truth.pxPerMm;
+  a.pageCorners.forEach((p, k) => {
+    const t = c.truth.pageCorners[k];
+    assert.ok(Math.hypot(p.x - t.x, p.y - t.y) < 2 * px, `corner ${k} is ${(Math.hypot(p.x - t.x, p.y - t.y) / px).toFixed(1)} mm off`);
+  });
+  const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: [a.sheet], corners: a.pageCorners });
+  assert.equal(r.ok, true, r.reason);
+  assert.equal(r.suspect, false);
+  assert.ok(Math.abs(r.strokes.length - a.strokes.length) <= 1, `${r.strokes.length} strokes, normal lift ${a.strokes.length}`);
+  assert.deepEqual(r.marks.map((m) => m.kind), a.marks.map((m) => m.kind));
+  // The same corners come back again.
+  r.pageCorners.forEach((p, k) => assert.ok(Math.hypot(p.x - a.pageCorners[k].x, p.y - a.pageCorners[k].y) < 0.5));
+});

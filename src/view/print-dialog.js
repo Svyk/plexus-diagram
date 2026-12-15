@@ -193,6 +193,8 @@ export function openPosterDialog(ctx) {
   let images = null;
   let timedOut = 0;
   let pending = 0;
+  // Until the pictures and clippings are in, a print would show titles where the board shows them.
+  let loading = true;
   const close = () => {
     if (closed) return;
     closed = true;
@@ -209,8 +211,8 @@ export function openPosterDialog(ctx) {
   const refresh = () => {
     if (closed) return;
     const made = plan();
-    ui.status.textContent = pending ? `Still drawing ${pending} ${pending === 1 ? "clipping" : "clippings"}…` : timedOut ? `${timedOut} ${timedOut === 1 ? "clipping" : "clippings"} could not be drawn and print as titles` : "";
-    ui.print.disabled = busy || pending > 0 || !made?.plan;
+    ui.status.textContent = loading && !pending ? "Preparing…" : pending ? `Still drawing ${pending} ${pending === 1 ? "clipping" : "clippings"}…` : timedOut ? `${timedOut} ${timedOut === 1 ? "clipping" : "clippings"} could not be drawn and print as titles` : "";
+    ui.print.disabled = busy || loading || pending > 0 || !made?.plan;
     if (!made?.plan) { ui.preview.innerHTML = ""; ui.status.textContent = "Nothing to print"; return; }
     const { n, m } = made.plan;
     ui.preview.setAttribute("data-tiles", `${n}x${m}`);
@@ -237,7 +239,7 @@ export function openPosterDialog(ctx) {
   }
 
   const print = async () => {
-    if (busy || pending || closed) return false;
+    if (busy || loading || pending || closed) return false;
     const made = plan();
     if (!made?.plan) return false;
     busy = true;
@@ -272,12 +274,18 @@ export function openPosterDialog(ctx) {
     }
   };
   ui.print.addEventListener("click", () => { void print(); });
+  ui.print.disabled = true;
+  ui.status.textContent = "Preparing…";
 
   const drawClippings = async () => {
     const list = typeof ctx.renderImage === "function" ? clippingsOn(board, blockText) : [];
     pending = list.length;
+    if (!list.length) {
+      loading = false;
+      refresh();
+      return;
+    }
     refresh();
-    if (!list.length) return;
     const win = doc.defaultView || globalThis;
     const limit = ctx.timeoutMs ?? DRAW_TIMEOUT_MS;
     let stopped = false;
@@ -300,6 +308,7 @@ export function openPosterDialog(ctx) {
     stopped = true;
     timedOut = list.length - faces.size;
     pending = 0;
+    loading = false;
     refresh();
   };
   const ready = (async () => {

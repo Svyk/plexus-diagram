@@ -48,6 +48,9 @@ export const PIECES = {
     "src/host/pdf-tables.js",
     "src/view/block-parse.js"
   ],
+  "clip": [
+    "src/view/clipping-view.js"
+  ],
   "read": [
     "src/view/read-pane.js",
     "src/view/read-drawer.js",

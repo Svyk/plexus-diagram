@@ -563,3 +563,16 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `ocrImageBytes` (src/host/parse-helper-client.js) | Sends raw image bytes (`image/*`) to `POST /v1/ocr-image` on the local parse helper with bearer auth and loopback address space. |
 | `IMAGE_KINDS`, `IMAGE_KIND_SET`, `KIND_REV`, `normalizeImageKind`, `extractPixelCues`, `classifyImageKind`, `effectiveImageKind`, `kindFilterMatch` (src/model/image-kinds.js) | On-device picture kind classifier (`photo`, `screenshot`, `chart`, `diagram`, `table`, `page`, `handwriting`, `cover`) fusing 64×64 pixel/shape/palette/text cues with optional CLIP prototypes under high-precision abstention gating and sticky manual `userKind` overrides. |
 | `decodeProtos` (src/model/image-kind-protos.js) | Compact Int8-quantized 512-dim CLIP text prototypes for the 8 picture kinds (Depot-safe pure JS). |
+
+## 3.67.0 additions
+
+### Clippings (a source pin card drawn as its page rectangle)
+
+| Export | Contract |
+| --- | --- |
+| `CLIP_WIDTH`, `CLIP_HEADER`, `CLIP_BUCKET`, `CLIP_MAX_PX`, `CLIP_MIN_FRAC`, `CLIP_PAD` (src/model/clipping.js) | Card width and header height for a new clipping, render-width bucket and cap, smallest rectangle side, paragraph padding. |
+| `clipRect`, `fracOf`, `clippingOfString`, `reshapeRect`, `boundsOfRects`, `padRect` (src/model/clipping.js) | Page-fraction rectangle maths. `clippingOfString` returns `{pdfUid, page, frac, caption}` for a `plexus-pin` block with a rectangle, else null. |
+| `highlightGeometry`, `highlightShapes`, `intersect`, `overlapping`, `paintList`, `paintKey`, `highlightsInClips` (src/model/clipping.js) | Read Roam `:pdf-highlight` props and pick, clip and key the highlights inside a rectangle. Pure; never writes. |
+| `renderStep`, `renderPlan`, `clipAspect`, `clipCardSize` (src/model/clipping.js) | Zoom-step render width, pdf.js scale and offset for the rectangle, and card size for its aspect. |
+| `paragraphRect`, `clipSelectionBox` (src/model/clipping.js) | Default rectangle (the paragraph around a text selection) and a selection on a clipping turned into page points. |
+| `createClippings` (src/view/clipping-view.js, piece `clip`) | Draws clipping faces through `sharedBgBudget()`, repaints on highlight changes (one page watch per clipped PDF page with a card on screen), and offers text selection and edge handles. `{supports, mount, refresh, refreshPage, sharpen, stats, dispose}`. |

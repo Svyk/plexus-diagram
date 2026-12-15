@@ -50,6 +50,7 @@ import { BODY_EDITING, setBodyState } from "../body-state.js";
 import { authorBlockUid, buildSourceChip, chipWithAuthor, sourceChipFor, sourceChipKey } from "../model/source-chip.js";
 import { isSourceAttrString, sourcePinOf } from "../model/pdf-pin.js";
 import { buildPinChip } from "./pdf-pin-view.js";
+import { clippingOfString } from "../model/clipping.js";
 import { isRoamTableString, tableUidOf } from "../model/roam-table.js";
 import { fitTableHost, mountRoamTable } from "./table-card.js";
 import { createBucketHost } from "./buckets.js";
@@ -1067,6 +1068,8 @@ export function createItemRenderer({
   // HEP-13: (state, item) for an EPUB card's Read pill or an EPUB highlight card's Open in book pill.
   onEpubOpen = null,
   onWebCard = null,
+  // Poster P2: { supports(spec), mount(parent, info) }. A card on a PDF source pin draws that page rectangle.
+  clippings = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -1270,6 +1273,9 @@ export function createItemRenderer({
     if (item?.kind === "block") {
       const sig = sourceChipKey(sourceChipOf(item));
       if (sig) key += `\u0001${sig}`;
+      // A clipping's rectangle lives in the pin block outside the board.
+      const pinned = clippings ? host?.blockString?.(item.target?.uid) : "";
+      if (typeof pinned === "string" && pinned.includes("plexus-pin")) key += `\u0001clip:${pinned}`;
     }
     if ((item?.kind === "drawing-ref" || item?.kind === "region-ref") && !interopAllowed()) key += "\u0001interop-off";
     if (item?.kind === "block") {
@@ -2132,6 +2138,8 @@ export function createItemRenderer({
     rec.scrollOff = null;
     try { rec.pdfCoverOff?.(); } catch { /* already off */ }
     rec.pdfCoverOff = null;
+    try { rec.clipOff?.destroy(); } catch { /* already off */ }
+    rec.clipOff = null;
     try { rec.hlHoverOff?.(); } catch { /* already off */ }
     rec.hlHoverOff = null;
     try { rec.imgFitOff?.(); } catch { /* already off */ }
@@ -2678,6 +2686,7 @@ export function createItemRenderer({
       rec.refBoard = false;
       rec.refImage = false;
       rec.regionImg = false;
+      rec.clipping = null;
       if (item.kind === "block" && item.target?.uid) {
         const refString = host?.blockString?.(item.target.uid);
         if (typeof refString === "string") {
@@ -2686,8 +2695,13 @@ export function createItemRenderer({
           rec.refBoard = refKind === "board";
           rec.refImage = refKind === "image";
           rec.regionImg = imageRegionString(refString);
+          if (clippings) {
+            const spec = clippingOfString(refString);
+            if (spec && clippings.supports(spec)) rec.clipping = spec;
+          }
         }
         if (rec.refBoard) rec.refTitle = boardLabel(rec.refString, (id) => host?.blockString?.(id));
+        else if (rec.clipping) rec.refTitle = `p. ${rec.clipping.page}${rec.clipping.caption ? ` · ${rec.clipping.caption.slice(0, REF_TITLE_MAX)}` : ""}`;
         else rec.refTitle = typeof refString === "string" ? firstLine(refString).slice(0, REF_TITLE_MAX) : "";
       } else rec.refTitle = "";
     }
@@ -2709,7 +2723,8 @@ export function createItemRenderer({
     if (rec.solo && item.type !== "section") cls.push(SOLO_CLASS);
     const loneImage = item.type === "card" && (item.kind === "image" || (item.kind === "block" && rec.refImage && !item.kids));
     // E2: a tap on this card's text can edit it (the text cursor and cardTextHit both key on the class).
-    if (tapEditItem(item) && !loneImage) cls.push(TAP_EDIT_CLASS);
+    if (tapEditItem(item) && !loneImage && !rec.clipping) cls.push(TAP_EDIT_CLASS);
+    if (rec.clipping) cls.push("pxd-item--clipping");
     if (rec.hover && speedOf().gestureJobs === false) cls.push("pxd-item--drop");
     if (gliding.has(item.uid)) cls.push("pxd-item--glide");
     if (heightEasing.has(item.uid)) cls.push("pxd-item--hease");
@@ -7199,6 +7214,9 @@ export function createItemRenderer({
     } else if (item.kind === "highlight" && item.highlight) {
       paintHighlight(rec, item, budget);
       armHighlightWatch(rec, item);
+    } else if (item.kind === "block" && rec.clipping) {
+      setHeaderTitle(rec.header, String(rec.refTitle || "").slice(0, HEADER_TEXT_MAX));
+      rec.clipOff = clippings.mount(rec.body, { cardUid: item.uid, pinUid: item.target.uid, spec: rec.clipping });
     } else if (item.kind === "block") {
       const ref = item.target.uid;
       const refString = host?.blockString?.(ref);
@@ -9598,7 +9616,7 @@ export function createItemRenderer({
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || rec.type === "section" || item.kind === "board" || item.kind === "drawing-ref" || rec.refBoard) return false;
-    if (shapeRefOf(item)) return false;
+    if (shapeRefOf(item) || rec.clipping) return false;
     if (editing?.uid === uid) return true;
     hideRowPort();
     if (virtual()) attachShell(rec);

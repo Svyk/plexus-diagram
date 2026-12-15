@@ -142,6 +142,7 @@ import { createFirstPageRenderer, createPdfMetaLookup, detectPdfjs, firstPageAll
 import { createThemeFollow, sampleRoam } from "./theme-follow.js";
 import { applyPdfReaderDark, pdfReaderDarkOn } from "./pdf-reader-dark.js";
 import { PDF_DARK_CLASSES, createPdfFlip, pdfDarkClass } from "./pdf-flip.js";
+import { createClippings } from "./clipping-view.js";
 import { openViewDialog } from "./view-dialog.js";
 import { viewMapModel } from "./minimap-svg.js";
 import { openRegionDeleteDialog } from "./region-delete-dialog.js";
@@ -2238,7 +2239,19 @@ function buildBoardView(onFail, {
     }, "shell-content");
   };
   const pageRefSigs = new Map(); // R11: page title -> refSignature of its last watched pull
+  // Poster P2: live clippings. The piece loads when the first pin card paints.
+  let clippingsObj = null;
+  const clippings = () => (clippingsObj ||= createClippings({
+    doc,
+    host,
+    getLib: () => detectPdfjs(win)?.lib || null,
+    onOpen: (pinUid, event) => openPinFromChip(pinUid, event),
+  }));
   itemsR = createItemRenderer({
+    clippings: {
+      supports: (spec) => clippings().supports(spec),
+      mount: (parent, info) => clippings().mount(parent, info),
+    },
     doc,
     host,
     session,
@@ -6021,6 +6034,7 @@ function buildBoardView(onFail, {
     refreshBadges();
     refreshThumbnails();
     pdfFlip?.settle?.();
+    clippingsObj?.sharpen();
     scheduleSharpCovers();
     considerCoverWarm();
     releaseZoomLayerSoon();
@@ -17682,6 +17696,7 @@ function buildBoardView(onFail, {
       step(() => { videoPane?.dispose?.(); videoPane = null; });
       step(() => { cardMotion?.dispose(); cardMotion = null; });
       step(() => { pdfFlip?.destroy?.(); pdfFlip = null; });
+      step(() => { clippingsObj?.dispose(); clippingsObj = null; });
       step(() => { pdfWarm?.cancelAll?.(); libWarm?.cancelAll?.(); libCoverSrc.clear(); });
       step(() => { plexusListeners.clear(); plexusLib.dispose(); });
       step(() => itemsR.dispose());

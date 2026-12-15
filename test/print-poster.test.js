@@ -186,3 +186,14 @@ test("each board record keeps the options its render used", async () => {
     assert.deepEqual(record.print, { area: "selection", uids: ["card1"], theme: "light", background: "transparent", padding: 0 });
   } finally { f.restore(); }
 });
+
+test("the poster prints what a card shows: its text and its children", async () => {
+  const env = setup();
+  env.fake.seedBoard({ uid: "b2", props: { plexus: { v: 2 } }, children: [{ uid: "top1", string: "top card", props: { plexus: { x: 0, y: 0, w: 260, h: 200, kids: true } }, children: [{ uid: "kid1", string: "inner line one" }] }] });
+  const session = acquireSession("b2", { host: env.host, linkDelay: 0 });
+  const f = openDialog({ ...env, session });
+  try {
+    await f.dialog.ready;
+    assert.ok(f.dialog.el.querySelector(".pxd-print-dialog__preview").innerHTML.includes("inner line one"));
+  } finally { f.restore(); }
+});

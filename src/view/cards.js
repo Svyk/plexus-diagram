@@ -96,10 +96,10 @@ const noteBodyMs = (uid, ms) => {
 };
 const UNMOUNT_AFTER_MS = UNMOUNT_GRACE_MS;
 const HYDRATE_CAP_MS = 900;
-const CONTENT_LIMIT = 12;
+export const CONTENT_LIMIT = 12;
 // UX3 A1: rows show to the depth Roam shows (open blocks only). CONTENT_LIMIT still caps the rows; key and poster
 // walks stop after CONTENT_NODES blocks.
-const CONTENT_DEPTH = 32;
+export const CONTENT_DEPTH = 32;
 const CONTENT_NODES = 64;
 const OUTLINE_CAP = 300;
 const OUTLINE_FETCH = 2000;
@@ -587,8 +587,8 @@ export async function waitHydrateQuiet(el, capMs = HYDRATE_CAP_MS) {
   }
 }
 
-const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
-const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
+export const childString = (c) => c?.[":block/string"] ?? c?.string ?? "";
+export const childKids = (c) => c?.[":block/children"] ?? c?.children ?? [];
 const childUid = (c) => c?.[":block/uid"] ?? c?.uid ?? "";
 
 // WS12: the rows of a {{[[table]]}} block as [[{ uid, string }]], from its pulled children, when the whole table is
@@ -654,7 +654,7 @@ const isTaskAttrString = (s) => taskAttrId(s) !== null;
 const skipChildString = (s) => isTaskAttrString(s) || isStructuralString(s) || isSourceAttrString(s);
 // Poster P3: the "Print sheets" block of a printed PDF holds only records.
 const isSheetBox = (c) => childString(c).trim() === SHEET_CONTAINER && childKids(c).length > 0 && childKids(c).every((k) => isSheetString(childString(k)));
-const visibleKids = (list) => (list || []).filter((c) => !skipChildString(childString(c)) && !isSheetBox(c));
+export const visibleKids = (list) => (list || []).filter((c) => !skipChildString(childString(c)) && !isSheetBox(c));
 // A note card whose block is a task, with Better Tasks loaded, draws a light Plexus checkbox (a span, not an input, so
 // it is not one of Better Tasks' 100 decorated checkboxes) and renders the rest of the title with the marker cut off.
 // A click on that checkbox completes through Better Tasks' own checkbox path (src/view/task-complete.js), so the

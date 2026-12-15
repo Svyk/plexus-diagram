@@ -9,6 +9,7 @@ import {
   MARGINS, PAPERS, boardSheetSvg, clipFaceSvg, contentGroup, defsSvg, newSheetId, paperLabel, pdfSheetSvg,
   planPdfSheet, planSheets, printHtml, sheetRecord, sheetsOnBoard, tilesOf,
 } from "../model/print-sheet.js";
+import { cardBodies, measurerFor } from "../model/print-content.js";
 
 export const MAX_PDF_PAGES = 60;
 export const DRAW_TIMEOUT_MS = 20000;
@@ -47,9 +48,9 @@ export function boardAreas(board, rects, { selected = [], viewRect = null } = {}
 const BOARD_RENDER = Object.freeze({ theme: "light", background: "transparent", padding: 0 });
 
 // The content markup every sheet of a board poster shares, in the light theme on white paper.
-export function boardContent({ board, rects, uids = null, blockText = null, faces = null, imageHrefs = null }) {
+export function boardContent({ board, rects, uids = null, blockText = null, faces = null, imageHrefs = null, bodies = null }) {
   const pictured = uids ? sliceBoard(board, uids) : board;
-  const svg = boardToSvg(pictured, rects, { dark: BOARD_RENDER.theme === "dark", background: BOARD_RENDER.background, padding: BOARD_RENDER.padding, maxItems: Infinity, imageHrefs, blockText, faces });
+  const svg = boardToSvg(pictured, rects, { dark: BOARD_RENDER.theme === "dark", background: BOARD_RENDER.background, padding: BOARD_RENDER.padding, maxItems: Infinity, imageHrefs, blockText, faces, bodies });
   return contentGroup(dropExternalImages(svg));
 }
 
@@ -194,6 +195,7 @@ export function openPosterDialog(ctx) {
   let busy = false;
   const faces = new Map();
   let images = null;
+  let bodies = null;
   let timedOut = 0;
   let pending = 0;
   // Until the pictures and clippings are in, a print would show titles where the board shows them.
@@ -209,7 +211,7 @@ export function openPosterDialog(ctx) {
     const area = areas[state.area] || areas.board;
     return area ? { area, plan: planSheets({ area: area.rect, paper: state.paper, orientation: state.orientation, tiles: { n: state.n, m: state.m }, margin: state.margin }) } : null;
   };
-  const content = (area) => boardContent({ board, rects, uids: area.uids, blockText, faces, imageHrefs: images });
+  const content = (area) => boardContent({ board, rects, uids: area.uids, blockText, faces, imageHrefs: images, bodies });
   const page = (sheet, id) => boardSheetSvg(sheet, { id });
   const refresh = () => {
     if (closed) return;
@@ -317,6 +319,12 @@ export function openPosterDialog(ctx) {
   };
   const ready = (async () => {
     try { images = ctx.imageHrefs ? await ctx.imageHrefs() : null; } catch { images = null; }
+    bodies = await cardBodies(board.items.values(), {
+      measure: measurerFor(doc),
+      blockText,
+      pullTree: (uid, depth, limit) => host?.pullTree?.(uid, depth, limit),
+      pageOutline: (title, limit) => host?.pageOutline?.(title, limit),
+    });
     await drawClippings();
   })();
 

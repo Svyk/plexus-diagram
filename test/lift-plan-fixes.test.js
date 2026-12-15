@@ -73,3 +73,17 @@ test("LA-5: on a PDF page, pen ink past a pen note's 6000 points goes on in anot
   assert.equal(new Set(plan.penNotes.flatMap((p) => p.marks)).size, 30);
 });
 
+test("LA-6: over the write cap, a note card made for nothing typed goes with its ink, both or neither", () => {
+  const rows = [0.1, 0.15].map((y) => ({ x: 0.1, y, w: 0.3, h: 0.04 }));
+  const note = { id: "n1", kind: "note", color: "#202020", box: { x: 0.1, y: 0.1, w: 0.3, h: 0.1 }, strokes: [0], highlights: [], lines: [], rows };
+  const pen = { id: "p9", kind: "drawing", color: "#202020", box: { x: 0.8, y: 0.8, w: 0.05, h: 0.05 }, strokes: [1], highlights: [], lines: [] };
+  const res = result({ strokes: [stroke(20, 10, 60, 12), stroke(160, 80, 170, 85)], marks: [note, pen] });
+  const tight = planBoardLift({ record: RECORD, result: res, cap: 1 });
+  assert.equal(tight.ink.length, 0);
+  assert.equal(tight.notes.length, 0, "the card does not land without its handwriting");
+  assert.ok(tight.later.includes("n1"), "the note is left for the next Apply");
+  const two = planBoardLift({ record: RECORD, result: res, cap: 2 });
+  assert.equal(two.notes.length, 1);
+  assert.ok(two.ink.some((g) => g.marks.includes("n1")), "the card and its ink land together");
+  assert.deepEqual(two.later, ["p9"]);
+});

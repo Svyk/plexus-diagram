@@ -532,7 +532,7 @@ export function planWrites(plan) {
 function trimToCap(plan, cap) {
   const order = [
     () => dropFrom(plan.ink, (g) => g.layer === RAW_LAYER, []),
-    () => dropFrom(plan.ink, () => true, plan.later, (g) => g.marks),
+    () => dropInk(plan),
     () => dropFrom(plan.edges, () => true, plan.later, (e) => [e.markId]),
     () => dropFrom(plan.notes, () => true, plan.later, (n) => [n.markId]),
     () => dropFrom(plan.penNotes || [], () => true, plan.later, (n) => n.marks),
@@ -543,6 +543,40 @@ function trimToCap(plan, cap) {
   for (const step of order) {
     while (plan.writes > cap && step()) plan.writes = planWrites(plan);
   }
+  plan.later = [...new Set(plan.later)];
+}
+
+// Drops the last ink item, with every other item that holds part of one of its marks. A note card made for nothing
+// typed goes with its ink (both are written or neither), and so does a connection to that card.
+function dropInk(plan) {
+  const at = plan.ink.length - 1;
+  if (at < 0) return false;
+  const gone = new Set(plan.ink[at].marks);
+  const drop = new Set([at]);
+  for (let grew = true; grew;) {
+    grew = false;
+    plan.ink.forEach((g, i) => {
+      if (drop.has(i) || g.layer === RAW_LAYER || !g.marks.some((m) => gone.has(m))) return;
+      drop.add(i);
+      for (const m of g.marks) gone.add(m);
+      grew = true;
+    });
+  }
+  for (const i of [...drop].sort((a, b) => b - a)) plan.ink.splice(i, 1);
+  const keys = new Set();
+  for (let i = plan.notes.length - 1; i >= 0; i -= 1) {
+    if (!gone.has(plan.notes[i].markId)) continue;
+    keys.add(plan.notes[i].key);
+    plan.notes.splice(i, 1);
+  }
+  for (let i = plan.edges.length - 1; i >= 0; i -= 1) {
+    const e = plan.edges[i];
+    if (!keys.has(e.from?.key) && !keys.has(e.to?.key)) continue;
+    gone.add(e.markId);
+    plan.edges.splice(i, 1);
+  }
+  plan.later.push(...gone);
+  return true;
 }
 
 function dropFrom(list, pick, later, ids = null) {

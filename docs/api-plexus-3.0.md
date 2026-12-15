@@ -585,6 +585,13 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `highlightText` (read pane) | `{page, bbox, pageSize, text}` (points): waits for the page's text layer, then writes through Roam's highlighter (`makeHighlight`). Returns `{path}`. |
 | `refreshClips`, `clips` option (read pane) | The reader outlines this board's clipped rectangles; `This board` limits the highlight list to highlights inside them (the card badge keeps the full count). |
 
+### Print for markup
+
+| Export | Contract |
+| --- | --- |
+| `SHEET_MACRO`, `SHEET_CONTAINER`, `SHEET_TYPE`, `isSheetString` (src/model/sheet-block.js) | The names of a print record: its `{{[[plexus-sheet]]}}` macro, the `Print sheets` child and its `plexus.type`. The only part of the sheet model in the start code. |
+| `PAPERS`, `MARGINS`, `MAX_TILES`, `MAX_SHEET_ID`, `paperSize`, `marginMm`, `tilesOf`, `markBand`, `contentBox`, `fitRect`, `planSheets`, `planPdfSheet`, `newSheetId`, `paperLabel`, `sheetRecord`, `parseSheetRecord`, `sheetsOnBoard` (src/model/print-sheet.js) | Paper and tile layout inside the corner marks (content is the paper less the mark band less the margin), one scale over all tiles, each sheet's `rect` = the world rectangle its whole paper covers, a free 20-bit sheet id, and the record block (`plexus.sheet = { id, kind, rect \| page, paper, w, h, made }`, a PDF record also `box` in mm). `parseSheetRecord` reads roam-plexus records too; `sheetsOnBoard(host, uid)` reads the `Print sheets` children and writes nothing. |
+
 ## Lift (shared with roam-plexus)
 
 `src/model/lift/` lifts handwriting from a photo of a printed sheet (spec P1, `docs/spec-plexus-poster.md`). Pure: no DOM, no Roam; images are `{ width, height, data: Uint8ClampedArray RGBA }`, planes are `Float32Array`, masks `Uint8Array`. Every file is copied byte for byte into roam-plexus (`src/vendor/lift/`) and imports only `./*.js` files, so the folder stands alone; `src/model/ink.js` and `src/model/highlight.js` re-export the shared pieces from `lift/shared.js`. Sheet units are mm; pixel (i, j) covers [i, i + 1) x [j, j + 1).

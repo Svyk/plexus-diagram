@@ -11,6 +11,8 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 // Roadmap names, plus the view file when the paint or popover lives beside the model.
 export const MODULE_FILES = [
+  "src/model/sheet-block.js",
+  "src/model/print-sheet.js",
   "src/model/regions.js",
   "src/view/minimap-svg.js",
   "src/model/halo.js",

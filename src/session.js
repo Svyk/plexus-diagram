@@ -1081,6 +1081,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   let booted = false;
   let layoutPatchHits = 0;
   let structuralPatchHits = 0;
+  // W1-2: items structuralPatch kept because their block is the same object as at the last build.
+  let sameBlockHits = 0;
   let lanesBound = false;
   const LAYOUT_POS = new Set(["x", "y", "w", "h"]);
   // SW5-B: readPlexus and the item layout of a props object, read once per object. A block's props are replaced whole
@@ -1436,9 +1438,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     let rebuilt = 0;
     let membership = false;
     const container = (id) => id === containerUid || id === snapshotsUid || id === regionsUid || id === trailsUid || id === pictureUid;
+    const sameBlock = notedSpeedFlags().patchListeners !== false;
     const walk = (kids, olds, parentUid, depth) => {
+      // W1-2: the same blocks in the same order as at the last build: each old block is the child itself.
+      let aligned = sameBlock && kids.length === olds.length;
+      if (aligned) for (let i = 0; i < kids.length; i += 1) if (kids[i] !== olds[i]) { aligned = false; break; }
       const oldMap = new Map();
-      for (const k of olds) oldMap.set(k[UID], k);
+      if (!aligned) for (const k of olds) oldMap.set(k[UID], k);
       const seen = new Set();
       const siblings = [];
       let changed = false;
@@ -1446,8 +1452,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       for (const child of kids) {
         const cuid = child[UID];
         if (depth === 0 && container(cuid)) continue;
-        seen.add(cuid);
-        const old = oldMap.get(cuid);
+        if (!aligned) seen.add(cuid);
+        const old = aligned ? child : oldMap.get(cuid);
         const prev = board.items.get(cuid);
         let item = null;
         if (prev) {
@@ -1470,6 +1476,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             item = head === prev ? reuseItem(prev, child, siblings.length, members) : { ...head, members: members.map((m) => m.uid) };
             if (!item) return null;
             items.set(cuid, item);
+          } else if (sameBlock && child === old && typeof child[ORD] === "number" && (!outlineRev.get(cuid) || outlineRev.get(cuid) === prev.outlineRev)) {
+            // W1-2 (patchListeners): the very block the last build read (raw copies a block before it writes it), so the
+            // item it made stands; reuseItem would read the same layout again and return it.
+            item = prev;
+            sameBlockHits += 1;
           } else if (sameSubtree(child, old, true, true)) {
             item = reuseItem(prev, child, siblings.length, null);
             if (!item) return null;
@@ -1510,7 +1521,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         }
         siblings.push(item);
       }
-      for (const old of olds) {
+      for (const old of aligned ? NO_KIDS : olds) {
         const ouid = old[UID];
         if (seen.has(ouid) || !board.items.has(ouid)) continue;
         if (board.items.get(ouid).parentUid !== parentUid) continue;
@@ -4129,6 +4140,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     layoutPatchHits() { return layoutPatchHits; },
     structuralPatchHits() { return structuralPatchHits; },
+    sameBlockHits() { return sameBlockHits; },
     echoSkips() { return echoSkips; },
 
     commitMove(uids, dx, dy) {

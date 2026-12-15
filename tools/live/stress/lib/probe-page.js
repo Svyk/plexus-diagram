@@ -1,5 +1,5 @@
 (() => {
-  const V = 2;
+  const V = 3;
   try { if (window.__pxdStress && window.__pxdStress.v === V) return JSON.stringify({ already: true, v: V }); } catch (e) {}
   const now = () => performance.now();
   const safe = (fn, dflt = null) => { try { const r = fn(); return r === undefined ? dflt : r; } catch (e) { return dflt; } };
@@ -193,6 +193,19 @@
       const m = v && safe(() => scan(v));
       return m ? tally(m) : null;
     },
+    // median of n requestAnimationFrame gaps on an idle page: the display's frame time, kept in api.frameMs for take()
+    calibrate(n = 30) {
+      return new Promise((resolve) => {
+        const d = []; let last = 0;
+        const to = setTimeout(() => resolve(typeof api.frameMs === "number" ? api.frameMs : null), 4000);
+        const tick = (ts) => {
+          if (last) d.push(ts - last);
+          last = ts;
+          if (d.length >= n) { clearTimeout(to); const m = pct(d, 50); api.frameMs = m ? Math.round(m * 100) / 100 : null; resolve(api.frameMs); } else requestAnimationFrame(tick);
+        };
+        requestAnimationFrame(tick);
+      });
+    },
     hz() {
       return new Promise((resolve) => {
         const d = []; let last = 0, n = 0;
@@ -233,11 +246,20 @@
       const t0 = w.t0, rel = (x) => r1(x - t0);
       // slow frames that started inside the window
       const loaf = LOAF.filter((f) => f.st >= t0 && f.st <= tEnd);
-      const stalls = { n: loaf.length, total: r1(loaf.reduce((a, f) => a + f.d, 0)), worst: loaf.reduce((a, f) => Math.max(a, f.d), 0), list: loaf.slice().sort((a, b) => b.d - a.d).slice(0, 40).map((f) => ({ ...f, st: rel(f.st) })) };
+      const stalls = { n: loaf.length, total: r1(loaf.reduce((a, f) => a + f.d, 0)), worst: loaf.reduce((a, f) => Math.max(a, f.d), 0), list: loaf.slice().sort((a, b) => b.d - a.d).slice(0, 40).map((f) => ({ ...f, st: rel(f.st), ts: Math.round(performance.timeOrigin + f.st) })) };
       const lt = LT.filter((x) => x[0] >= t0 && x[0] <= tEnd);
       const long = { n: lt.length, total: r1(lt.reduce((a, x) => a + x[1], 0)), worst: lt.reduce((a, x) => Math.max(a, x[1]), 0) };
       const fr = w.frames.slice(1);
       const frames = { n: fr.length, p50: safe(() => r1(pct(fr, 50))), p95: safe(() => r1(pct(fr, 95))), p99: safe(() => r1(pct(fr, 99))), max: fr.length ? r1(Math.max(...fr)) : null, over34: fr.filter((x) => x > 34).length, over50: fr.filter((x) => x > 50).length, over100: fr.filter((x) => x > 100).length };
+      // display-relative counts: a 12 ms frame is invisible in over34 on a 240 Hz display. The frame time is the one measured
+      // before the run (calibrate), else the 10th percentile of this run's own intervals.
+      const fms = typeof api.frameMs === "number" && api.frameMs > 0 ? api.frameMs : (fr.length ? pct(fr, 10) : null);
+      if (fms) {
+        let hitch = 0;
+        for (const x of fr) if (x > 1.5 * fms) hitch += x - 1.5 * fms;
+        const spanMs = tEnd - t0;
+        Object.assign(frames, { frameMs: Math.round(fms * 100) / 100, frameSrc: typeof api.frameMs === "number" && api.frameMs > 0 ? "calibrated" : "estimate", over1: fr.filter((x) => x > 1.5 * fms).length, over2: fr.filter((x) => x > 2.5 * fms).length, over4: fr.filter((x) => x > 4.5 * fms).length, hitch: r1(hitch), hitchPerS: spanMs > 0 ? r1(hitch / (spanMs / 1000)) : null });
+      }
       const evs = EV.filter((e) => e.st >= t0 && e.st <= tEnd);
       const wl = w.wheelLat;
       const input = {

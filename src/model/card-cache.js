@@ -281,8 +281,11 @@ export function createCardCache() {
 // that changed a few items rewrites only those: an item that is the same object with the same string as last time
 // is passed over without resolving its target. Any write to that board the noter did not make (setBoard from
 // elsewhere, clear) makes the next note a full one.
+// F1a-4: the noter keeps no item object. Per board it keeps each card's last child ({ uid, target, string }) and a
+// WeakMap from item object to the string it had, so a closed board's items can be collected. `memo: false` (a board
+// that is only swept, not shown) writes the cards in full and keeps nothing; forget(uid) drops a board's entry.
 export function createCardNoter({ cache, pageUid = () => "" } = {}) {
-  const seen = new Map(); // board uid -> { rev, recs: Map(item uid -> { item, string, child, pass }) }
+  const seen = new Map(); // board uid -> { rev, known: WeakMap(item -> string), recs: Map(item uid -> { child, pass }) }
   let resolved = 0;
   let pass = 0;
   const childOf = (item) => {
@@ -292,28 +295,38 @@ export function createCardNoter({ cache, pageUid = () => "" } = {}) {
     else if (item.target?.kind === "page" && item.target.title) target = pageUid(item.target.title) || "";
     return { uid: item.uid, target, string: typeof item.string === "string" ? item.string : "" };
   };
-  const full = (board, title) => {
-    const recs = new Map();
+  const full = (board, title, keep = true) => {
+    const recs = keep ? new Map() : null;
+    const known = keep ? new WeakMap() : null;
     const children = [];
     for (const item of board.items.values()) {
       if (!item?.uid || item.type !== "card") continue;
       const child = childOf(item);
       children.push(child);
-      recs.set(item.uid, { item, string: child.string, child, pass });
+      if (keep) {
+        recs.set(item.uid, { child, pass });
+        known.set(item, child.string);
+      }
     }
     cache.setBoard(board.uid, title, children);
-    seen.set(board.uid, { rev: cache.revOf?.(board.uid) || 0, recs });
+    if (keep) seen.set(board.uid, { rev: cache.revOf?.(board.uid) || 0, known, recs });
+    else seen.delete(board.uid);
   };
   return {
-    note(board, title, { patch = true } = {}) {
+    note(board, title, { patch = true, memo: keep = true } = {}) {
       if (!board?.uid || !board.items) return;
       pass += 1;
+      if (!keep) {
+        full(board, title, false);
+        return;
+      }
       const memo = seen.get(board.uid);
       if (!patch || !memo || typeof cache.patchBoard !== "function" || memo.rev !== (cache.revOf?.(board.uid) || 0)) {
         full(board, title);
         return;
       }
       const recs = memo.recs;
+      const known = memo.known;
       const upserts = [];
       let fromBefore = 0;
       let added = 0;
@@ -325,17 +338,17 @@ export function createCardNoter({ cache, pageUid = () => "" } = {}) {
           fromBefore += 1;
           rec.pass = pass;
           // A page card whose page had no uid yet is asked again each time, as the full pass does.
-          if (rec.item === item && rec.string === string && !(rec.child.target === "" && item.target?.kind === "page")) continue;
+          if (known.get(item) === string && !(rec.child.target === "" && item.target?.kind === "page")) continue;
           const child = childOf(item);
-          rec.item = item;
-          rec.string = string;
+          known.set(item, string);
           if (child.target === rec.child.target && child.string === rec.child.string) continue;
           rec.child = child;
           upserts.push(child);
           continue;
         }
         const child = childOf(item);
-        recs.set(item.uid, { item, string, child, pass });
+        recs.set(item.uid, { child, pass });
+        known.set(item, string);
         upserts.push(child);
         added += 1;
       }
@@ -357,6 +370,12 @@ export function createCardNoter({ cache, pageUid = () => "" } = {}) {
     },
     forget(boardUid) {
       seen.delete(boardUid);
+    },
+    // F1a-4: boards and card entries the noter keeps (a test counter).
+    stats() {
+      let entries = 0;
+      for (const memo of seen.values()) entries += memo.recs.size;
+      return { boards: seen.size, entries };
     },
     // How many card entries were worked out (a target resolved), all boards: a test counter.
     resolved: () => resolved,

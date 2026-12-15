@@ -639,10 +639,12 @@ export async function installPlexusDiagram({
   };
   // W1-2 (patchListeners): a publish that changed a few cards rewrites only those cards' cache entries.
   const cardNoter = createCardNoter({ cache: cardCache, pageUid: pageTarget });
-  const noteCards = (board) => {
+  // F1a-4: `memo` false for a board that is only swept (not shown): its cards are written in full and the noter keeps
+  // nothing of it.
+  const noteCards = (board, { memo = true } = {}) => {
     if (!board?.uid || !board.items) return;
     const title = board.title || parseBoardTitle(board.string) || "";
-    cardNoter.note(board, title, { patch: speedFlags().patchListeners !== false });
+    cardNoter.note(board, title, { patch: speedFlags().patchListeners !== false, memo });
     previewBoards.delete(board.uid);
   };
   const cardChips = createCardChips({
@@ -816,6 +818,7 @@ export async function installPlexusDiagram({
   const dropBoardCards = (uid) => {
     if (!uid) return;
     cardCache.setBoard(uid, "", []);
+    cardNoter.forget(uid);
     previewBoards.delete(uid);
     editSeen.delete(uid);
     boardChips.scan(doc?.body);
@@ -850,6 +853,10 @@ export async function installPlexusDiagram({
     return next;
   };
   const cardsDue = (uids, next) => uids.filter((uid) => !(editSeen.has(uid) && editSeen.get(uid) === (next.has(uid) ? next.get(uid) : null)));
+  const boardShown = (uid) => {
+    for (const rec of mounts.values()) if (rec.session?.board?.uid === uid) return true;
+    return false;
+  };
   const pullCards = (uid, next) => {
     let board = null;
     let read = true;
@@ -861,7 +868,7 @@ export async function installPlexusDiagram({
     // The stamp is remembered only after a pull that did not throw, so a failed read is tried again.
     if (read) editSeen.set(uid, next.has(uid) ? next.get(uid) : null);
     previewBoards.delete(uid);
-    if (board?.uid) noteCards(board);
+    if (board?.uid) noteCards(board, { memo: boardShown(board.uid) });
     else cardCache.setBoard(uid, "", []);
   };
   const finishCards = (started) => {
@@ -928,7 +935,7 @@ export async function installPlexusDiagram({
       previewBoards.delete(uid);
       cardCache.setBoard(uid, "", []);
     },
-    onLiveBoard: (board) => noteCards(board),
+    onLiveBoard: (board) => noteCards(board, { memo: boardShown(board?.uid) }),
     scanChips: () => {
       boardChips.scan(doc?.body);
       cardChips.scan(doc?.body);
@@ -3788,6 +3795,7 @@ export async function installPlexusDiagram({
       if (other.session?.board?.uid === boardUid) still = true;
     }
     if (!still && boardUid) {
+      cardNoter.forget(boardUid);
       boardChips.dispose();
       boardChips.scan(doc?.body);
       cardChips.scan(doc?.body);
@@ -5921,6 +5929,7 @@ export async function installPlexusDiagram({
       try { void snapStore.remove(uid); } catch { /* snapshots */ }
       try { void modelStore.forget(uid); } catch { /* models */ }
       try { cardCache.forgetBlock(uid); } catch { /* cards */ }
+      cardNoter.forget(uid);
     }
     try { host.forgetBoards?.([...set]); } catch { /* host caches */ }
     clearPathCache();

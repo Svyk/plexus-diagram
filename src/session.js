@@ -3920,8 +3920,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     return plan;
   };
 
-  // Reads the PDF block's region children. One group: the caller is already inside runParsed.
-  async function writePdfPin(spec) {
+  // Reads the PDF block's region children. One group: the caller is already inside runParsed. clipping: the pin is for
+  // a clipping card, so an old {{[[plexus-region]]}} pin (one a clipping cannot draw) is never reused.
+  async function writePdfPin(spec, { clipping = false } = {}) {
     const created = [];
     if (!spec?.pdfUid || !Array.isArray(spec.frac)) return { uid: "", reused: false, created };
     let kids = [];
@@ -3938,6 +3939,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       for (const child of box?.children || []) {
         const region = parseRegion(child?.string || "");
         if (!region) continue;
+        if (clipping && !clippingOfString(child?.string || "")) continue;
         if (child?.uid) region.uid = child.uid;
         regions.push(region);
       }
@@ -4630,7 +4632,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const { parent, rel } = placeParsed(Number.isFinite(x) ? x : 0, Number.isFinite(y) ? y : 0, size.w, size.h);
       const order = insertOrder(parent);
       return runParsed(async () => {
-        const made = await writePdfPin(pin);
+        const made = await writePdfPin(pin, { clipping: true });
         if (!made.uid) return { ok: false, reason: "no-pin" };
         const card = host.generateUid();
         const layout = serializeItemLayout({ x: rel.x, y: rel.y, w: size.w, h: size.h });
@@ -4679,7 +4681,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!board?.items.has(cardUid) || destroyed || gone || !hlUid) return Promise.resolve({ ok: false, reason: "gone" });
       if (!pin?.pdfUid || !Array.isArray(pin.frac)) return Promise.resolve({ ok: false, reason: "empty" });
       return runParsed(async () => {
-        const made = await writePdfPin(pin);
+        const made = await writePdfPin(pin, { clipping: true });
         if (!made.uid) return { ok: false, reason: "no-pin" };
         await host.updateString(cardUid, `((${made.uid}))`);
         await host.updateProps(cardUid, { ...itemPlexus(cardUid, {}), clipOf: hlUid });

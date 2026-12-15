@@ -386,6 +386,7 @@ export const FIELD_DEFAULTS = Object.freeze({
   minPoints: 40, // a patch with fewer edge points takes its neighbours' shift
   outlier: 1.5, // pixels from the neighbour median that make a patch an outlier
   disagree: 0.34, // reject when more than this share of measured patches are outliers
+  coverage: 0.15, // a field measured on fewer than this share of the grid's patches is not used
   aperture: 0.15, // smallest eigenvalue ratio of the original's structure tensor for a patch to be measured
 });
 
@@ -601,7 +602,25 @@ export function localField(warped, original, w, h, opts = {}) {
     spread = Math.max(spread, Math.hypot(sx[i], sy[i]));
   }
   const share = measuredCount ? outlierCount / measuredCount : 0;
-  return { gw, gh, patch, w, h, dx: sx, dy: sy, measured, outliers, share, ok: share <= o.disagree || measuredCount < 4, measuredCount, spread, resid };
+  const usable = fieldUsable(measured, gw, gh, o.coverage);
+  return { gw, gh, patch, w, h, dx: sx, dy: sy, measured, outliers, share, ok: !usable || share <= o.disagree, usable, measuredCount, spread, resid };
+}
+
+// Whether a field's measured patches can carry a local correction: enough of the grid (at least `coverage` of its
+// patches, and 4) and spread over two rows and two columns at least, so the shifts are pinned both ways. A field that
+// is not usable is neither applied nor a reason to reject (a drawing with a single band of content measures one row of
+// patches, whose few neighbours make most of them look like outliers).
+export function fieldUsable(measured, gw, gh, coverage = FIELD_DEFAULTS.coverage) {
+  const rows = new Set();
+  const cols = new Set();
+  let count = 0;
+  for (let i = 0; i < measured.length; i += 1) {
+    if (!measured[i]) continue;
+    count += 1;
+    rows.add((i / gw) | 0);
+    cols.add(i % gw);
+  }
+  return count >= Math.max(4, coverage * gw * gh) && rows.size >= 2 && cols.size >= 2;
 }
 
 // The field's shift at pixel centre (x, y), bilinear between patch centres, clamped at the border.

@@ -828,6 +828,38 @@ export function makePhoto(desc, opts = {}) {
   return { photo, truth: { corners, pageCorners, tilt: cam.tilt, pxPerMm } };
 }
 
+// A drawing with one band of content (L4-1): two framed clippings side by side between y0 and y1 (sheet units), the
+// body text of makeSheet(seed) kept only there and repeated `dens` times down the line pitch, so the band is dense
+// with edges while the rest of the page is blank; one pen stroke below it.
+export function bandSheet(seed, { y0 = 121, y1 = 138, dens = 3 } = {}) {
+  const d = makeSheet(seed, { pens: 0, highlights: 0 });
+  const rects = [];
+  for (let i = 0; i < d.rects.length; i += 4) {
+    const x = d.rects[i];
+    const y = d.rects[i + 1];
+    if (!(y > y0 && y < y1) || (x >= 100 && x <= 116)) continue;
+    for (let k = 0; k < dens; k += 1) {
+      const yy = y + (k * 5.2) / dens;
+      if (yy < y1) pushRect(rects, x, yy, d.rects[i + 2], d.rects[i + 3]);
+    }
+  }
+  for (const [fx0, fx1] of [[22, 102], [114, 194]]) {
+    pushRect(rects, fx0, y0 - 2, fx1 - fx0, 0.5);
+    pushRect(rects, fx0, y1 + 2, fx1 - fx0, 0.5);
+    pushRect(rects, fx0, y0 - 2, 0.5, y1 - y0 + 4);
+    pushRect(rects, fx1, y0 - 2, 0.5, y1 - y0 + 4);
+  }
+  return {
+    ...d,
+    rects,
+    figure: null,
+    table: null,
+    lines: d.lines.filter((l) => l.base > y0 && l.base < y1),
+    highlights: [],
+    pens: [{ points: [{ x: 40, y: 200 }, { x: 80, y: 210 }, { x: 120, y: 205 }], width: 0.5, color: [20, 40, 200] }],
+  };
+}
+
 // One full case: sheet, photo, ground truth and a renderOriginal.
 export function makeCase(seed, opts = {}) {
   const desc = makeSheet(seed, opts);

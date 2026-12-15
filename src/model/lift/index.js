@@ -157,17 +157,19 @@ export async function liftPhoto(photo, opts = {}) {
   if (opts.field !== false && !sparse) {
     const fopts = opts.field || {};
     field = localField(toGray(flat), origGray, W, Hh, { ...fopts, originalGrad: origGrad });
-    if (!field.ok) {
+    // Too few patches measured, or all in one row or column: the field is not used and cannot reject.
+    if (!field.usable) field = null;
+    if (field && !field.ok) {
       timings.total = Math.round((now() - start) * 10) / 10;
       return { ok: false, reason: "could-not-line-up", marked, sheetId, codeOk, sheet: { w: sheet.w, h: sheet.h }, corners: corners.map((p) => ({ x: p.x * kx, y: p.y * ky })), registration, field, timings };
     }
-    if (field.spread > 0.2) {
+    if (field && field.spread > 0.2) {
       const shift = (y, dxRow, dyRow) => fieldRow(field, y, dxRow, dyRow);
       warped = warp(work, Hr, W, Hh, shift);
       const passes = opts.fieldPasses ?? 2;
       for (let pass = 1; pass < passes; pass += 1) {
         const more = localField(toGray(warped), origGray, W, Hh, { ...fopts, patch: field.patch, search: 3, originalGrad: origGrad });
-        if (!more.ok) break;
+        if (!more.ok || !more.usable) break;
         for (let i = 0; i < field.dx.length; i += 1) { field.dx[i] += more.dx[i]; field.dy[i] += more.dy[i]; }
         field.resid = more.resid;
         warped = warp(work, Hr, W, Hh, shift);

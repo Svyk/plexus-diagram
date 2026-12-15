@@ -597,6 +597,7 @@ Video & YouTube cards with Roam-native timestamps (HEP-12), Depot-safe EPUB read
 | `boardToSvg` option `faces` | `Map` item uid to `{title, aspect, render(box)}`: a card drawn as its title and a picture instead of a title only. |
 | `renderImage` (clippings view) | `(spec, {width, waitMs})` gives `{href, aspect, marks, strokes, notes, frac, pageWidth}` or null; writes and watches nothing. |
 | `openPosterDialog`, `boardAreas`, `boardContent`, `clippingsOn`, `selectionUids`, `printFrame`, `DRAW_TIMEOUT_MS` (src/view/print-dialog.js, lazy piece `print`) | The "Print as poster" dialog, its areas, and the hidden-iframe print. The preview writes nothing; Print writes the records first, then prints. |
+| `openPdfPrintDialog`, `MAX_PDF_PAGES` (src/view/print-dialog.js), `pageCount` (clippings view), reader option `onPrintPages(pdfUid, source)` | "Print pages for markup": one marked sheet and one `pdf` record per page, the records under the PDF block. Pages are drawn without Roam highlights. |
 
 ## Lift (shared with roam-plexus)
 

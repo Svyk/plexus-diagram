@@ -218,7 +218,7 @@ import { sha256Hex } from "../model/parse-hash.js";
 import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfMigration, uniquePageTitle } from "../model/pdf-page.js";
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
-import { openPosterDialog } from "./print-dialog.js";
+import { openPdfPrintDialog, openPosterDialog } from "./print-dialog.js";
 import { openCalendarDialog } from "./calendar-dialog.js";
 import { daysFromTransfer, endDaysDrag } from "../model/library-calendar.js";
 import { oldTableCards, planTableCaptions, tableCaptionLines } from "../model/table-captions.js";
@@ -2901,6 +2901,7 @@ function buildBoardView(onFail, {
     deviceOcr: sharedDeviceOcr(),
     onNote: (row) => { void openHighlightNote(row?.uid); },
     onClip: (spec) => { void placeClipping(spec); },
+    onPrintPages: (pdfUid, source) => { openPdfPrint(pdfUid, source); },
     clips: (blockUid) => clipsOnBoard(blockUid),
     graph,
     storage,
@@ -3343,6 +3344,19 @@ function buildBoardView(onFail, {
         return hrefs;
       },
       write: (records) => context.write(records, boardUid),
+    }));
+  };
+  // pdfUid is the {{[[pdf]]}} block: its records go under it.
+  const openPdfPrint = (pdfUid, source = "") => {
+    const url = pdfMacroUrl(source || host?.blockString?.(pdfUid) || "");
+    if (!pdfUid || !url) { toast("This PDF cannot be printed here"); return null; }
+    const context = printContext();
+    return showPrintDialog(() => openPdfPrintDialog({
+      ...context,
+      pdfUid,
+      url,
+      pageCount: () => clippings().pageCount(pdfUid, { waitMs: 15000 }),
+      write: (records) => context.write(records, pdfUid),
     }));
   };
   // ---- PDFs on their own pages ----
@@ -8893,6 +8907,7 @@ function buildBoardView(onFail, {
         break;
       }
       case "print-poster": openPosterPrint(); break;
+      case "print-pdf": if (item?.kind === "pdf") openPdfPrint(pdfBlockUid(item), pdfSourceOfItem(item)); break;
       case "web-read": if (isWebItem(item)) {
         if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
         if (epubPane?.isOpen?.()) epubPane.close?.();

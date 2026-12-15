@@ -1,18 +1,21 @@
-// Poster P3: print for markup. A board area as a poster (one sheet or tiles). It prints from a hidden iframe through the system print dialog. The print records are
+// Poster P3: print for markup. Two dialogs in one piece: a board area as a poster (one sheet or tiles), and PDF
+// pages, one per sheet. Both print from a hidden iframe through the system print dialog. The print records are
 // written when Print is pressed, never while the dialog is only previewing.
 
 import { boundsOf, descendantsOf } from "../model/board.js";
 import { clippingOfString } from "../model/clipping.js";
 import { boardToSvg, dropExternalImages, sliceBoard } from "../model/export.js";
 import {
-  MARGINS, PAPERS, boardSheetSvg, clipFaceSvg, contentGroup, defsSvg, newSheetId, paperLabel,
-  planSheets, printHtml, sheetRecord, sheetsOnBoard, tilesOf,
+  MARGINS, PAPERS, boardSheetSvg, clipFaceSvg, contentGroup, defsSvg, newSheetId, paperLabel, pdfSheetSvg,
+  planPdfSheet, planSheets, printHtml, sheetRecord, sheetsOnBoard, tilesOf,
 } from "../model/print-sheet.js";
 
+export const MAX_PDF_PAGES = 60;
 export const DRAW_TIMEOUT_MS = 20000;
 // Head room above a section, whose title sits over its frame.
 const AREA_PAD = 24;
 const DRAWN_AT = 1200;
+const PDF_DRAWN_AT = 1800;
 const PARALLEL = 2;
 
 const pad = (r) => (r ? { x: r.x - AREA_PAD, y: r.y - AREA_PAD, w: r.w + 2 * AREA_PAD, h: r.h + 2 * AREA_PAD } : null);
@@ -302,6 +305,105 @@ export function openPosterDialog(ctx) {
   const ready = (async () => {
     try { images = ctx.imageHrefs ? await ctx.imageHrefs() : null; } catch { images = null; }
     await drawClippings();
+  })();
+
+  return { el: ui.root, close, print, ready, state, refresh, focus() { try { ui.cancel.focus(); } catch { /* stub */ } } };
+}
+
+// ---- PDF pages -------------------------------------------------------------
+
+// ctx: { doc, host, pdfUid, url, page, pageCount() -> Promise<number>, renderImage, write(records), toast, onClose,
+// print, now, random }
+export function openPdfPrintDialog(ctx) {
+  const { doc, host, pdfUid, url, toast = () => {} } = ctx;
+  const state = { from: 1, to: 1, paper: "letter", margin: "none", count: 0 };
+  let closed = false;
+  let busy = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    ui.root.remove();
+    ctx.onClose?.();
+  };
+  const ui = dialogShell(doc, "Print pages for markup", close);
+  const picked = () => {
+    const from = Math.min(state.count, Math.max(1, Math.round(Number(state.from)) || 1));
+    const to = Math.min(state.count, Math.max(from, Math.round(Number(state.to)) || from));
+    return { from, to, total: to - from + 1 };
+  };
+  const refresh = () => {
+    if (closed) return;
+    if (!state.count) { ui.print.disabled = true; return; }
+    const { from, to, total } = picked();
+    const tooMany = total > MAX_PDF_PAGES;
+    ui.status.textContent = tooMany ? `Up to ${MAX_PDF_PAGES} pages at a time` : `${total} ${total === 1 ? "sheet" : "sheets"}, pages ${from}${to > from ? `–${to}` : ""} of ${state.count}`;
+    ui.print.disabled = busy || tooMany;
+    const shape = planPdfSheet({ pageW: 612, pageH: 792, paper: state.paper, margin: state.margin });
+    const { size, image } = shape;
+    ui.preview.innerHTML = `${pdfSheetSvg(shape, { id: 1, href: "" }).replace(/<image\b[^>]*\/>/, `<rect x="${image.x}" y="${image.y}" width="${image.w}" height="${image.h}" fill="none" stroke="#8b98a5" stroke-width="0.6"/><text x="${size.w / 2}" y="${size.h / 2}" font-size="14" text-anchor="middle" fill="#5f6b7c">PDF page</text>`)}`;
+  };
+  const from = ui.number("from", "From page", 1, 1, (v) => { state.from = v; refresh(); });
+  const to = ui.number("to", "To page", 1, 1, (v) => { state.to = v; refresh(); });
+  ui.select("paper", "Paper", paperOptions(), state.paper, (v) => { state.paper = v; refresh(); });
+  ui.select("margin", "Margin", marginOptions(), state.margin, (v) => { state.margin = v; refresh(); });
+  ui.status.textContent = "Opening the PDF…";
+  ui.print.disabled = true;
+
+  const print = async () => {
+    if (busy || closed || !state.count) return false;
+    const { from: first, to: last, total } = picked();
+    if (total > MAX_PDF_PAGES) return false;
+    busy = true;
+    ui.print.disabled = true;
+    try {
+      const taken = new Set(sheetsOnBoard(host, pdfUid).map((r) => r.id));
+      const madeAt = dateNow(ctx.now);
+      const pages = [];
+      const records = [];
+      for (let n = first; n <= last; n += 1) {
+        if (closed) return false;
+        ui.status.textContent = `Drawing page ${n - first + 1} of ${total}…`;
+        const shot = await ctx.renderImage({ pdfUid, page: n, frac: [0, 0, 1, 1] }, { width: PDF_DRAWN_AT, waitMs: DRAW_TIMEOUT_MS });
+        if (!shot) { toast(`Couldn't draw page ${n}; nothing was printed`); return false; }
+        const plan = planPdfSheet({ pageW: shot.aspect, pageH: 1, paper: state.paper, margin: state.margin });
+        const id = newSheetId(taken, ctx.random);
+        taken.add(id);
+        // The page as published: highlights are the reader's, so a lift can tell them from new ink.
+        pages.push({ svg: pdfSheetSvg(plan, { id, href: shot.href }), w: plan.size.w, h: plan.size.h });
+        records.push(sheetRecord({
+          id, kind: "pdf", page: { pdfUrl: url, pageIndex: n - 1, rect: [0, 0, 1, 1] }, box: plan.image,
+          paper: plan.paper, w: plan.size.w, h: plan.size.h, made: madeAt, label: `${paperLabel(plan)} p. ${n}`,
+        }));
+      }
+      if (closed) return false;
+      const res = await ctx.write(records);
+      if (!res?.ok) { toast("Couldn't save the print record; nothing was printed"); return false; }
+      close();
+      const printed = await (ctx.print || printFrame)(doc, printHtml(pages, { title: "PDF pages" }));
+      if (!printed) toast("The print dialog could not be opened");
+      return printed;
+    } catch {
+      toast("Couldn't print the pages");
+      return false;
+    } finally {
+      busy = false;
+    }
+  };
+  ui.print.addEventListener("click", () => { void print(); });
+
+  const ready = (async () => {
+    let count = 0;
+    try { count = Number(await ctx.pageCount()) || 0; } catch { count = 0; }
+    if (closed) return;
+    if (!count) { ui.status.textContent = "Open the PDF once, then print it"; return; }
+    state.count = count;
+    state.from = 1;
+    state.to = Math.min(count, MAX_PDF_PAGES);
+    from.max = String(count);
+    to.max = String(count);
+    from.value = "1";
+    to.value = String(state.to);
+    refresh();
   })();
 
   return { el: ui.root, close, print, ready, state, refresh, focus() { try { ui.cancel.focus(); } catch { /* stub */ } } };

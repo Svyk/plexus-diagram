@@ -198,6 +198,7 @@ export function createReadPane({
   onClose,
   onPlace,
   onClip,
+  onPrintPages,
   clips: clipsOf = null,
   onNote,
   onAskHighlight,
@@ -270,6 +271,13 @@ export function createReadPane({
   boardBtn.setAttribute("aria-label", "Show only highlights clipped on this board");
   boardBtn.setAttribute("aria-pressed", "false");
   boardBtn.hidden = true;
+  // Poster P3: print pages of this PDF with corner marks, one record per page.
+  const printBtn = el("button", "pxd-read__print pxd-chrome", head);
+  printBtn.type = "button";
+  printBtn.textContent = "⎙";
+  printBtn.setAttribute("aria-label", "Print pages for markup…");
+  printBtn.setAttribute("title", "Print pages for markup…");
+  printBtn.hidden = typeof onPrintPages !== "function";
   const toolsBtn = el("button", "pxd-read__tools pxd-chrome", head);
   toolsBtn.type = "button";
   toolsBtn.textContent = "⚙";
@@ -2302,6 +2310,11 @@ export function createReadPane({
   listen(switchBtn, "click", onSwitchBtn);
   listen(hlBtn, "click", onHighlights);
   listen(toolsBtn, "click", onTools);
+  listen(printBtn, "click", (event) => {
+    event.preventDefault?.();
+    event.stopPropagation?.();
+    if (current.blockUid) onPrintPages?.(current.blockUid, current.source || "");
+  });
   listen(zoomOutBtn, "click", (event) => { event.stopPropagation(); proxyPill("zoomOut"); });
   listen(zoomInBtn, "click", (event) => { event.stopPropagation(); proxyPill("zoomIn"); });
   listen(fitBtn, "click", (event) => { event.stopPropagation(); proxyPill("fit"); });

@@ -338,6 +338,18 @@ export function createClippings({
     }
   }
 
+  async function pageCount(pdfUid, { waitMs = 0 } = {}) {
+    for (let waited = 0; !libReady(); waited += 250) {
+      if (disposed || waited >= waitMs) return 0;
+      await new Promise((resolve) => win.setTimeout(resolve, 250));
+    }
+    const url = pdfMacroUrl(sourceOf(pdfUid));
+    if (disposed || !drawable(url)) return 0;
+    const lease = await openDoc(url);
+    if (!lease) return 0;
+    try { return Number(lease.doc.numPages) || 0; } finally { lease.release(); }
+  }
+
   const pump = () => {
     while (!disposed && running < PARALLEL && queue.length) {
       const clip = queue.shift();
@@ -585,6 +597,7 @@ export function createClippings({
   return {
     supports,
     renderImage,
+    pageCount,
     mount,
     refresh,
     refreshPage,

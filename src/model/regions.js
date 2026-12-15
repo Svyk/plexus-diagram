@@ -2,6 +2,7 @@
 // This file does not import that repo. img, view, and pdf are the kinds we support.
 // Their kinds parse so a shared ((uid)) is recognised, and they stay unsupported here.
 
+import { trim } from "../text-fast.js";
 import { isSheetString } from "./sheet-block.js";
 
 export const CONTAINER_STRING = "{{[[plexus-regions]]}}";
@@ -25,7 +26,7 @@ const isId = (value) => typeof value === "string" && ID_RE.test(value);
 
 export function isContainerString(s) {
   if (typeof s !== "string") return false;
-  const text = s.trim();
+  const text = trim(s);
   return text === CONTAINER_STRING || text === PIN_CONTAINER_STRING;
 }
 
@@ -87,7 +88,7 @@ export function parseRegion(blockString) {
   const m = HEAD_RE.exec(blockString);
   if (!m) return null;
   const isPin = m[1] === PIN_COMPONENT;
-  const caption = (m[3] ?? "").trim();
+  const caption = trim(m[3] ?? "");
   const args = new Map();
   const extra = [];
   const bad = [];
@@ -119,21 +120,21 @@ export function parseRegion(blockString) {
       region.pg = Number(rawPg);
       if (!args.has("f")) return fail(region, "missing f");
       const parts = args.get("f").split(",");
-      if (parts.length !== 4 || parts.some((x) => x.trim() === "")) return fail(region, "bad f");
+      if (parts.length !== 4 || parts.some((x) => trim(x) === "")) return fail(region, "bad f");
       const f = normalizeFrac(parts.map(Number));
       if (!f) return fail(region, "bad f");
       region.f = f;
     } else if (kind === "img") {
       if (!args.has("f")) return fail(region, "missing f");
       const parts = args.get("f").split(",");
-      if (parts.length !== 4 || parts.some((x) => x.trim() === "")) return fail(region, "bad f");
+      if (parts.length !== 4 || parts.some((x) => trim(x) === "")) return fail(region, "bad f");
       const f = normalizeFrac(parts.map(Number));
       if (!f) return fail(region, "bad f");
       region.f = f;
     } else {
       if (!args.has("v")) return fail(region, "missing v");
       const parts = args.get("v").split(",");
-      if (parts.length !== 4 || parts.some((x) => x.trim() === "")) return fail(region, "bad v");
+      if (parts.length !== 4 || parts.some((x) => trim(x) === "")) return fail(region, "bad v");
       const v = normalizeView(parts.map(Number));
       if (!v) return fail(region, "bad v");
       region.v = v;
@@ -168,7 +169,7 @@ export function parseRegion(blockString) {
   const takeFrac = () => {
     if (!args.has("f")) return "missing f";
     const parts = args.get("f").split(",");
-    if (parts.length !== 4 || parts.some((x) => x.trim() === "")) return "bad f";
+    if (parts.length !== 4 || parts.some((x) => trim(x) === "")) return "bad f";
     const f = normalizeFrac(parts.map(Number));
     if (!f) return "bad f";
     region.f = f;

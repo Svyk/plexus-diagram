@@ -1,6 +1,7 @@
 // PXD-10: a section bound to a tag (#reviewed) or an attribute (Status:: Review). Pure planning, no Roam calls.
 // A card dropped in writes the tag onto its real block; dragged out removes it.
 
+import { trim } from "../text-fast.js";
 import { attrNameOf, classifyString } from "./schema.js";
 import { isQueryString } from "./query.js";
 import { attrsOf, columnNameOk, rowAssertions } from "./table.js";
@@ -14,7 +15,7 @@ const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/-]/g, "\\$&");
 
 function parseTag(text) {
   let m = /^#\[\[([^\]\n]+)\]\]$/.exec(text) || /^\[\[([^\]\n]+)\]\]$/.exec(text);
-  let tag = m ? m[1].trim() : null;
+  let tag = m ? trim(m[1]) : null;
   if (tag == null) {
     const bare = text.startsWith("#") ? text.slice(1) : text;
     if (!PLAIN_TAG.test(bare)) return null;
@@ -26,13 +27,13 @@ function parseTag(text) {
 function parseAttr(text) {
   const name = attrNameOf(text);
   if (!name || !columnNameOk(name)) return null;
-  const value = text.slice(text.indexOf("::") + 2).trim();
+  const value = trim(text.slice(text.indexOf("::") + 2));
   return value ? { kind: "attr", name, value } : null;
 }
 
 export function parseBinding(text) {
   if (typeof text !== "string") return null;
-  const s = text.trim();
+  const s = trim(text);
   if (!s) return null;
   if (s.includes("::")) return parseAttr(s);
   return parseTag(s);
@@ -41,7 +42,7 @@ export function parseBinding(text) {
 export function readBinding(plexus) {
   const b = plexus?.bucket;
   if (!b || typeof b !== "object") return null;
-  if (b.kind === "tag" && typeof b.tag === "string" && b.tag.trim()) return { kind: "tag", tag: b.tag.trim() };
+  if (b.kind === "tag" && typeof b.tag === "string" && trim(b.tag)) return { kind: "tag", tag: trim(b.tag) };
   if (b.kind === "attr" && typeof b.name === "string" && typeof b.value === "string") return parseAttr(`${b.name}:: ${b.value}`);
   return null;
 }

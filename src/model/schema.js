@@ -1,3 +1,4 @@
+import { trim, trimEnd } from "../text-fast.js";
 import { isShape } from "./shapes.js";
 import { isContainerString, parseRegion } from "./regions.js";
 import { attrName } from "./attr-model.js";
@@ -427,12 +428,12 @@ function isSingleWikiRef(s) {
 const LONE_MD_IMG_RE = /^!\[((?:\[(?:[^\[\]]|\[[^\[\]]*\])*\]|[^\[\]])*)\]\(\s*((?:[^()\s`]|\([^()\s`]*\))+)(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)$/;
 
 export function parseLoneImage(s) {
-  const m = LONE_MD_IMG_RE.exec(String(s ?? "").trim());
+  const m = LONE_MD_IMG_RE.exec(trim(String(s ?? "")));
   return m ? { alt: m[1] || "", url: m[2] || "" } : null;
 }
 
 export function classifyString(s) {
-  const t = String(s ?? "").trim();
+  const t = trim(String(s ?? ""));
   if (isSingleWikiRef(t)) return { kind: "page", title: t.slice(2, -2) };
   if (t.startsWith("#[[") && isSingleWikiRef(t.slice(1))) return { kind: "page", title: t.slice(3, -2) };
   const tag = /^#([^\s[\]#]+)$/.exec(t);
@@ -453,12 +454,12 @@ const BOARD_REF_RE = /^\s*\{\{\s*(?:\[\[diagram\]\]|diagram)\s*(:)?\s*\(\(([\w-]
 // title text. Anything after the closing `}}` is ignored. null for every other board string.
 export function parseBoardRef(s) {
   const m = BOARD_REF_RE.exec(String(s ?? ""));
-  return m ? { uid: m[2], title: m[3].trim(), colon: m[1] === ":" } : null;
+  return m ? { uid: m[2], title: trim(m[3]), colon: m[1] === ":" } : null;
 }
 
 export function parseBoardTitle(s) {
   const m = /^\s*\{\{\s*(?:\[\[)?diagram(?:\]\])?\s*:([\s\S]*?)\}\}\s*$/i.exec(String(s ?? ""));
-  if (m) return m[1].trim();
+  if (m) return trim(m[1]);
   const ref = parseBoardRef(s);
   return ref && !ref.colon ? ref.title : "";
 }
@@ -543,8 +544,8 @@ export function plainText(s, max = 200) {
     .replace(/\^\^(.+?)\^\^/g, "$1")
     .replace(/~~(.+?)~~/g, "$1")
     .replace(/`([^`]*)`/g, "$1");
-  t = t.replace(/\s+/g, " ").trim();
-  if (t.length > max) t = `${t.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+  t = trim(t.replace(/\s+/g, " "));
+  if (t.length > max) t = `${trimEnd(t.slice(0, Math.max(0, max - 1)))}…`;
   if (use) {
     if (plainCache.size >= PLAIN_CACHE_MAX) plainCache.clear();
     plainCache.set(key, t);
@@ -553,7 +554,7 @@ export function plainText(s, max = 200) {
 }
 
 export function firstLine(s) {
-  const line = String(s ?? "").split("\n").find((l) => l.trim() !== "");
+  const line = String(s ?? "").split("\n").find((l) => trim(l) !== "");
   return line === undefined ? "" : plainText(line);
 }
 
@@ -605,14 +606,14 @@ const EDGE_REF_RE = new RegExp(`^${EDGE_REF}$`);
 const EDGE_TAIL_RE = new RegExp(`^([\\s\\S]*) ${EDGE_ARROW} (${EDGE_REF})$`);
 
 export function splitEdgeString(s) {
-  const str = String(s ?? "").trim();
+  const str = trim(String(s ?? ""));
   const head = EDGE_HEAD_RE.exec(str);
   if (!head) return null;
   const rest = str.slice(head[0].length);
   if (EDGE_REF_RE.test(rest)) return { src: head[1], a1: head[2], label: "", a2: head[2], dst: rest };
   const tail = EDGE_TAIL_RE.exec(rest);
-  if (!tail || !tail[1].trim()) return null;
-  return { src: head[1], a1: head[2], label: tail[1].trim(), a2: tail[2], dst: tail[3] };
+  if (!tail || !trim(tail[1])) return null;
+  return { src: head[1], a1: head[2], label: trim(tail[1]), a2: tail[2], dst: tail[3] };
 }
 
 // The same arrow string with a new label: both ends and both arrows stay byte for byte. Null when the string is not
@@ -620,12 +621,12 @@ export function splitEdgeString(s) {
 export function relabelEdgeString(s, label) {
   const p = splitEdgeString(s);
   if (!p) return null;
-  const text = String(label ?? "").trim();
+  const text = trim(String(label ?? ""));
   return text ? `${p.src} ${p.a1} ${text} ${p.a2} ${p.dst}` : `${p.src} ${p.a1} ${p.dst}`;
 }
 
 export function parseEdgeLabel(s, srcRef, dstRef) {
-  const str = String(s ?? "").trim();
+  const str = trim(String(s ?? ""));
   if (srcRef && dstRef) {
     // SW5-B: `${srcRef} ${a} ` and ` ${b} ${dstRef}` matched in place (no prefix, suffix or rest strings).
     const sl = srcRef.length;
@@ -644,7 +645,7 @@ export function parseEdgeLabel(s, srcRef, dstRef) {
         for (let i = 0; i < ARROW_TOKENS.length; i += 1) {
           const b = ARROW_TOKENS[i];
           const cut = len - dl - 2 - b.length;
-          if (cut >= at && str.startsWith(b, cut + 1) && str.charCodeAt(cut) === 32) return str.slice(at, cut).trim();
+          if (cut >= at && str.startsWith(b, cut + 1) && str.charCodeAt(cut) === 32) return trim(str.slice(at, cut));
         }
       }
     }
@@ -655,7 +656,7 @@ export function parseEdgeLabel(s, srcRef, dstRef) {
   for (const token of [srcRef, dstRef, ...ARROW_TOKENS]) {
     if (token) out = out.split(token).join(" ");
   }
-  return out.replace(/\s+/g, " ").trim();
+  return trim(out.replace(/\s+/g, " "));
 }
 
 export function colorForLabel(label) {

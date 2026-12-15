@@ -1,6 +1,7 @@
 // Round 9: Roam's new attribute model (attributes-data-model-new.md), derived from block strings and child nodes.
-// Pure: no imports, no Roam calls. Every reader, arrow label and write plan goes through this module.
+// Pure: no Roam calls, one import (text-fast, a trim that ignores the page's String.prototype). Every reader, arrow label and write plan goes through this module.
 
+import { trim, trimStart } from "../text-fast.js";
 const NAME_RE = /^\s*([^:\n]{1,60})::/;
 const CLASS_RE = /[ \t]*(?:#\[\[\.(?:[^[\]]|\[\[[^[\]]*\]\])*\]\]|#\.[^\s#[\],]+)/g;
 const TAG_Y = /#([^\s,#[\]]+)/y;
@@ -80,7 +81,7 @@ function scanRefs(s, from, to) {
       if (end < 0) return null;
       const inner = s.slice(i + 3, end - 2);
       if (inner.startsWith(".")) classTags.push(s.slice(i, end));
-      else if (inner.trim()) tokens.push({ raw: s.slice(i, end), key: inner, type: "tag", at: i });
+      else if (trim(inner)) tokens.push({ raw: s.slice(i, end), key: inner, type: "tag", at: i });
       else return null;
       i = end;
       continue;
@@ -89,7 +90,7 @@ function scanRefs(s, from, to) {
       const end = wikiEnd(s, i, to);
       if (end < 0) return null;
       const inner = s.slice(i + 2, end - 2);
-      if (!inner.trim()) return null;
+      if (!trim(inner)) return null;
       tokens.push({ raw: s.slice(i, end), key: inner, type: "page", at: i });
       i = end;
       continue;
@@ -117,9 +118,9 @@ function scanRefs(s, from, to) {
 }
 
 function nameOf(raw) {
-  const t = stripClass(raw).trim();
+  const t = trim(stripClass(raw));
   if (!t || !balanced(t)) return null;
-  if (t.startsWith("[[") && wikiEnd(t, 0, t.length) === t.length) return t.slice(2, -2).trim() || null;
+  if (t.startsWith("[[") && wikiEnd(t, 0, t.length) === t.length) return trim(t.slice(2, -2)) || null;
   return t;
 }
 
@@ -139,12 +140,12 @@ export function parseAttr(s) {
   const tailAt = m[0].length;
   const tail = s.slice(tailAt);
   const scan = scanRefs(s, tailAt, s.length);
-  const classTags = scan ? scan.classTags : (tail.match(CLASS_RE) || []).map((x) => x.trim());
-  const base = { name, nameRaw: m[1].trim(), tailAt, classTags };
+  const classTags = scan ? scan.classTags : (tail.match(CLASS_RE) || []).map((x) => trim(x));
+  const base = { name, nameRaw: trim(m[1]), tailAt, classTags };
   if (scan && scan.tokens.length) return { ...base, kind: "refs", tokens: scan.tokens, text: "" };
-  const text = scan ? "" : stripClass(tail).trim();
+  const text = scan ? "" : trim(stripClass(tail));
   if (!text) return { ...base, kind: "blank", tokens: [], text: "" };
-  const lead = tail.length - tail.trimStart().length;
+  const lead = tail.length - trimStart(tail).length;
   return { ...base, kind: "text", tokens: [], text, textAt: tailAt + lead };
 }
 
@@ -166,9 +167,9 @@ export function singleRefOf(string) {
 }
 
 export function valueKey(raw) {
-  const s = String(raw ?? "").trim();
+  const s = trim(String(raw ?? ""));
   const m = /^#?\[\[([^\]]+)\]\]$/.exec(s) || /^#([^\s,#\[\]]+)$/.exec(s);
-  return (m ? m[1] : s).trim();
+  return trim(m ? m[1] : s);
 }
 
 // The key a raw value compares by: the ref's title or uid when it is one ref, else valueKey.
@@ -287,7 +288,7 @@ function build(node, p, ctx, parent, via, order, depth) {
         for (const t of r.tokens) values.push(tokenValue(t, child, childOrder, node.uid, child.kids > 0, r.tokens.length === 1));
         continue;
       }
-      const text = stripClass(s).trim();
+      const text = trim(stripClass(s));
       if (!text) continue;
       values.push({ kind: "node", key: valueKey(text), raw: text, uid: child.uid, at: s.length - s.trimStart().length, whole: true, kids: child.kids > 0, src: s, order: childOrder, parent: node.uid });
     }

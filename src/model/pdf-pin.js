@@ -1,6 +1,7 @@
 // PDF source pins. A pin is a plexus-pin block (kind "pdf") under the PDF block. This module plans
 // strings, dedupe, clipboard payloads, and write counts. It does not touch the graph.
 
+import { trim } from "../text-fast.js";
 import { graphFromDeepLink, pageUidFromHash } from "./deeplink.js";
 import { normalizeFrac, parseRegion, PIN_CONTAINER_STRING, serializeRegion } from "./regions.js";
 import { parsedTableCaption, rowsCaption } from "./roam-table.js";
@@ -224,7 +225,7 @@ export function figureCopySize(block, doc, { source = false } = {}) {
 }
 
 export function isSourceAttrString(text) {
-  return SOURCE_RE.test(String(text ?? "").trim());
+  return SOURCE_RE.test(trim(String(text ?? "")));
 }
 
 // The parsed block a pin's page and fraction land on. Captions are the figure's label, not a part.
@@ -669,7 +670,7 @@ export function takePendingPin(now = 0) {
 
 export function sourcePinOf(children) {
   for (const child of children || []) {
-    const text = String(child?.[":block/string"] ?? child?.string ?? "").trim();
+    const text = trim(String(child?.[":block/string"] ?? child?.string ?? ""));
     const match = SOURCE_RE.exec(text);
     if (!match) continue;
     return { uid: match[1], string: text };

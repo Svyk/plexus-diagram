@@ -34,6 +34,67 @@ function sizeList(sheetSize) {
   return out;
 }
 
+// Per side border bands in raster pixels (inkMask opts.border) for a raster warped by `at` (raster px to work px)
+// from a photo whose sheet maps through Hm (sheet units to work px): 1.5 mm, plus how far the paper's edge lies inside
+// the raster on that side (up to opts.maxMm, 15).
+export function paperBorder(at, Hm, sheet, W, Hh, scale, opts = {}) {
+  const base = Math.max(2, Math.round(scale * 1.5));
+  const cap = Math.round(scale * (opts.maxMm ?? 15));
+  const toRaster = invert(at);
+  const via = toRaster && Hm ? multiply(toRaster, Hm) : null;
+  if (!via) return { top: base, right: base, bottom: base, left: base };
+  const [a, b, c, d] = [[0, 0], [sheet.w, 0], [sheet.w, sheet.h], [0, sheet.h]].map(([x, y]) => apply(via, { x, y }));
+  const grow = (v) => Math.min(cap, Math.max(0, Math.ceil(v)));
+  return {
+    top: base + grow(Math.max(a.y, b.y)),
+    right: base + grow(W - Math.min(b.x, c.x)),
+    bottom: base + grow(Hh - Math.min(c.y, d.y)),
+    left: base + grow(Math.max(a.x, d.x)),
+  };
+}
+
+// Strokes that are the sheet's edge, not marks (L5-1): every point within opts.nearMm (4) of one side and spanning at
+// least opts.span (0.5) of that side's length. A real pen line further in, or one crossing the margin, stays.
+// strokes in sheet units. Returns { strokes (the rest, in order), dropped }.
+export function borderInk(strokes, sheet, opts = {}) {
+  const near = opts.nearMm ?? 4;
+  const span = opts.span ?? 0.5;
+  const keep = [];
+  const dropped = [];
+  for (const s of strokes) {
+    const pts = s.points || [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const p of pts) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y); }
+    const along = pts.length && ((x1 - x0 >= span * sheet.w && (y1 <= near || y0 >= sheet.h - near))
+      || (y1 - y0 >= span * sheet.h && (x1 <= near || x0 >= sheet.w - near)));
+    (along ? dropped : keep).push(s);
+  }
+  return { strokes: keep, dropped };
+}
+
+// Clear the pen mask (W x Hh, sx / sy pixels per sheet unit) along strokes: a disc of the stroke's half width plus
+// 1.5 px around every point, the polyline walked in 1 px steps.
+function clearStrokes(mask, W, Hh, sx, sy, strokes) {
+  for (const s of strokes) {
+    const r = Math.max(1.5, ((s.width || 0) * (sx + sy)) / 4 + 1.5);
+    const pts = s.points || [];
+    const disc = (cx, cy) => {
+      for (let y = Math.max(0, Math.floor(cy - r)); y <= Math.min(Hh - 1, Math.ceil(cy + r)); y += 1) {
+        for (let x = Math.max(0, Math.floor(cx - r)); x <= Math.min(W - 1, Math.ceil(cx + r)); x += 1) {
+          if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 <= r * r) mask[y * W + x] = 0;
+        }
+      }
+    };
+    for (let k = 0; k < pts.length; k += 1) {
+      const a = pts[k];
+      const b = pts[k + 1] || a;
+      const ax = a.x * sx, ay = a.y * sy, bx = b.x * sx, by = b.y * sy;
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, by - ay)));
+      for (let t = 0; t <= n; t += 1) disc(ax + ((bx - ax) * t) / n, ay + ((by - ay) * t) / n);
+    }
+  }
+}
+
 // Pen over print share above which a lift is suspect (L4-8).
 export const SUSPECT_SHARE = 0.25;
 
@@ -307,11 +368,16 @@ export async function liftPhoto(photo, opts = {}) {
         return { x: x0, y: y0, w: Math.max(...xs, (r.x + r.w) * sx) - x0, h: Math.max(...ys, (r.y + r.h) * sy) - y0 };
       });
     }
+    // The paper's edge as photographed, in raster pixels (L5-1): the registration moves the content, and with it the
+    // raster, against the paper; a side it moved inward reads the table past the edge as ink. That side's border
+    // band grows by how far the edge (the sheet outline through Hm and back through the raster's warp) lies inside,
+    // up to 15 mm.
+    const border = paperBorder(at, Hm, sheet, W, Hh, scale);
     // Match the original to the photo (blur and tone) before subtracting. Off with opts.match === false.
     const matched = opts.match === false ? null : matchOriginal(toGray(flatAt), origGray, W, Hh);
     // Subtraction window per patch from the field's residual (opts.windowOpts); with no field, a fixed 2 px one.
     const subWindow = field ? windowRadii(field, opts.windowOpts || {}) : null;
-    const sep = inkMask(flatAt, original, { scale, ignore, matched: matched ? matched.plane : null, window: subWindow, ...(opts.separate || {}) });
+    const sep = inkMask(flatAt, original, { scale, ignore, border, matched: matched ? matched.plane : null, window: subWindow, ...(opts.separate || {}) });
     // The "not-lined-up" warning: the residual over its limit. Thin rules and small type blur in a photo, so a sparse
     // sheet's residual runs high even when lined up; there the residual, taken over print edges away from the lifted
     // ink, must also fail to be a clear minimum against the photo moved 1.5 mm (at least 3 px) each way.
@@ -361,7 +427,10 @@ export async function liftPhoto(photo, opts = {}) {
   const { sep, matched, lined, alignment, printShare, suspect } = pass;
   residual = pass.residual;
   lap("separate");
-  const strokes = vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer });
+  // Ink along the sheet's edge over most of a side is the paper edge or its shadow, never a mark (L5-1: borderInk).
+  const edge = borderInk(vectorizePen(sep.penMask, W, Hh, { scale, colors: sep.inkLayer }), sheet, opts.borderInk);
+  const strokes = edge.strokes;
+  if (edge.dropped.length) clearStrokes(sep.penMask, W, Hh, sx, sy, edge.dropped);
   const other = otherRegions(sep.otherMask, W, Hh, { sx, sy, colors: sep.inkLayer });
   const lines = textLines(origGray, W, Hh);
   const highlights = highlightRects(sep.highlights, W, Hh, { lines, minArea: Math.round(4 * scale * scale), maxGap: Math.round(3 * scale), gray: origGray, marker: sep.marker });

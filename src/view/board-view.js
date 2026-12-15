@@ -3619,7 +3619,7 @@ function buildBoardView(onFail, {
   // marks the new card offers a lift; without, nothing changes.
   const offerLift = (file, cardUid) => {
     void Promise.resolve(quickLook(file, { win })).then((look) => {
-      if (disposed || !look?.marked || !cardUid) return;
+      if (disposed || !look?.offer || !cardUid) return;
       liftOffers.set(cardUid, { file });
       chrome.toast.show({ message: "This looks like a printed sheet", action: { label: "Lift onto board?", run: () => { void liftImageCard(board()?.items?.get?.(cardUid) || { uid: cardUid }); } } });
     }).catch(() => {});

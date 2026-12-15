@@ -2,8 +2,7 @@
 // gets, drawing the printed sheet as the core's "original", and cutting a note out of the photo for handwriting OCR.
 // Travels in the lift piece. No Roam calls.
 
-import { detectMarks } from "../model/lift/marks.js";
-import { LIFT_WORK_SIZE } from "../model/lift/index.js";
+import { LIFT_WORK_SIZE, probeMarks } from "../model/lift/index.js";
 
 export const QUICK_SIDE = 1000;
 export const QUICK_TIMEOUT_MS = 1500;
@@ -67,10 +66,15 @@ export async function decodePhoto(blob, { maxSide = LIFT_WORK_SIZE, win = global
   }
 }
 
-// The quick look a dropped or pasted picture gets: decoded small, then the corner marks looked for. Resolves
-// { marked, ms } (ms: main-thread time of the look, the decode not counted), or null when it ran out of time or the
-// picture could not be read. A late answer is dropped.
-export function quickLook(blob, { win = globalThis, timeoutMs = QUICK_TIMEOUT_MS, decode = decodePhoto, detect = detectMarks, now = () => (win?.performance?.now?.() ?? Date.now()) } = {}) {
+// Whether a quick look earns the "Lift onto board?" prompt: corner marks found, and either the sheet code read (or
+// guessed from the known ids) or no code read at all (the dialog then asks which sheet).
+export const offerOf = (probe) => Boolean(probe?.marked) && (Boolean(probe.codeOk || probe.codeGuess) || !probe.sheetId);
+
+// The quick look a dropped or pasted picture gets: decoded small, then the marks and the code looked for with
+// probeMarks (no registration, no original). knownIds: the ids of this board's own sheet records. Resolves
+// { marked, offer, codeOk, codeGuess, sheetId, ms } (ms: main-thread time of the look, the decode not counted), or
+// null when it ran out of time or the picture could not be read. A late answer is dropped.
+export function quickLook(blob, { win = globalThis, timeoutMs = QUICK_TIMEOUT_MS, decode = decodePhoto, probe = probeMarks, knownIds = [], now = () => (win?.performance?.now?.() ?? Date.now()) } = {}) {
   return new Promise((resolve) => {
     let done = false;
     const finish = (value) => {
@@ -85,8 +89,9 @@ export function quickLook(blob, { win = globalThis, timeoutMs = QUICK_TIMEOUT_MS
       .then((img) => {
         if (done) return;
         const t0 = now();
-        const found = detect(img);
-        finish({ marked: Boolean(found), ms: Math.round((now() - t0) * 10) / 10 });
+        const found = probe(img, { knownIds });
+        const ms = Math.round((now() - t0) * 10) / 10;
+        finish({ marked: Boolean(found?.marked), offer: offerOf(found), codeOk: Boolean(found?.codeOk), codeGuess: Boolean(found?.codeGuess), sheetId: found?.sheetId || null, ms });
       })
       .catch(() => finish(null));
   });

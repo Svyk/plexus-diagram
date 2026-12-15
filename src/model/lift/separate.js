@@ -28,6 +28,7 @@ export const SEPARATE_DEFAULTS = Object.freeze({
   penMaxMm: 3, // pen marks are at most this thick; thicker dark ink is "other"
   inHighlight: 50, // inside a highlighter patch, ink must be this much darker than the patch
   highlightAlpha: 96,
+  fringeHue: 70, // a highlighter pixel this many degrees of hue from its patch, next to pen, is pen fringe
   restoreMm: 0.5, // neighbour restoration bridges gaps in pen strokes up to about twice this, in sheet units
 });
 
@@ -240,6 +241,31 @@ export function windowRadii(field, opts = {}) {
   return { gw: field.gw, gh: field.gh, r };
 }
 
+// Pixels outside a mask with mask pixels on both sides within r along one axis (left and right, or above and below).
+// label (optional Int32Array) gives each such pixel the label of the mask pixel before it.
+function between(mask, w, h, r, label = null, labels = null) {
+  const out = new Uint8Array(w * h);
+  const before = new Int32Array(Math.max(w, h));
+  const scan = (start, step, len) => {
+    let last = -1;
+    let lastLab = 0;
+    for (let t = 0; t < len; t += 1) {
+      const i = start + t * step;
+      if (mask[i]) { last = t; lastLab = labels ? labels[i] : 1; before[t] = 0; continue; }
+      before[t] = last >= 0 && t - last <= r ? lastLab || 1 : 0;
+    }
+    let next = -1;
+    for (let t = len - 1; t >= 0; t -= 1) {
+      const i = start + t * step;
+      if (mask[i]) { next = t; continue; }
+      if (before[t] && next >= 0 && next - t <= r) { out[i] = 1; if (label) label[i] = before[t]; }
+    }
+  };
+  for (let y = 0; y < h; y += 1) scan(y * w, 1, w);
+  for (let x = 0; x < w; x += 1) scan(x, w, h);
+  return out;
+}
+
 // Split ink from print. photoFlat and original are images of one size; opts.scale is raster pixels per sheet unit
 // (default 8); opts.ignore lists { x, y, w, h } rectangles in raster pixels (the marks). Returns
 // { penMask, otherMask, highlights: [{ color, mask, area }], inkLayer, darker }.
@@ -273,10 +299,20 @@ export function inkMask(photoFlat, original, opts = {}) {
   }
   const rOpen = Math.max(1, Math.round(scale * 0.3));
   const opened = dilateMask(erodeMask(hl, w, h, rOpen), w, h, rOpen);
-  const hcc = components(opened, w, h);
+  // Pen written across a band cuts its marker into pieces (above and below a struck line, between zigzags). Dark
+  // pixels on plain paper with highlighter on both sides within 1.5 sheet units bridge the pieces into one patch (split by hue: only
+  // the marker pixels give the patch its colour); the pen itself still wins those pixels below.
+  let bridged = opened;
+  if (o.penOverHighlight !== false) {
+    const inside = between(opened, w, h, Math.max(2, Math.round(scale * 1.5)));
+    bridged = Uint8Array.from(opened);
+    for (let i = 0; i < n; i += 1) if (inside[i] && !ignore[i] && Lo[i] >= 200 && Lf[i] < o.hlLight) bridged[i] = 1;
+  }
+  const hcc = components(bridged, w, h);
   const minArea = o.hlMinMm2 * scale * scale;
   const patchColor = new Array(hcc.count + 1).fill(null);
   const patchL = new Float32Array(hcc.count + 1);
+  const patchHue = new Float32Array(hcc.count + 1);
   {
     const sum = new Float64Array((hcc.count + 1) * 4);
     for (let i = 0, k = 0; i < n; i += 1, k += 4) {
@@ -289,6 +325,7 @@ export function inkMask(photoFlat, original, opts = {}) {
       if (hcc.area[id] < minArea || !c) continue;
       const rgb = [sum[id * 4] / c, sum[id * 4 + 1] / c, sum[id * 4 + 2] / c];
       patchColor[id] = snapHighlightColor(rgb);
+      patchHue[id] = hueOf(rgb);
       if (o.debug) o.debug.push({ id, rgb: rgb.map(Math.round), color: patchColor[id], area: hcc.area[id] });
       patchL[id] = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
     }
@@ -358,7 +395,8 @@ export function inkMask(photoFlat, original, opts = {}) {
   // Neighbour restoration (Nakai 2008, step 6): where pen crosses or touches print, the subtraction removed the ink
   // over the print and the stroke breaks. Pixels the subtraction removed (dark in the photo, print in the window) come
   // back when they sit in the pen mask's closing (gaps up to about twice opts.restoreMm across), or touch the pen
-  // and, for a coloured pen, share its hue (pen over black print reads black, so a gap is not hue-tested). They take the label of the pen they join; pixels that join no pen stay out.
+  // and, for a coloured pen, share its hue (pen over black print reads black, so a gap is not hue-tested). They take
+  // the label of the pen they join; pixels that join no pen stay out.
   const restored = o.restore === false ? null : new Uint8Array(n);
   if (restored) {
     const rr = Math.max(1, Math.round(scale * o.restoreMm));
@@ -397,10 +435,45 @@ export function inkMask(photoFlat, original, opts = {}) {
     }
   }
 
+  // Pen over highlighter (Mazzei 2010, Fig. 4d), split by hue. A highlighter pixel whose hue is far from its patch's,
+  // next to pen, is the pen's fringe: it becomes pen. Then pen wins every overlap pixel in the ink layer, while the
+  // highlighter's extent runs on under it: a pen pixel with highlighter within opts.penMaxMm on both sides (left
+  // and right, or above and below) counts for the highlight mask, so a stroke written across a band does not cut it.
+  const fringe = o.penOverHighlight === false ? null : new Uint8Array(n);
+  const under = o.penOverHighlight === false ? null : new Uint8Array(n);
+  const underLabel = under ? new Int32Array(n) : null;
+  if (fringe) {
+    const nearPen = dilateMask(penMask, w, h, 2);
+    for (let i = 0; i < n; i += 1) {
+      const lab = regionLabel[i];
+      if (!nearPen[i] || penMask[i] || !hl[i] || !lab || !patchColor[lab]) continue;
+      const k = i * 4;
+      const d0 = Math.abs(hueOf([fd[k], fd[k + 1], fd[k + 2]]) - patchHue[lab]);
+      if (Math.min(d0, 360 - d0) > o.fringeHue) { fringe[i] = 1; penMask[i] = 1; }
+    }
+    const hlMask = new Uint8Array(n);
+    for (let i = 0; i < n; i += 1) if (region[i] && regionLabel[i] && patchColor[regionLabel[i]]) hlMask[i] = 1;
+    under.set(between(hlMask, w, h, Math.max(2, Math.round(o.penMaxMm * scale)), underLabel, regionLabel));
+  }
+
   const inkLayer = new Uint8ClampedArray(n * 4);
   const highlightMasks = new Map();
+  const markHighlight = (i, lab) => {
+    const name = patchColor[lab];
+    let m = highlightMasks.get(name);
+    if (!m) { m = new Uint8Array(n); highlightMasks.set(name, m); }
+    m[i] = 1;
+    return name;
+  };
   for (let i = 0, k = 0; i < n; i += 1, k += 4) {
+    if (fringe && fringe[i]) {
+      inkLayer[k] = fd[k]; inkLayer[k + 1] = fd[k + 1]; inkLayer[k + 2] = fd[k + 2]; inkLayer[k + 3] = 200;
+      if (regionLabel[i]) markHighlight(i, regionLabel[i]);
+      continue;
+    }
     if (keepInk[i]) {
+      if (under && under[i]) markHighlight(i, underLabel[i]);
+      else if (under && region[i] && regionLabel[i] && patchColor[regionLabel[i]]) markHighlight(i, regionLabel[i]);
       const id = pcc.labels[i];
       const c = coreSum[id * 5 + 4] || 1;
       if (restored && restored[i]) {
@@ -418,10 +491,7 @@ export function inkMask(photoFlat, original, opts = {}) {
     }
     const lab = regionLabel[i];
     if (!lab || !region[i] || !patchColor[lab]) continue;
-    const name = patchColor[lab];
-    let m = highlightMasks.get(name);
-    if (!m) { m = new Uint8Array(n); highlightMasks.set(name, m); }
-    m[i] = 1;
+    const name = markHighlight(i, lab);
     const ink = HIGHLIGHT_INK[name];
     inkLayer[k] = ink[0]; inkLayer[k + 1] = ink[1]; inkLayer[k + 2] = ink[2]; inkLayer[k + 3] = o.highlightAlpha;
   }
@@ -433,5 +503,5 @@ export function inkMask(photoFlat, original, opts = {}) {
     for (let i = 0; i < n; i += 1) area += mask[i];
     highlights.push({ color: name, mask, area });
   }
-  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker, restored };
+  return { penMask, otherMask, highlights, inkLayer: { width: w, height: h, data: inkLayer }, darker, restored, fringe };
 }

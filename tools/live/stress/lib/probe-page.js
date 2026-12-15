@@ -246,7 +246,7 @@
       const t0 = w.t0, rel = (x) => r1(x - t0);
       // slow frames that started inside the window
       const loaf = LOAF.filter((f) => f.st >= t0 && f.st <= tEnd);
-      const stalls = { n: loaf.length, total: r1(loaf.reduce((a, f) => a + f.d, 0)), worst: loaf.reduce((a, f) => Math.max(a, f.d), 0), list: loaf.slice().sort((a, b) => b.d - a.d).slice(0, 40).map((f) => ({ ...f, st: rel(f.st) })) };
+      const stalls = { n: loaf.length, total: r1(loaf.reduce((a, f) => a + f.d, 0)), worst: loaf.reduce((a, f) => Math.max(a, f.d), 0), list: loaf.slice().sort((a, b) => b.d - a.d).slice(0, 40).map((f) => ({ ...f, st: rel(f.st), ts: Math.round(performance.timeOrigin + f.st) })) };
       const lt = LT.filter((x) => x[0] >= t0 && x[0] <= tEnd);
       const long = { n: lt.length, total: r1(lt.reduce((a, x) => a + x[1], 0)), worst: lt.reduce((a, x) => Math.max(a, x[1]), 0) };
       const fr = w.frames.slice(1);

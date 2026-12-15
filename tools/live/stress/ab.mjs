@@ -10,6 +10,7 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { summarize, noiseFloor, verdict } from "./lib/stats.mjs";
+import { stallsWithoutPeriodic } from "./lib/periodic.mjs";
 
 const VALUE = new Set(["a", "b", "scenario", "group", "n", "label", "out", "target", "wait", "soak-min", "window"]);
 const BOOL = new Set(["aa", "dry", "force", "keep-going", "inline", "quick", "any-window"]);
@@ -72,10 +73,13 @@ async function readLines(file) {
 }
 
 // metric name -> values for one scenario's lines of one arm
-function collect(lines) {
+export function collect(lines) {
   const m = {};
   for (const l of lines) {
-    for (const name of METRICS) { const v = num(get(l, name)); if (v != null) (m[name] = m[name] || []).push(v); }
+    // stalls of periodic foreign work (another extension's timer) are left out of the stall numbers: they land in some runs only
+    const sw = stallsWithoutPeriodic(l);
+    const adj = { "stalls.total": sw && sw.total, "stalls.worst": sw && sw.worst, "stalls.n": sw && sw.n };
+    for (const name of METRICS) { const v = name in adj ? num(adj[name]) : num(get(l, name)); if (v != null) (m[name] = m[name] || []).push(v); }
     for (const [p, v] of Object.entries(leaves(get(l, "extra.metrics"), "extra.metrics"))) (m[p] = m[p] || []).push(v);
   }
   return m;
@@ -156,6 +160,9 @@ export async function ab(argv, deps = {}) {
     const bad = mine.filter((l) => `${l.group}/${l.scenario}` === sc && (l.err || l.skip));
     const A = collect(lines.filter((l) => armOf(l) === arms[0])), B = collect(lines.filter((l) => armOf(l) === arms[1]));
     log(`\n${sc}${bad.length ? `   (${bad.length} errored or skipped lines left out)` : ""}`);
+    const left = new Map();
+    for (const l of lines) { const sw = stallsWithoutPeriodic(l); for (const e of (sw && sw.left && sw.left.by) || []) { const k = `${e.owner} ${e.kind} @${e.pos}`; const x = left.get(k) || { n: 0, total: 0 }; x.n += e.n; x.total += e.total; left.set(k, x); } }
+    for (const [k, x] of left) log(`periodic foreign work left out of the stall numbers: ${k}, ${x.n} stalls, ${f1(x.total)} ms`);
     log(a.aa
       ? `| metric | ${arms[0]} n p50 [min..max] | ${arms[1]} n p50 [min..max] | delta | spread | floor |\n|---|---|---|---|---|---|`
       : `| metric | A n p50 [min..max] | B n p50 [min..max] | delta | rel % | floor | verdict |\n|---|---|---|---|---|---|---|`);

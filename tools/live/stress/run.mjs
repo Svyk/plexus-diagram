@@ -14,6 +14,7 @@ import { serveBuild } from "./lib/serve.mjs";
 import { startTrace, stopTrace } from "./lib/trace.mjs";
 import { analyseTrace } from "./lib/trace-analyse.mjs";
 import { nameScripts, attributeStalls } from "./lib/names.mjs";
+import { markPeriodic } from "./lib/periodic.mjs";
 import { DEFAULT_WINDOW, parseWindowSpec, windowVerdict, notMeasured, notMeasuredLines } from "./lib/summary.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -582,6 +583,7 @@ export async function main(argv, deps = {}) {
           await nameFor(sum);
           attributeStalls(sum, names);
           Object.assign(line, { stalls: sum.stalls, long: sum.long, frames: sum.frames, input: sum.input, content: sum.content, owner: sum.owner, plexus: sum.plexus });
+          markPeriodic(line, { names, history: lines.filter((l) => l.label === line.label && l.stalls) });
           line.ttnp = res.ttnp != null ? res.ttnp : sum.ttnp;
           line.extra = { ...(sum.marks && sum.marks.length ? { marks: sum.marks } : {}), ...(res.extra || {}) };
         } else {

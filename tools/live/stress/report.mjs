@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { median, summarize } from "./lib/stats.mjs";
 import { notMeasured } from "./lib/summary.mjs";
+import { ownersOfLine, stallsWithoutPeriodic } from "./lib/periodic.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BUDGETS_FILE = join(HERE, "budgets.json");
@@ -78,22 +79,6 @@ export function topOwners(lines, n = 2) {
   }
   rows.sort((p, q) => q[1] - p[1] || p[0].localeCompare(q[0]));
   return rows.slice(0, n);
-}
-
-// blob urls carry no name; match each url's script ms to the line's owner totals to say plexus / roam / other
-function ownersOfLine(l) {
-  const per = new Map();
-  for (const st of l.stalls?.list || []) for (const sc of st.scripts || []) per.set(sc.u, (per.get(sc.u) || 0) + (sc.d - (sc.f || 0)));
-  const map = {};
-  const used = new Set();
-  const want = [["plexus", l.owner?.plexus], ["roam", l.owner?.roam], ...Object.entries(l.owner?.other || {})];
-  for (const [u] of [...per].sort((p, q) => q[1] - p[1])) {
-    if (u && !u.startsWith("blob:")) { map[u] = u.includes("roamresearch.com") ? "roam" : u.replace(/^https?:\/\//, "").split("/")[0] || "(unknown)"; continue; }
-    const ms = per.get(u);
-    const hit = want.find(([n, v]) => !used.has(n) && num(v) != null && Math.abs(v - ms) <= 1.5);
-    if (hit) { used.add(hit[0]); map[u] = hit[0]; } else map[u] = "ext:" + String(u || "").slice(-6);
-  }
-  return map;
 }
 
 // an unnamed extension gets a new blob url on every reload: name it by what it ran instead
@@ -362,6 +347,20 @@ export function buildReport(opts = {}) {
   // 9
   const orows = [...roamOther].sort((p, q) => q[1].ms - p[1].ms).map(([o, r]) => [o, f(r.ms), r.n, [...r.sc].sort((p, q) => q[1] - p[1]).slice(0, 3).map(([n, v]) => `${n} (${f(v)})`).join(", ")]);
   out.push(`## Roam and other extensions\n\nMilliseconds inside stalls for every owner except Plexus, summed over all timed lines.\n\n${orows.length ? table(["owner", "ms inside stalls", "stalls", "top 3 scenarios (ms)"], orows) : "(none)"}`);
+
+  // 9b
+  const per = new Map();
+  for (const l of good) {
+    for (const e of stallsWithoutPeriodic(l)?.left?.by || []) {
+      const k = `${e.owner}|${e.kind}|${e.pos}`;
+      const x = per.get(k) || { owner: e.owner, kind: e.kind, pos: e.pos, n: 0, ms: 0, period: null, sc: new Map() };
+      x.n += e.n; x.ms += e.total; if (e.periodMs) x.period = e.periodMs;
+      x.sc.set(key(l), (x.sc.get(key(l)) || 0) + e.total);
+      per.set(k, x);
+    }
+  }
+  const prow = [...per.values()].sort((p, q) => q.ms - p.ms).map((x) => [x.owner, x.kind, x.pos == null ? "-" : `@${Math.round(x.pos / 1000)}k`, x.period ? `${f(x.period / 1000)} s` : "-", x.n, f(x.ms), [...x.sc].sort((p, q) => q[1] - p[1]).slice(0, 3).map(([n, v]) => `${n} (${f(v)})`).join(", ")]);
+  out.push(`## Periodic foreign work\n\nStalls whose biggest script is a timer of another owner. They stay in the rows above and are left out of the stall numbers an A/B run compares.\n\n${prow.length ? table(["owner", "timer", "position", "period", "stalls", "ms", "top 3 scenarios (ms)"], prow) : "(none)"}`);
 
   // 10
   const nl = new Map();

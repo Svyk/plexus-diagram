@@ -440,6 +440,14 @@ Daily-note inbox. The pill `Inbox (N)` appears on a board when daily-page blocks
 | `filterInbox(entries, {onBoard, skip, cap})` | Out: daily-page blocks only (`isDailyTitle`), not on the board, newest first, at most 100. |
 | `createInbox(opts)` | Out: `{sync, refresh, rows, dispose}`. First read waits for idle, again when the list opens. Place and drag add a `((uid))` card through `addStringsBeside`; the row leaves at once. |
 
+## src/model/hit-grid.js
+
+W7 H1-2. A uniform grid over item rects that `hitTest` (src/model/board.js) reads when the `hitGrid` speed flag is on and the board has 64 items or more. The result of `hitTest` is the same as the linear pass for every input.
+
+| Export | Contract |
+|---|---|
+| `gridFor(board, rects)`, `candidatesAt(grid, point)`, `setHitGridEnabled(on)`, `hitGridBuilds()`, `resetHitGrid()` (src/model/hit-grid.js) | `gridFor` returns the grid for a (board, rects) pair, built lazily and cached per `rects` object (stamp: order, items, item count, rect count), or null when the linear pass should run: the flag off, a board under 64 items, or a `rects` object that is new while the last build is under 100 ms old (a drag replaces `rects` on every move). The cell is the larger of 40 and the median card width and height; a rect over 36 cells goes to a shared list merged in at query time. `candidatesAt` gives the paint-order indices near a point; the caller applies the same two passes, type, exclusion and section bands as the linear `hitTest`. `hitGridBuilds` counts builds (tests). |
+
 ## src/model/board-rule.js
 
 `window.__plexusDiagram.rules` carries the Datalog rule `(board-member ?board ?b)`. Checked live 2026-10-11: `roamAlphaAPI.data.q` accepts a rules string as a `%` input and combines it with Roam's own rules (`refs-page`), but no call registers a rule for other callers, and Roam's docs say custom rules are not supported. So the rule is a string you pass.

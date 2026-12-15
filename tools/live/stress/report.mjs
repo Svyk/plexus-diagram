@@ -66,6 +66,20 @@ function byScenario(lines) {
 }
 const ok = (l) => !l.err && !l.skip && l.stalls;
 
+// The top non-Plexus owners of a scenario by median ms inside stalls. Rows from before owner.byName fall back to roam + owner.other.
+export function topOwners(lines, n = 2) {
+  const names = new Set();
+  const of = (l) => l.owner?.byName || { ...(num(l.owner?.roam) ? { roam: l.owner.roam } : {}), ...(l.owner?.other || {}) };
+  for (const l of lines) for (const k of Object.keys(of(l))) names.add(k);
+  const rows = [];
+  for (const k of names) {
+    const v = med(lines.map((l) => num(of(l)[k]) ?? 0));
+    if (v != null && v >= 1) rows.push([k, v]);
+  }
+  rows.sort((p, q) => q[1] - p[1] || p[0].localeCompare(q[0]));
+  return rows.slice(0, n);
+}
+
 // blob urls carry no name; match each url's script ms to the line's owner totals to say plexus / roam / other
 function ownersOfLine(l) {
   const per = new Map();
@@ -265,7 +279,7 @@ export function buildReport(opts = {}) {
       const nSkip = ls.filter((l) => l.skip).length, nFail = ls.filter((l) => !l.skip && (l.err || l.extra?.ok === false)).length;
       const nOk = ls.filter((l) => !l.skip && !l.err && l.extra?.ok !== false).length;
       const okCol = `${nOk} / ${nSkip} / ${nFail}`;
-      if (!gl.length) { rows.push([sc.split("/")[1], 0, okCol, "-", "-", "-", "-", "-", "-"]); continue; }
+      if (!gl.length) { rows.push([sc.split("/")[1], 0, okCol, "-", "-", "-", "-", "-", "-", "-"]); continue; }
       const oth = gl.map((l) => sumVals(l.owner?.other));
       rows.push([
         sc.split("/")[1], gl.length, okCol, rng(gl.map((l) => l.ttnp)),
@@ -274,9 +288,10 @@ export function buildReport(opts = {}) {
         `${f(medOf(gl, "frames.hitchPerS"))} / ${f(medOf(gl, "frames.over2"))}`,
         `${f(medOf(gl, "content.readable.p95"))} / ${f(medOf(gl, "content.live.p95"))}`,
         `${f(medOf(gl, "owner.plexus"))} / ${f(medOf(gl, "owner.roam"))} / ${f(med(oth))} / ${f(medOf(gl, "owner.render"))} / ${f(medOf(gl, "owner.unattributed"))}`,
+        topOwners(gl).map(([k, v]) => `${k} ${f(v)}`).join(", ") || "-",
       ]);
     }
-    base.push(`### ${g}\n\n${table(["scenario", "runs", "ok / skipped / failed", "time to next paint p50 (min..max) ms", "stalls per run (n / ms / worst)", "frames p95 / max (ms)", "hitch ms per s / frames over 2.5 x display", "cards readable p95 / live p95 (ms)", "ms inside stalls: Plexus / Roam / other / style+layout / unattributed"], rows)}${notes.length ? `\n\n${notes.join("\n")}` : ""}`);
+    base.push(`### ${g}\n\n${table(["scenario", "runs", "ok / skipped / failed", "time to next paint p50 (min..max) ms", "stalls per run (n / ms / worst)", "frames p95 / max (ms)", "hitch ms per s / frames over 2.5 x display", "cards readable p95 / live p95 (ms)", "ms inside stalls: Plexus / Roam / other / style+layout / unattributed", "who (top 2 outside Plexus, ms)"], rows)}${notes.length ? `\n\n${notes.join("\n")}` : ""}`);
   }
   out.push(`## Baseline\n\n${base.join("\n\n") || "(no timed lines for this label)"}`);
 

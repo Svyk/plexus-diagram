@@ -197,6 +197,20 @@ export function makeSheet(seed, opts = {}) {
     }
     pens.push({ color, width, points: pts });
   }
+  // Pen over highlighter (opts.penOverHighlight): each band gets a coloured stroke written across it, a zigzag
+  // through the band and a line struck along its middle, so ink and marker overlap.
+  if (opts.penOverHighlight) {
+    for (const hl of highlights) {
+      const color = PENS[1 + Math.floor(R() * (PENS.length - 1))];
+      const width = 0.6 + R() * 0.4;
+      const x0 = hl.x0 + 2;
+      const x1 = Math.min(hl.x1 - 2, x0 + 30);
+      const ya = hl.y0 + 0.8;
+      const yb = hl.y1 - 0.8;
+      pens.push({ color, width, points: sample((t) => ({ x: x0 + (x1 - x0) * t, y: ya + (yb - ya) * (0.5 + 0.5 * Math.sin(t * 6 * Math.PI)) }), (x1 - x0) * 3) });
+      pens.push({ color, width, points: sample((t) => ({ x: x0 + (hl.x1 - 2 - x0) * t, y: (ya + yb) / 2 + 0.2 * Math.sin(t * 7) }), hl.x1 - 2 - x0) });
+    }
+  }
   return { sheet, rects: Float32Array.from(rects), lines, figure, highlights, pens };
 }
 
@@ -480,14 +494,38 @@ export function jpegSim(img, quality = 70) {
 }
 
 // A photo of the marked-up sheet. opts: width, height (photo pixels), tiltMax (deg), jpeg (quality or 0), noise (sd),
-// light (darkest lighting factor), marks (true), codeFlip (index of one code cell drawn wrong). Returns { photo, truth: { corners, pageCorners, tilt, pxPerMm } }.
+// light (darkest lighting factor), marks (true), penOverHighlight (makeSheet: coloured pen across each band), codeFlip (index of one code cell drawn wrong), curl
+// (peak paper bend in sheet units, 0). Returns { photo, truth: { corners, pageCorners, tilt, pxPerMm } }.
 export function makePhoto(desc, opts = {}) {
   const R = rng((opts.seed ?? 1) * 104729 + 3);
   const W = opts.width || 1800;
   const H = opts.height || 2400;
   const cam = camera(desc, W, H, R, opts);
   const { w, h } = desc.sheet;
-  const corners = markCenters(desc.sheet).map((c) => cam.project(c.x, c.y));
+  // Paper curl (opts.curl, peak sheet units): the paper is not flat, so the sheet point seen where the flat page would
+  // show (X, Y) is (X, Y) + bend(X, Y). Smooth, not affine, and zero along the paper edge.
+  const curl = opts.curl || 0;
+  const cR = curl ? rng((opts.seed ?? 1) * 7919 + 11) : null;
+  const ph = curl ? [cR() * 6.283, cR() * 6.283, 0.7 + cR() * 0.6, 0.7 + cR() * 0.6] : null;
+  const bend = (X, Y) => {
+    if (!curl) return [0, 0];
+    const sx = Math.sin((Math.PI * X) / w), sy = Math.sin((Math.PI * Y) / h);
+    const env = sx * sy;
+    return [
+      curl * env * Math.sin((2 * Math.PI * Y) / h * ph[2] + ph[0]),
+      curl * env * Math.cos((2 * Math.PI * X) / w * ph[3] + ph[1]),
+    ];
+  };
+  // Where a sheet point shows on the flat page: solve q + bend(q) = c by fixed point.
+  const seen = (c) => {
+    let q = { x: c.x, y: c.y };
+    for (let k = 0; k < 8; k += 1) {
+      const [bx, by] = bend(q.x, q.y);
+      q = { x: c.x - bx, y: c.y - by };
+    }
+    return q;
+  };
+  const corners = markCenters(desc.sheet).map((c) => seen(c)).map((q) => cam.project(q.x, q.y));
   const pageCorners = [cam.project(0, 0), cam.project(w, 0), cam.project(w, h), cam.project(0, h)];
   const pxPerMm = Math.hypot(pageCorners[3].x - pageCorners[0].x, pageCorners[3].y - pageCorners[0].y) / h;
   const sR = Math.min(16, pxPerMm * 1.3);
@@ -510,8 +548,12 @@ export function makePhoto(desc, opts = {}) {
       const dx = (u + 0.5 - W / 2) / f, dy = (v + 0.5 - H / 2) / f;
       const t = nT / (n[0] * dx + n[1] * dy + n[2]);
       const Px = t * dx - T[0], Py = t * dy - T[1], Pz = t - T[2];
-      const X = rot[0] * Px + rot[3] * Py + rot[6] * Pz + w / 2;
-      const Y = rot[1] * Px + rot[4] * Py + rot[7] * Pz + h / 2;
+      let X = rot[0] * Px + rot[3] * Py + rot[6] * Pz + w / 2;
+      let Y = rot[1] * Px + rot[4] * Py + rot[7] * Pz + h / 2;
+      if (curl && X >= 0 && Y >= 0 && X < w && Y < h) {
+        const [bx, by] = bend(X, Y);
+        X += bx; Y += by;
+      }
       const k = (v * W + u) * 4;
       const nu = (u / W - 0.5) * gx + (v / H - 0.5) * gy;
       const rr = ((u / W - 0.5) ** 2 + (v / H - 0.5) ** 2) * 2;
@@ -576,6 +618,18 @@ export function maskIoU(a, b, skip) {
 }
 
 // Area F1 of highlight rectangles (sheet fractions) against the true bands, colour must match.
+// Ink-pixel precision and recall (Nakai 2008, 3.5), pixels in skip left out, as { precision, recall }.
+export function maskPR(found, truth, skip) {
+  let tp = 0, fp = 0, fn = 0;
+  for (let i = 0; i < truth.length; i += 1) {
+    if (skip && skip[i]) continue;
+    if (found[i] && truth[i]) tp += 1;
+    else if (found[i]) fp += 1;
+    else if (truth[i]) fn += 1;
+  }
+  return { precision: tp + fp ? tp / (tp + fp) : 1, recall: tp + fn ? tp / (tp + fn) : 1 };
+}
+
 export function highlightF1(rects, desc, grid = 1000) {
   const W = grid, H = Math.round((grid * desc.sheet.h) / desc.sheet.w);
   const truth = new Uint8Array(W * H);

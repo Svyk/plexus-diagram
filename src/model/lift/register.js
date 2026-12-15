@@ -257,7 +257,262 @@ export function refineRegistration(warped, original, w, h, opts = {}) {
   return { A, residual, before, ok: residual <= REGISTER_LIMIT, moved };
 }
 
+// The registration residual of a grey plane against the original's gradient image (from gradientMagnitude), with no
+// further motion: mean absolute gradient difference over mean original gradient at edge pixels.
+export function alignmentResidual(warped, originalGrad, w, h, cap = 60000) {
+  const P = gradientMagnitude(warped, w, h);
+  return residualOf(P, originalGrad, w, h, samples(originalGrad, w, h, cap), IDENTITY);
+}
+
 // The affine as a homography matrix (row-major 3 x 3).
 export function affineToH(A) {
   return [A[0], A[1], A[2], A[3], A[4], A[5], 0, 0, 1];
+}
+
+// ---- Local correction (Nakai, Iwata, Kise 2008, 3.3) ----
+// After the global affine, the paper can still bend (curl, a fold): a smooth non-affine shift of a few pixels. The
+// sheet is cut into square patches; each patch's shift is found by matching the photo's gradient image against the
+// original's at the original's edge pixels only (blank and solid areas match ambiguously), an exhaustive integer
+// search with a parabola for the sub-pixel part. Patches with too few edges take their neighbours' shift. A patch far
+// from the median of its four neighbours is an outlier and takes that median. The result is a coarse grid of shifts,
+// read bilinearly between patch centres.
+
+export const FIELD_DEFAULTS = Object.freeze({
+  patch: 0, // patch side in pixels; 0 = the long side / 14
+  search: 0, // +- search in pixels; 0 = patch / 12, at least 4
+  points: 220, // edge sample points per patch
+  minPoints: 40, // a patch with fewer edge points takes its neighbours' shift
+  outlier: 1.5, // pixels from the neighbour median that make a patch an outlier
+  disagree: 0.34, // reject when more than this share of measured patches are outliers
+});
+
+function median(xs) {
+  if (!xs.length) return 0;
+  const s = Float64Array.from(xs).sort();
+  const m = s.length >> 1;
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+// SAD of P shifted by (tx, ty) against O at the given points, integer shifts.
+function patchCost(P, O, w, h, xs, ys, tx, ty) {
+  let cost = 0;
+  for (let k = 0; k < xs.length; k += 1) {
+    const x = xs[k];
+    const y = ys[k];
+    const xi = x + tx;
+    const yi = y + ty;
+    const p = xi < 0 || yi < 0 || xi >= w || yi >= h ? 0 : P[yi * w + xi];
+    // Clipped so handwriting (a large difference) cannot pull the match.
+    const d = Math.abs(p - O[y * w + x]);
+    cost += d < 3 ? d : 3;
+  }
+  return cost;
+}
+
+const parabola = (a, b, c) => {
+  const den = a - 2 * b + c;
+  return den > 1e-9 ? Math.max(-0.5, Math.min(0.5, (a - c) / (2 * den))) : 0;
+};
+
+// Shift field between `warped` and `original` (grey planes, w x h, already globally registered).
+// Returns { gw, gh, patch, dx, dy, measured, outliers, share, ok, spread, resid } where dx/dy (Float32Array gw*gh) are
+// patch-centre shifts in pixels (original pixel (x, y) matches warped (x + dx, y + dy)), measured says which patches
+// had enough edges, outliers which were repaired, share the outlier share of measured patches, ok share <= disagree,
+// spread the largest shift and resid (per patch) how far the raw shift sat from the repaired, smoothed field.
+export function localField(warped, original, w, h, opts = {}) {
+  const o = { ...FIELD_DEFAULTS, ...opts };
+  const patch = o.patch || Math.max(48, Math.round(Math.max(w, h) / 14));
+  const search = o.search || Math.max(4, Math.round(patch / 24));
+  const gw = Math.max(1, Math.round(w / patch));
+  const gh = Math.max(1, Math.round(h / patch));
+  const P = gradientMagnitude(warped, w, h);
+  const O = o.originalGrad || gradientMagnitude(original, w, h);
+  const D = o.lk !== 0 ? derivatives(P, w, h) : null;
+  const n = gw * gh;
+  const dx = new Float32Array(n);
+  const dy = new Float32Array(n);
+  const measured = new Uint8Array(n);
+  const xsBuf = new Int32Array(o.points);
+  const ysBuf = new Int32Array(o.points);
+  for (let gy = 0; gy < gh; gy += 1) for (let gx = 0; gx < gw; gx += 1) {
+    const x0 = Math.max(search, Math.floor((gx * w) / gw));
+    const x1 = Math.min(w - search, Math.floor(((gx + 1) * w) / gw));
+    const y0 = Math.max(search, Math.floor((gy * h) / gh));
+    const y1 = Math.min(h - search, Math.floor(((gy + 1) * h) / gh));
+    let count = 0;
+    for (let y = y0; y < y1; y += 1) for (let x = x0; x < x1; x += 1) if (O[y * w + x] > 2) count += 1;
+    if (count < o.minPoints) continue;
+    const stride = Math.max(1, Math.ceil(Math.sqrt(count / o.points)));
+    let m = 0;
+    for (let y = y0; y < y1 && m < o.points; y += stride) for (let x = x0; x < x1 && m < o.points; x += stride) {
+      if (O[y * w + x] > 2) { xsBuf[m] = x; ysBuf[m] = y; m += 1; }
+    }
+    if (m < o.minPoints) continue;
+    const xs = xsBuf.subarray(0, m);
+    const ys = ysBuf.subarray(0, m);
+    const side = 2 * search + 1;
+    const costs = new Float64Array(side * side);
+    let best = 0;
+    for (let ty = -search; ty <= search; ty += 1) for (let tx = -search; tx <= search; tx += 1) {
+      const k = (ty + search) * side + tx + search;
+      costs[k] = patchCost(P, O, w, h, xs, ys, tx, ty);
+      if (costs[k] < costs[best]) best = k;
+    }
+    const bx = (best % side) - search;
+    const by = Math.floor(best / side) - search;
+    // A best shift on the search border is not a minimum: leave the patch unmeasured.
+    if (Math.abs(bx) === search || Math.abs(by) === search) continue;
+    const c = costs[best];
+    let ux = bx + parabola(costs[best - 1], c, costs[best + 1]);
+    let uy = by + parabola(costs[best - side], c, costs[best + side]);
+    // Sub-pixel: a few Huber-weighted Lucas-Kanade steps for the patch translation.
+    if (o.lk !== 0) {
+      for (let it = 0; it < (o.lk || 3); it += 1) {
+        let a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
+        for (let k = 0; k < m; k += 1) {
+          const x = xs[k] + 0.5;
+          const y = ys[k] + 0.5;
+          const r = samplePlane(P, w, h, x + ux, y + uy) - O[ys[k] * w + xs[k]];
+          const wt = Math.abs(r) <= 1 ? 1 : 1 / Math.abs(r);
+          const jx = samplePlane(D.gx, w, h, x + ux, y + uy);
+          const jy = samplePlane(D.gy, w, h, x + ux, y + uy);
+          a11 += wt * jx * jx; a12 += wt * jx * jy; a22 += wt * jy * jy;
+          b1 += wt * jx * r; b2 += wt * jy * r;
+        }
+        const det = a11 * a22 - a12 * a12;
+        if (!(det > 1e-9)) break;
+        const sx = -(a22 * b1 - a12 * b2) / det;
+        const sy = -(a11 * b2 - a12 * b1) / det;
+        if (!(Math.abs(sx) < 1.5 && Math.abs(sy) < 1.5)) break;
+        ux += sx;
+        uy += sy;
+        if (Math.hypot(sx, sy) < 0.02) break;
+      }
+    }
+    const i = gy * gw + gx;
+    dx[i] = ux;
+    dy[i] = uy;
+    measured[i] = 1;
+  }
+  const neighbours = (arr, ok, i) => {
+    const gx = i % gw;
+    const gy = (i / gw) | 0;
+    const out = [];
+    if (gx > 0 && ok[i - 1]) out.push(arr[i - 1]);
+    if (gx < gw - 1 && ok[i + 1]) out.push(arr[i + 1]);
+    if (gy > 0 && ok[i - gw]) out.push(arr[i - gw]);
+    if (gy < gh - 1 && ok[i + gw]) out.push(arr[i + gw]);
+    return out;
+  };
+  // Outliers: far from the median of their measured neighbours.
+  const outliers = new Uint8Array(n);
+  let measuredCount = 0;
+  let outlierCount = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (!measured[i]) continue;
+    measuredCount += 1;
+    const nx = neighbours(dx, measured, i);
+    if (nx.length < 2) continue;
+    const mx = median(nx);
+    const my = median(neighbours(dy, measured, i));
+    if (Math.hypot(dx[i] - mx, dy[i] - my) > o.outlier) { outliers[i] = 1; outlierCount += 1; }
+  }
+  const good = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) good[i] = measured[i] && !outliers[i] ? 1 : 0;
+  const rawX = Float32Array.from(dx);
+  const rawY = Float32Array.from(dy);
+  // Repair outliers with the median of good neighbours; then fill unmeasured patches outward, ring by ring.
+  for (let i = 0; i < n; i += 1) {
+    if (!outliers[i]) continue;
+    const nx = neighbours(dx, good, i);
+    if (nx.length) { dx[i] = median(nx); dy[i] = median(neighbours(dy, good, i)); }
+  }
+  const known = Uint8Array.from(measured);
+  let goodCount = 0;
+  for (let i = 0; i < n; i += 1) goodCount += good[i];
+  if (!goodCount) known.fill(0);
+  let mxAll = 0;
+  let myAll = 0;
+  {
+    const gxs = [];
+    const gys = [];
+    for (let i = 0; i < n; i += 1) if (good[i]) { gxs.push(dx[i]); gys.push(dy[i]); }
+    mxAll = median(gxs);
+    myAll = median(gys);
+  }
+  for (let pass = 0; pass < gw + gh; pass += 1) {
+    const add = [];
+    for (let i = 0; i < n; i += 1) {
+      if (known[i]) continue;
+      const nx = neighbours(dx, known, i);
+      if (nx.length) add.push([i, nx.reduce((s, v) => s + v, 0) / nx.length, neighbours(dy, known, i).reduce((s, v) => s + v, 0) / nx.length]);
+    }
+    if (!add.length) break;
+    for (const [i, x, y] of add) { dx[i] = x; dy[i] = y; known[i] = 1; }
+  }
+  for (let i = 0; i < n; i += 1) if (!known[i]) { dx[i] = mxAll; dy[i] = myAll; }
+  // Light smoothing (3 x 3 mean, measured patches weigh double) so the field is smooth between patches.
+  const smooth = (arr) => {
+    const out = new Float32Array(n);
+    for (let gy = 0; gy < gh; gy += 1) for (let gx = 0; gx < gw; gx += 1) {
+      let s = 0;
+      let wsum = 0;
+      for (let yy = Math.max(0, gy - 1); yy <= Math.min(gh - 1, gy + 1); yy += 1) {
+        for (let xx = Math.max(0, gx - 1); xx <= Math.min(gw - 1, gx + 1); xx += 1) {
+          const j = yy * gw + xx;
+          const wt = (good[j] ? 2 : 1) * (xx === gx && yy === gy ? 2 : 1);
+          s += wt * arr[j];
+          wsum += wt;
+        }
+      }
+      out[gy * gw + gx] = s / wsum;
+    }
+    return out;
+  };
+  const sx = o.smooth === false ? Float32Array.from(dx) : smooth(dx);
+  const sy = o.smooth === false ? Float32Array.from(dy) : smooth(dy);
+  const resid = new Float32Array(n);
+  let spread = 0;
+  for (let i = 0; i < n; i += 1) {
+    resid[i] = measured[i] && !outliers[i] ? Math.hypot(rawX[i] - sx[i], rawY[i] - sy[i]) : 0;
+    spread = Math.max(spread, Math.hypot(sx[i], sy[i]));
+  }
+  const share = measuredCount ? outlierCount / measuredCount : 0;
+  return { gw, gh, patch, w, h, dx: sx, dy: sy, measured, outliers, share, ok: share <= o.disagree || measuredCount < 4, measuredCount, spread, resid };
+}
+
+// The field's shift at pixel centre (x, y), bilinear between patch centres, clamped at the border.
+export function fieldAt(field, x, y) {
+  const { gw, gh, w, h, dx, dy } = field;
+  const fx = Math.max(0, Math.min(gw - 1, (x * gw) / w - 0.5));
+  const fy = Math.max(0, Math.min(gh - 1, (y * gh) / h - 0.5));
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const x1 = Math.min(gw - 1, x0 + 1);
+  const y1 = Math.min(gh - 1, y0 + 1);
+  const ax = fx - x0;
+  const ay = fy - y0;
+  const i00 = y0 * gw + x0, i10 = y0 * gw + x1, i01 = y1 * gw + x0, i11 = y1 * gw + x1;
+  return {
+    x: (dx[i00] * (1 - ax) + dx[i10] * ax) * (1 - ay) + (dx[i01] * (1 - ax) + dx[i11] * ax) * ay,
+    y: (dy[i00] * (1 - ax) + dy[i10] * ax) * (1 - ay) + (dy[i01] * (1 - ax) + dy[i11] * ax) * ay,
+  };
+}
+
+// Fills dxRow / dyRow with the field's shifts along pixel row y (the row form of fieldAt, for warp's rowShift).
+export function fieldRow(field, y, dxRow, dyRow) {
+  const { gw, gh, w, h, dx, dy } = field;
+  const fy = Math.max(0, Math.min(gh - 1, ((y + 0.5) * gh) / h - 0.5));
+  const y0 = Math.floor(fy);
+  const y1 = Math.min(gh - 1, y0 + 1);
+  const ay = fy - y0;
+  for (let x = 0; x < dxRow.length; x += 1) {
+    const fx = Math.max(0, Math.min(gw - 1, ((x + 0.5) * gw) / w - 0.5));
+    const x0 = Math.floor(fx);
+    const x1 = Math.min(gw - 1, x0 + 1);
+    const ax = fx - x0;
+    const i00 = y0 * gw + x0, i10 = y0 * gw + x1, i01 = y1 * gw + x0, i11 = y1 * gw + x1;
+    dxRow[x] = (dx[i00] * (1 - ax) + dx[i10] * ax) * (1 - ay) + (dx[i01] * (1 - ax) + dx[i11] * ax) * ay;
+    dyRow[x] = (dy[i00] * (1 - ax) + dy[i10] * ax) * (1 - ay) + (dy[i01] * (1 - ax) + dy[i11] * ax) * ay;
+  }
 }

@@ -947,12 +947,17 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
       },
     },
   });
+  // A card's content mounts in a later idle slice: tick and flush (bounded) until its picture is there.
+  const imgOf = async (text) => {
+    for (let k = 0; k < 40 && !imgsByText.has(text); k += 1) { await tick(5); await f.flush(); }
+    return imgsByText.get(text);
+  };
   try {
     await f.flush();
     fake.clearLog();
 
     // Pre-existing unsized lone-picture card loads: zero writes.
-    const oldImg = imgsByText.get("![](https://files.test/old-existing.png)");
+    const oldImg = await imgOf("![](https://files.test/old-existing.png)");
     assert.ok(oldImg);
     oldImg.naturalWidth = 400;
     oldImg.naturalHeight = 600;
@@ -967,7 +972,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     assert.equal(fake.props(tallUid).plexus.h, undefined);
     fake.clearLog();
 
-    const tallImg = imgsByText.get("![](https://files.test/tall-unindexed.png)");
+    const tallImg = await imgOf("![](https://files.test/tall-unindexed.png)");
     assert.ok(tallImg);
     tallImg.naturalWidth = 1170;
     tallImg.naturalHeight = 2532;
@@ -994,7 +999,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     await session.commitMove([movedUid], 40, 10);
     await f.flush();
     fake.clearLog();
-    const movedImg = imgsByText.get("![](https://files.test/wide-moved.png)");
+    const movedImg = await imgOf("![](https://files.test/wide-moved.png)");
     assert.ok(movedImg);
     movedImg.naturalWidth = 800;
     movedImg.naturalHeight = 400;
@@ -1008,7 +1013,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     await session.commitRects([{ uid: resizedUid, x: 320, y: 240, w: 340, h: 200 }]);
     await f.flush();
     fake.clearLog();
-    const resizedImg = imgsByText.get("![](https://files.test/resized.png)");
+    const resizedImg = await imgOf("![](https://files.test/resized.png)");
     assert.ok(resizedImg);
     resizedImg.naturalWidth = 400;
     resizedImg.naturalHeight = 600;
@@ -1022,7 +1027,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     const [explicitUid] = await session.addRefCards([{ string: "((srcExpl01))", x: 640, y: 240, w: 280, h: 160 }]);
     await f.flush();
     fake.clearLog();
-    const explicitImg = imgsByText.get("![](https://files.test/explicit.png)");
+    const explicitImg = await imgOf("![](https://files.test/explicit.png)");
     assert.ok(explicitImg);
     explicitImg.naturalWidth = 400;
     explicitImg.naturalHeight = 600;
@@ -1033,6 +1038,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     // Image loading while the user is dragging does not write during the drag, then fits once the gesture ends.
     const [dragUid] = await session.addRefCards([{ string: "((srcDrag01))", x: 0, y: 500 }]);
     await f.flush();
+    await imgOf("![](https://files.test/drag-deferred.png)");
     fake.clearLog();
     // Start a canvas pan gesture (pointerdown on empty canvas).
     f.stub.dispatch(f.root, "pointerdown", { button: 0, pointerId: 1, clientX: 700, clientY: 500 });
@@ -1238,6 +1244,9 @@ test("WO-10b #4: small pictures use their own width (floor 120) across panel add
     assert.equal(session.board.items.get(autoUid).w, 120);
     assert.equal(session.board.items.get(autoUid).h, 166);
 
+    // The fit lands in a later task: wait for its result (bounded) instead of a fixed 10 ms.
+    const until = async (cond) => { for (let k = 0; k < 100 && !cond(); k += 1) await tick(5); };
+
     // 2. Fit height on an un-resized 280x387 small-icon card shrinks it to 120x166.
     const triggerFit = (uid) => {
       const shell = g.root.querySelector(`[data-uid="${uid}"]`);
@@ -1247,13 +1256,13 @@ test("WO-10b #4: small pictures use their own width (floor 120) across panel add
       row.click();
     };
     triggerFit("unresIcon");
-    await tick(10);
+    await until(() => session.board.items.get("unresIcon").h === 166);
     assert.equal(session.board.items.get("unresIcon").w, 120);
     assert.equal(session.board.items.get("unresIcon").h, 166);
 
     // 3. Fit height on a card already at a user width (220) keeps width 220 and fits height to 304.
     triggerFit("resIcon22");
-    await tick(10);
+    await until(() => session.board.items.get("resIcon22").h === Math.round(218 * (140 / 101) + 2));
     assert.equal(session.board.items.get("resIcon22").w, 220);
     assert.equal(session.board.items.get("resIcon22").h, Math.round(218 * (140 / 101) + 2));
 
@@ -1261,7 +1270,7 @@ test("WO-10b #4: small pictures use their own width (floor 120) across panel add
     await session.commitRects([{ uid: "resIcon28", x: 600, y: 0, w: 280, h: 166 }]);
     await g.flush();
     triggerFit("resIcon28");
-    await tick(10);
+    await until(() => session.board.items.get("resIcon28").h === Math.round(278 * (140 / 101) + 2));
     assert.equal(session.board.items.get("resIcon28").w, 280);
     assert.equal(session.board.items.get("resIcon28").h, Math.round(278 * (140 / 101) + 2));
   } finally {

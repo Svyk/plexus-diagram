@@ -11,12 +11,14 @@ import { deskTargetOf } from "../model/desk.js";
 import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
+import { frameSliceMs } from "../frame-clock.js";
 import { createLibraryPreview } from "../host/library-preview.js";
 import { createPlexusLibrary } from "../host/roam-plexus.js";
 import { addedToast, belowHeader, clearLanding, dropOutcome, gridLayout, landing, layoutBounds, LIB_GHOST_MAX_PX, stackCount } from "../model/library-drop.js";
 import { createHitShield } from "./hit-shield.js";
 import { buildEdgeEndpoints } from "./edge-endpoints.js";
 import { createGestureUnderlay } from "./gesture-underlay.js";
+import { createQuietAnims } from "./quiet-anims.js";
 import { sharedTaskProbe } from "../long-tasks.js";
 import { createInputProfile } from "../input-profile.js";
 import { BOARD_PATTERNS, BOARD_TONES, DEFAULT_BOARD_CARD, DEFAULT_SIZES, LANE_SIZE, PAGE_CARD, PALETTE, STICKY_COLOR, STICKY_SIZE, UNTITLED_BOARD, classifyString, dailyPageTitle, hexColor, isUntitledBoard, parseLoneImage, readPlexus, plainText, setPlainTextCache } from "../model/schema.js";
@@ -46,6 +48,7 @@ import {
   registerPilesTarget,
 } from "../model/piles.js";
 import { openPilesOverlay, openPilesPicker } from "./piles-overlay.js";
+import { setHitGridEnabled } from "../model/hit-grid.js";
 import { boundsOf, buildBoard, connectedUids, containerAt, descendantsOf, displayRects, edgeAnchor, edgeAnchorLookup, edgesTouching, hitTest, sameColorUids, sectionAllUids, sectionFitClearPlan, sectionFitPlan, sectionNoteUid, sidebarOutlineUids, worldRects } from "../model/board.js";
 import { trailBadges, trailPoints } from "../model/trails.js";
 import { landmarkDots, landmarkUids, walkStops } from "../model/landmarks.js";
@@ -1198,6 +1201,7 @@ function buildBoardView(onFail, {
   onFirstPaint = null,
   onSettled = null,
   sidebarDrag = null,
+  speedLedger = null, // W7 Q1-2: the gesture ledger (src/speed-ledger.js); fed only with the speed flag slowLog on
   createImageBitmap: createBitmap = null,
   // R6 M1-a: the Add menu's Shape gallery. Pass null to list the shapes as rows.
   shapeGallery = (o) => createShapeGallery({ doc: globalThis.document, ...o }),
@@ -1550,6 +1554,11 @@ function buildBoardView(onFail, {
   let disposing = false;
   let released = false;
   let gesturing = false;
+  let quiet = null; // W7 Q1 (quietAnims): endless animations that cannot be seen are paused (src/view/quiet-anims.js)
+  let gestureHeld = false;
+  let gestureLive = false;
+  let zoomAnimLive = false;
+  let ledgerKind = ""; // the ledger gesture this view opened
   let isFullscreen = false;
   let pointerInside = Boolean(mountEl?.matches?.(":hover"));
   let suppressClick = false;
@@ -2208,6 +2217,7 @@ function buildBoardView(onFail, {
   // Assigned with the sweep below; entering an edit drops a shield a sweep left up over the field.
   let dropSweepShield = () => {};
   let syncRowPortAtPointer = () => {};
+  try { setHitGridEnabled(notedSpeedFlags().hitGrid !== false); } catch { /* flags */ }
   let openPinFromChip = () => false;
   let notePdfMeta = () => "";
   // The first-page identity's title for a PDF url, from the identity cache ("" until it is loaded and known).
@@ -4152,7 +4162,32 @@ function buildBoardView(onFail, {
     const item = cardUid ? board()?.items.get(cardUid) : null;
     return item?.kind === "pdf" ? pdfBlockUid(item) : (cardUid || "");
   };
-  const coverUrlOf = (item) => coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+  // W7 Z1-1 (speed flag coverKeyMemo): a PDF card that points at another block read that block's string from Roam
+  // (a pull) for its cover key on every canvas paint, cover warm and sharp-cover pass: 343 ms of Roam pull in a
+  // rail-zoom run on the stress board. The key is kept per card while the board object and the card's own string
+  // are the same (a data change rebuilds the board), and at most COVER_ROWS_TTL_MS, like coverRowsIndex.
+  const coverKeyMemo = new Map();
+  const coverKeyStats = { reads: 0, hits: 0, flagReads: 0 };
+  // F1b-1: a loop reads the flag once at its top and hands it to coverUrlOf / canvasCoverOf; a lone call reads it itself.
+  const coverKeyMemoOn = () => { coverKeyStats.flagReads += 1; try { return notedSpeedFlags().coverKeyMemo !== false; } catch { return false; } };
+  const coverUrlOf = (item, memoOn) => {
+    if (!item) return coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    if (!(memoOn === undefined ? coverKeyMemoOn() : memoOn)) return coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    const current = board();
+    const at = Date.now();
+    const memo = typeof item.uid === "string" ? coverKeyMemo.get(item.uid) : null;
+    if (memo && memo.board === current && memo.string === item.string && memo.target === (item.target?.uid || "") && Math.abs(at - memo.at) < COVER_ROWS_TTL_MS) {
+      coverKeyStats.hits += 1;
+      return memo.key;
+    }
+    coverKeyStats.reads += 1;
+    const key = coverKey(pdfMacroUrl(pdfSourceOfItem(item)));
+    if (typeof item.uid === "string") {
+      if (memo?.board !== current && coverKeyMemo.size > 4096) coverKeyMemo.clear();
+      coverKeyMemo.set(item.uid, { board: current, string: item.string, target: item.target?.uid || "", at, key });
+    }
+    return key;
+  };
   const wholePage = (value) => {
     const n = Number(value);
     return Number.isInteger(n) && n >= 1 ? n : null;
@@ -4234,8 +4269,9 @@ function buildBoardView(onFail, {
   const uidForCoverUrl = (url) => {
     const key = coverKey(url);
     if (!key) return "";
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
-      if (item?.kind === "pdf" && coverUrlOf(item) === key) return item.uid;
+      if (item?.kind === "pdf" && coverUrlOf(item, memoOn) === key) return item.uid;
     }
     return "";
   };
@@ -4280,8 +4316,9 @@ function buildBoardView(onFail, {
   const takeCoverUids = (urls) => {
     const uids = [];
     const cull = coverCullOn();
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
-      if (item?.kind !== "pdf" || !urls?.has(coverUrlOf(item))) continue;
+      if (item?.kind !== "pdf" || !urls?.has(coverUrlOf(item, memoOn))) continue;
       if (cull && !coverBodyOnScreen(item)) continue;
       uids.push(item.uid);
     }
@@ -4366,12 +4403,14 @@ function buildBoardView(onFail, {
   const CANVAS_COVERS_MAX = 320;
   const PUBLIC_COVER_URL = /^https?:\/\//i;
   const ENC_COVER_URL = /\.enc(?:[?#]|$)/i;
-  const canvasCoverOf = (item) => {
+  const canvasCoverOf = (item, memoOn) => {
     if (!item || (item.kind !== "pdf" && item.kind !== "image")) return null;
     try { if (notedSpeedFlags().canvasCovers === false) return null; } catch { return null; }
     let src = null;
     if (item.kind === "pdf") {
-      const key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
+      let key = "";
+      const memo = memoOn === undefined ? coverKeyMemoOn() : memoOn;
+      if (memo) { try { key = coverUrlOf(item, true); } catch { key = ""; } } else key = coverKey(pdfMacroUrl(pdfSourceOf(item)));
       if (!key) return null;
       const face = coverFaces.get(key);
       // A card never built (overview canvas) asks the cover store once; the load redraws the canvas.
@@ -4436,9 +4475,10 @@ function buildBoardView(onFail, {
     const zoom = Number(vp?.zoom) > 0 ? Number(vp.zoom) : 1;
     const view = size.width ? visibleWorldRect(vp, size, 0) : null;
     const cards = [];
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
       if (!item || item.kind !== "pdf") continue;
-      const url = coverUrlOf(item);
+      const url = coverUrlOf(item, memoOn);
       if (!url || !firstPageAllowed(url)) continue;
       const rect = rects().get(item.uid);
       if (!rect) continue;
@@ -4601,9 +4641,10 @@ function buildBoardView(onFail, {
     const r = rects();
     const now = Date.now();
     let pending = 0;
+    const memoOn = coverKeyMemoOn();
     for (const item of board()?.items.values() || []) {
       if (item?.kind !== "pdf") continue;
-      const url = coverUrlOf(item);
+      const url = coverUrlOf(item, memoOn);
       const blockUid = pdfBlockUid(item);
       if (!url || !blockUid) continue;
       const rect = r.get(item.uid);
@@ -5225,7 +5266,7 @@ function buildBoardView(onFail, {
 
   const schedule = () => {
     if (disposed || suspended || frameHandle) return;
-    frameHandle = timers.frame(() => { frameHandle = null; renderFrame(); }, "render");
+    frameHandle = timers.frame((t) => { frameHandle = null; if (gestureHeld || ledgerKind) gestureFrame(t); renderFrame(); }, "render");
   };
   // RF-4: the hover toolbar waits HOVER_GRACE ms before it hides or switches to another card, so the pointer can
   // travel from the card to the bar. Declared here because setViewport (pan/zoom) hides it at once.
@@ -5254,6 +5295,8 @@ function buildBoardView(onFail, {
   let settleFrame = null;
   let settleLive = false;
   let settleYield = false;
+  // W7 Z1-3: the settle's animation-frame parts (applyLod .. settleAttach) are still running.
+  let settleFramesLive = false;
   // A settle that fired during a gesture is not done. A quiet click does not start one, but it does not drop this one.
   let settleOwed = false;
   let gestureSnap = "";
@@ -5265,6 +5308,7 @@ function buildBoardView(onFail, {
     const stopFrame = settleFrame;
     settleFrame = null;
     settleLive = false;
+    settleFramesLive = false;
     try { stop?.(); } catch { /* gone */ }
     try { stopFrame?.(); } catch { /* gone */ }
   };
@@ -5315,7 +5359,7 @@ function buildBoardView(onFail, {
   };
   const clearZoomAnim = () => {
     if (zoomOff) { zoomOff(); zoomOff = null; }
-    setRootFlag("zooming", false);
+    setZooming(false);
     dropZoomLayer();
   };
   const armZoomAnim = () => {
@@ -5323,11 +5367,11 @@ function buildBoardView(onFail, {
     if (zoomOff) { zoomOff(); zoomOff = null; }
     // E3: never start a zoom transition while first-open or settle slices are still attaching on the main thread.
     if (ms <= 0 || edgeSlicing || slicing || queuedOverview()) {
-      setRootFlag("zooming", false);
+      setZooming(false);
       dropZoomLayer();
       return;
     }
-    setRootFlag("zooming", true);
+    setZooming(true);
     zoomLayerWait?.();
     zoomLayerWait = null;
     if (!zoomLayer) {
@@ -5337,7 +5381,7 @@ function buildBoardView(onFail, {
     zoomOff = timers.later(() => {
       zoomOff = null;
       if (disposed) return;
-      setRootFlag("zooming", false);
+      setZooming(false);
       releaseZoomLayerSoon();
     }, ms);
   };
@@ -5455,6 +5499,7 @@ function buildBoardView(onFail, {
     paintInvZoom();
     // A tier held through a big-board gesture flips here, with what the frame-time flip does besides painting.
     if (tier !== was) {
+      quiet?.sweepSoon();
       pdfFlip?.setLod?.(tier);
       // WS10: the dock only changes on the overview tier (chrome.css hides its buttons there), so a detail/map flip
       // does not lay it out again.
@@ -5735,6 +5780,70 @@ function buildBoardView(onFail, {
     edgesR.endDrag(b ? { board: b, rects: paintRects(), zoom: vp.zoom } : null);
   };
   const bgHoldKey = {};
+  // W7 Q1 (quietAnims): the board's endless CSS animations (another extension's task checkbox spins) that cannot be
+  // seen stop ticking. Busy: a gesture or wheel burst, an armed zoom animation, a settle (its timer or its parts).
+  // The box is read fresh at the sweep (an idle slot, layout clean): the cached rootRect goes stale when the Roam page
+  // scrolls under the board, and a stale box would keep a seen checkbox frozen.
+  if (notedSpeedFlags().quietAnims !== false) quiet = createQuietAnims({ root, win, boardRect: () => root.getBoundingClientRect(), isBusy: () => gesturing || wheelLayer || Boolean(zoomOff) || Boolean(settleTimer) || settleLive, schedule: (fn) => timers.bgIdle(fn, "quiet-anims") });
+  // W7 Q1-2: the gesture ledger gets the view's own gestures (KINDS words; resize, marquee and the rest have none).
+  const ledgerOn = () => { try { return Boolean(speedLedger) && notedSpeedFlags().slowLog !== false; } catch { return false; } };
+  const RAIL_STEP = "rail zoom step";
+  const gestureLedgerKind = () => {
+    if (wheelLayer && !gesturing) return zoomWheel ? "wheel or pinch zoom" : "wheel pan";
+    if (zoomGesture) return "wheel or pinch zoom";
+    let k = null;
+    try { k = ctl.gestureKind?.(); } catch { k = null; }
+    return k === "pan" ? "pan drag" : k === "pinch" ? "wheel or pinch zoom" : k === "move" ? "card drag" : "";
+  };
+  function ledgerBegin(kind) {
+    if (!kind || kind === ledgerKind || !ledgerOn()) return;
+    ledgerKind = kind;
+    try { speedLedger.begin(kind, "view"); } catch { /* ledger */ }
+  }
+  function ledgerEnd(kind = "") {
+    if (!ledgerKind || (kind && kind !== ledgerKind)) return;
+    ledgerKind = "";
+    try { speedLedger?.end?.("view"); } catch { /* ledger */ }
+  }
+  // The background hold opening is a gesture's start: pause them all and open its ledger gesture. A pointer gesture
+  // holds from its pointerdown, so it starts when it first moves (a click hushes nothing and books nothing); a wheel
+  // burst at once. The hold's close asks a sweep only when the gesture went live (a click that never moved hushed nothing).
+  function syncGestureHold(on) {
+    if (on !== gestureHeld) {
+      gestureHeld = on;
+      if (!on) {
+        const wasLive = gestureLive;
+        gestureLive = false;
+        if (ledgerKind !== RAIL_STEP) ledgerEnd();
+        if (wasLive) quiet?.sweepSoon();
+        return;
+      }
+    } else if (!on) return;
+    if (!gestureLive) {
+      let moved = wheelLayer || zoomGesture;
+      if (!moved) { try { moved = Boolean(ctl.gestureMoved?.()); } catch { moved = false; } }
+      if (!moved) return;
+      gestureLive = true;
+      quiet?.hush();
+    }
+    ledgerBegin(gestureLedgerKind());
+  }
+  // The view's render frame while a gesture is open: a held pointer gesture that moved starts; the ledger books it.
+  function gestureFrame(t) {
+    if (gestureHeld && !gestureLive) syncGestureHold(true);
+    if (ledgerKind) { try { speedLedger.frame(t); } catch { /* ledger */ } }
+  }
+  // The zoom animation (rail buttons, Fit) arming and clearing, with the root's zooming flag.
+  function setZooming(on) {
+    setRootFlag("zooming", on);
+    if (on === zoomAnimLive) return;
+    zoomAnimLive = on;
+    if (on) { quiet?.hush(); ledgerBegin(RAIL_STEP); }
+    else { quiet?.sweepSoon(); ledgerEnd(RAIL_STEP); }
+  }
+  // A card's own scroller can bring a paused checkbox into view without a settle.
+  let quietScroll = null;
+  if (quiet) listen(root, "scroll", () => { quietScroll?.(); quietScroll = timers.later(() => { quietScroll = null; quiet?.sweepSoon(); }, 300); }, { capture: true, passive: true });
   const gestureJobsOn = () => {
     try { return notedSpeedFlags().gestureJobs !== false; } catch { return true; }
   };
@@ -5750,11 +5859,35 @@ function buildBoardView(onFail, {
     try { itemsR.holdShells?.(hold); } catch { /* renderer */ }
     // E5: no background slice while a gesture or a wheel burst is open; the quiet after it starts at its settle.
     try { sharedBgBudget().hold(bgHoldKey, !disposed && !suspended && (gesturing || wheelLayer)); } catch { /* budget */ }
+    syncGestureHold(!disposed && !suspended && (gesturing || wheelLayer));
   };
   // "burst": every unattached item and edge (showUnderlay); "cover": only the overview-fast queue.
   let underlayKind = "";
   // The tier the boxes were drawn for: a burst canvas kept through a settle that flipped the tier is drawn again.
   let underlayTier = "";
+  // W7 Z1-5 (wheelNoAlloc): the burst underlay's box for each card and the [from, to] pair for each edge are kept per
+  // board and updated in place, so a burst redraw (each time the camera leaves the drawn window) builds no new object
+  // per card and edge. Off, every redraw built them all again (stress board: ~6,400 objects a redraw).
+  const burstEntries = new Map();
+  const burstPairs = new Map();
+  let burstBoard = null;
+  const wheelNoAllocOn = () => { try { return notedSpeedFlags().wheelNoAlloc !== false; } catch { return false; } };
+  const burstEntry = (item, rect, memoOn) => {
+    let entry = burstEntries.get(item.uid);
+    if (!entry) { entry = { uid: item.uid, rect, color: "", title: "", cover: "", coverFit: "cover" }; burstEntries.set(item.uid, entry); }
+    entry.rect = rect;
+    entry.color = item.color || "";
+    entry.title = item.title || "";
+    entry.cover = canvasCoverOf(item, memoOn);
+    entry.coverFit = item.kind === "image" ? "contain" : "cover";
+    const shape = item.type === "text" && item.shape ? item.shape : undefined;
+    if (shape !== undefined || "shape" in entry) entry.shape = shape;
+    if (item.mind && item.mindLayout) {
+      const m = entry.mind;
+      if (!m || m.layout !== item.mindLayout || m.dx !== item.mindDx || m.dy !== item.mindDy) entry.mind = { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy };
+    } else if ("mind" in entry) entry.mind = undefined;
+    return entry;
+  };
   const showUnderlay = () => {
     // C2: the overview canvas is the underlay already. A pan or a zoom burst does not redraw it (unless it no longer
     // covers the view sharply, E2-1).
@@ -5768,17 +5901,26 @@ function buildBoardView(onFail, {
     if (!b) return;
     const r = paintRects();
     const items = [];
+    const keep = wheelNoAllocOn();
+    if (!keep || burstBoard !== b) { burstEntries.clear(); burstPairs.clear(); burstBoard = keep ? b : null; }
+    const memoOn = coverKeyMemoOn();
     for (const item of b.items.values()) {
       if (item.type === "section") continue;
       const rect = r.get(item.uid);
-      if (rect && !itemsR.attachedUid(item.uid)) items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
+      if (!rect || itemsR.attachedUid(item.uid)) continue;
+      if (!keep) { items.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item, memoOn), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) }); continue; }
+      items.push(burstEntry(item, rect, memoOn));
     }
     const edges = [];
     if (edgesR.isVirtual?.(b)) {
       for (const e of b.edges.values()) {
         if (edgesR.edgeShown(e.uid)) continue;
         const a = r.get(e.from), c = r.get(e.to);
-        if (a && c) edges.push([a, c]);
+        if (!a || !c) continue;
+        if (!keep) { edges.push([a, c]); continue; }
+        let pair = burstPairs.get(e.uid);
+        if (!pair || pair[0] !== a || pair[1] !== c) { pair = [a, c]; burstPairs.set(e.uid, pair); }
+        edges.push(pair);
       }
     }
     underlayTier = tier;
@@ -5792,6 +5934,13 @@ function buildBoardView(onFail, {
   // when it settles; draw the queue again afterwards. A zoom from that cover into detail keeps the boxes
   // until the queue is empty. Opening already at detail does not paint them.
   let coverUids = new Set();
+  // W7 Z1-3: see releaseUnderlay.
+  const coverOnceOn = () => { try { return notedSpeedFlags().coverOncePerSettle !== false; } catch { return false; } };
+  const coverStats = { released: 0, painted: 0, held: 0, skipped: 0 };
+  let coverReleaseFrame = null;
+  // F1b-2: the queued hand-off paint was skipped because a press began in that frame. A press that ends as a plain
+  // click has no settle to paint it, so the no-settle end of the gesture runs the release then.
+  let coverReleaseSkipped = false;
   // A card counts as drawn when its shell exists. A parked or detached shell was painted and then
   // taken out of the document, so it still counts. Map-zoom cover boxes are the same card colour as
   // the board, so they do not. Overview still releases an edge onto those boxes (3.31.0). An end
@@ -5820,6 +5969,10 @@ function buildBoardView(onFail, {
   };
   paintOverviewCover = ({ quiet = false } = {}) => {
     if (disposed) return;
+    // W7 Z1-3: a quiet repaint (the shell queue or the attached shells changed) while the settle's frame parts or its
+    // slices run, or while its hand-off paint is queued, is the paint that hand-off makes anyway: the burst canvas or
+    // the cover already up shows every unattached card until then.
+    if (quiet && coverOnceOn() && (coverReleaseFrame || settleFramesLive || slicing) && !overviewCanvasOn()) { coverStats.held += 1; return; }
     if (overviewCanvasOn()) {
       ovDirty = true;
       if (!wheelLayer) paintOverviewCanvas({ band: !gesturing });
@@ -5855,14 +6008,34 @@ function buildBoardView(onFail, {
     underlayTier = tier;
     underlay.draw({ items, edges, zoom: vp.zoom, dpr: win?.devicePixelRatio || 1, styled: styledUnderlay(), tier, view: underlayView() });
   };
-  const releaseUnderlay = () => {
-    if (overviewCanvasOn() && paintOverviewCanvas()) return;
+  const releaseNow = () => {
     // E2-2: the cover that follows is drawn here; with underlayDrawn still set it returned at once, and an in-view card
     // still queued for its shell (a zoom into a part of the board the open had not built yet) showed nothing until the
     // pump built it (QA3 zoom-in: 123 of 139 cards for ~0.6 s).
     underlayDrawn = false;
     underlay.hide();
+    coverStats.painted += 1;
     paintOverviewCover();
+  };
+  // W7 Z1-3 (speed flag coverOncePerSettle): the hand-off cover was painted in the task that had just attached shells
+  // and flipped the tier, so its canvas calls (the title font, the first draw into a resized bitmap) forced the style
+  // recalc of the whole board: 504 ms of a rail-zoom run in paintOverviewCover under settleAttach, 80-100 ms a paint.
+  // It is painted once, at the start of the next frame, after the browser has done that style pass in its own frame;
+  // the canvas up now (the burst at the new zoom, or the last cover) stays until then. Requests in between share it.
+  const releaseUnderlay = () => {
+    coverReleaseSkipped = false;
+    if (overviewCanvasOn() && paintOverviewCanvas()) return;
+    coverStats.released += 1;
+    if (!coverOnceOn()) { releaseNow(); return; }
+    if (coverReleaseFrame) return;
+    coverReleaseFrame = timers.frame(() => {
+      coverReleaseFrame = null;
+      if (disposed || suspended) return;
+      // A gesture or a new settle's slices own the canvas now; their own hand-off paints the cover.
+      if (gesturing || wheelLayer || slicing) { coverStats.skipped += 1; coverReleaseSkipped = true; return; }
+      if (overviewCanvasOn() && paintOverviewCanvas()) return;
+      releaseNow();
+    }, "cover-release");
   };
   // E2-2 (styledUnderlay): the in-view cards with no shell in the DOM (queued for a build, or built and not attached
   // yet), as boxes. Drawn after a settle hands off at detail, and redrawn as shells are built until none is left.
@@ -5872,11 +6045,12 @@ function buildBoardView(onFail, {
     const view = visibleWorldRect(vp, size, 0);
     const r = paintRects();
     const out = [];
+    const memoOn = coverKeyMemoOn();
     for (const item of b.items.values()) {
       if (item.type === "section" || skip?.has(item.uid)) continue;
       const rect = r.get(item.uid);
       if (!rect || !rectsIntersect(rect, view) || itemsR.attachedUid(item.uid)) continue;
-      out.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover" });
+      out.push({ uid: item.uid, rect, color: item.color || "", title: item.title || "", cover: canvasCoverOf(item, memoOn), coverFit: item.kind === "image" ? "contain" : "cover" });
     }
     return out;
   };
@@ -5956,6 +6130,7 @@ function buildBoardView(onFail, {
     const r = paintRects();
     const sel = new Set(selection.items);
     const items = [];
+    const memoOn = coverKeyMemoOn();
     for (const uid of b.order) {
       const item = b.items.get(uid);
       if (!item || item.type === "section") continue;
@@ -5963,7 +6138,7 @@ function buildBoardView(onFail, {
       if (!rect || itemsR.attachedUid(uid)) continue;
       const hit = Boolean(canvasSearch?.has(uid));
       const dim = Boolean((canvasSearch && !hit) || (canvasFocus && !canvasFocus.has(uid)));
-      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
+      items.push({ uid, rect, color: item.color || "", title: item.title || "", dim, hit, selected: sel.has(uid), cover: canvasCoverOf(item, memoOn), coverFit: item.kind === "image" ? "contain" : "cover", ...(item.type === "text" && item.shape ? { shape: item.shape } : {}), ...(item.mind && item.mindLayout ? { mind: { layout: item.mindLayout, dx: item.mindDx, dy: item.mindDy } } : {}) });
     }
     const edges = [];
     for (const e of b.edges.values()) {
@@ -6021,7 +6196,11 @@ function buildBoardView(onFail, {
   const adaptiveOn = () => { try { return notedSpeedFlags().adaptiveSlices !== false; } catch { return false; } };
   const growOn = () => { try { return notedSpeedFlags().sliceGrow !== false; } catch { return false; } };
   const sliceEdgeBudget = () => (adaptiveOn() ? Math.round((SETTLE_EDGES * sliceShells) / SETTLE_SHELLS) : SETTLE_EDGES);
-  const sliceMs = () => (adaptiveOn() && growOn() && sliceShells > SETTLE_SHELLS ? Math.min(SLICE_MS_MAX, (SETTLE_SLICE_MS * sliceShells) / SETTLE_SHELLS) : SETTLE_SLICE_MS);
+  // W7 Z1-4 (hzBudget): the slice is scaled to the display's frame (frame-clock.js); at 60 Hz it is SETTLE_SLICE_MS.
+  const sliceMs = () => {
+    const base = frameSliceMs(SETTLE_SLICE_MS);
+    return adaptiveOn() && growOn() && sliceShells > SETTLE_SHELLS ? Math.min(SLICE_MS_MAX, (base * sliceShells) / SETTLE_SHELLS) : base;
+  };
   const adaptSlice = () => {
     const gap = sliceAt ? perfNow() - sliceAt : 0;
     const used = sliceShells;
@@ -6334,14 +6513,17 @@ function buildBoardView(onFail, {
     }
     if (disposed) return;
     settleLive = true;
+    settleFramesLive = true;
     const step = () => {
       settleFrame = null;
       if (gen !== settleGen || disposed) { settleLive = false; return; }
       const start = perfNow();
+      // W7 Z1-4 (hzBudget): a frame part's budget follows the display's frame.
+      const partMs = frameSliceMs(SETTLE_PART_MS);
       let ran = 0;
       while (list.length) {
         if (gen !== settleGen || disposed) { settleLive = false; return; }
-        if (ran > 0 && perfNow() - start >= SETTLE_PART_MS) {
+        if (ran > 0 && perfNow() - start >= partMs) {
           settleFrame = timers.frame(step, "settle-frame");
           return;
         }
@@ -6349,6 +6531,7 @@ function buildBoardView(onFail, {
         ran += 1;
         try { fn(); } catch { /* one part must not drop the rest */ }
       }
+      if (gen === settleGen) settleFramesLive = false;
       if (tail.length && gen === settleGen && !disposed) {
         queueSettleParts(tail);
         return;
@@ -6384,7 +6567,7 @@ function buildBoardView(onFail, {
     }
     schedule();
     updateBackToContent();
-    syncRowPortAtPointer();
+    syncRowPortAtPointer(true);
     refreshBadges();
     refreshThumbnails();
     pdfFlip?.settle?.();
@@ -6392,6 +6575,7 @@ function buildBoardView(onFail, {
     scheduleSharpCovers();
     considerCoverWarm();
     releaseZoomLayerSoon();
+    quiet?.sweepSoon();
     if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } }
   };
   // stepSettle on: the camera, the grid and the wheel layer end here. Level of detail, attach and content run in <=8ms
@@ -6428,7 +6612,7 @@ function buildBoardView(onFail, {
       () => beginSlice(fromCanvas && tier !== "overview" && adaptiveOn() ? RESUME_SLICE_SHELLS : 0),
       () => scheduleContent(),
       () => settleAttach(),
-      () => syncRowPortAtPointer(),
+      () => syncRowPortAtPointer(true),
     ], [
       () => refreshBadges(),
       () => refreshThumbnails(),
@@ -6436,6 +6620,7 @@ function buildBoardView(onFail, {
       () => scheduleSharpCovers(),
       () => considerCoverWarm(),
       () => releaseZoomLayerSoon(),
+      () => quiet?.sweepSoon(),
       () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
     ]);
     // The edge slice is queued inside the parts above. This render has to follow it, or it parks every far edge.
@@ -13115,8 +13300,11 @@ function buildBoardView(onFail, {
           }
           // No settle. A badge read that was waiting out the gesture still goes; it is not a camera settle.
           if (settleOwed) { settleOwed = false; settle(); }
-          else refreshBadges();
-          syncRowPortAtPointer();
+          else {
+            refreshBadges();
+            if (coverReleaseSkipped) releaseUnderlay();
+          }
+          syncRowPortAtPointer(true);
           return;
         }
         settleOwed = false;
@@ -13134,7 +13322,7 @@ function buildBoardView(onFail, {
             dirty.selection = true;
             schedule();
             updateBackToContent();
-            syncRowPortAtPointer();
+            syncRowPortAtPointer(true);
             refreshBadges();
             considerCoverWarm();
             scheduleSharpCovers();
@@ -13158,12 +13346,13 @@ function buildBoardView(onFail, {
             () => beginSlice(fromCanvas && tier !== "overview" && adaptiveOn() ? RESUME_SLICE_SHELLS : 0),
             () => scheduleContent(),
             () => settleAttach(),
-            () => syncRowPortAtPointer(),
+            () => syncRowPortAtPointer(true),
           ], [
             () => refreshBadges(),
             () => considerCoverWarm(),
             () => scheduleSharpCovers(),
             () => releaseZoomLayerSoon(),
+            () => quiet?.sweepSoon(),
             () => { if (typeof onSettled === "function") { try { onSettled(); } catch { /* the owner's hook */ } } },
           ]);
           schedule();
@@ -14554,6 +14743,8 @@ function buildBoardView(onFail, {
   const sweepHoldKey = {};
   let sweepRects = null;
   let sweepKey = "";
+  const sweepStamp = { z: NaN, x: NaN, y: NaN, n: -1 };
+  let sweepHeld = false;
   let sweepRest = null;
   const HOVER_REST_MS = 80;
   // A card, label or title being edited: the shield over the field hides it from Roam Caret's elementFromPoint probe,
@@ -14740,54 +14931,89 @@ function buildBoardView(onFail, {
   };
   dropSweepShield = () => {
     if (sweepRest) { sweepRest(); sweepRest = null; }
-    try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+    sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
     hitShield.drop();
   };
-  syncRowPortAtPointer = () => {
-    if (disposed || gesturing || isAnyEditing() || !pointerInside || tearOff?.dragging() || hitShield.isUp()) return;
-    if (!lastPointer || typeof doc.elementFromPoint !== "function") return;
+  // H1-1 (rowPortLazy): the model answers first (no card under the pointer, or a chrome zone: hide, no DOM read); a
+  // settle asks for one frame read, taken at the start of a frame before the settle's own writes, and nothing runs again
+  // while the camera, the board and the pointer are as the last read saw them.
+  let rowSyncAt = null;
+  let rowSyncFrame = null;
+  const rowPortLazyOn = () => { try { return notedSpeedFlags().rowPortLazy !== false; } catch { return true; } };
+  const rowSyncStamp = () => ({ x: vp.x, y: vp.y, zoom: vp.zoom, px: lastPointer.x, py: lastPointer.y, b: board(), r: rects() });
+  const rowSyncSame = (a) => Boolean(a && rowSyncAt && a.x === rowSyncAt.x && a.y === rowSyncAt.y && a.zoom === rowSyncAt.zoom
+    && a.px === rowSyncAt.px && a.py === rowSyncAt.py && a.b === rowSyncAt.b && a.r === rowSyncAt.r);
+  const rowPortBlocked = () => disposed || gesturing || isAnyEditing() || !pointerInside || tearOff?.dragging() || hitShield.isUp();
+  const rowPortModelHasCard = () => {
+    if (tier !== "detail") return false;
+    const b = board();
+    if (!b) return false;
+    const screen = { x: lastPointer.x - (rootRect.left || 0), y: lastPointer.y - (rootRect.top || 0) };
+    const hit = hitTest(b, screenToWorld(vp, screen), paintRects());
+    return hit?.part === "body" && b.items.get(hit.uid)?.type === "card";
+  };
+  const readRowPort = () => {
+    rowSyncAt = rowSyncStamp();
     let under = null;
     try { under = doc.elementFromPoint(lastPointer.x, lastPointer.y); } catch { under = null; }
     if (under && root.contains?.(under)) itemsR.rowPortOver?.({ target: under, buttons: 0, force: true });
     else itemsR.hideRowPort?.();
   };
+  syncRowPortAtPointer = (deferred = false) => {
+    if (rowPortBlocked()) return;
+    if (!lastPointer || typeof doc.elementFromPoint !== "function") return;
+    if (!rowPortLazyOn()) { readRowPort(); return; }
+    if (!rowPortModelHasCard()) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
+    // F1b-3: the same stamp skips only while the dot is still up; a dot hidden since (a sweep onto another card, a body
+    // re-render, a leave) is read again at the same pixel.
+    if (rowSyncSame(rowSyncStamp()) && (itemsR.rowPortCardUid?.() || "")) return;
+    const run = () => {
+      if (rowPortBlocked() || !lastPointer) return;
+      if (pointInChrome(lastPointer.x, lastPointer.y)) { rowSyncAt = null; itemsR.hideRowPort?.(); return; }
+      readRowPort();
+    };
+    if (!deferred) { run(); return; }
+    if (rowSyncFrame) return;
+    rowSyncFrame = timers.frame(() => { rowSyncFrame = null; run(); }, "row-port-sync");
+  };
+  // Both callers (sweepPointer and the pointermove handler) have already checked isAnyEditing().
   const sweepMove = (event) => {
-    if (isAnyEditing()) {
-      dropSweepShield();
-      itemsR.setHover(null);
-      return false;
-    }
     lastPointer = { x: event.clientX || 0, y: event.clientY || 0 };
     pointerInside = true;
     pointerBoard = root;
     const b = board();
     const itemCount = b?.items?.size || 0;
-    const key = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
-    if (sweepKey !== key) { sweepKey = key; sweepRects = null; }
+    if (sweepStamp.z !== vp.zoom || sweepStamp.x !== vp.x || sweepStamp.y !== vp.y || sweepStamp.n !== itemCount) {
+      sweepStamp.z = vp.zoom; sweepStamp.x = vp.x; sweepStamp.y = vp.y; sweepStamp.n = itemCount;
+      sweepKey = `${vp.zoom}|${vp.x}|${vp.y}|${itemCount}`;
+      sweepRects = null;
+    }
     // Onto the rail or other chrome (or its approach halo): the shield must not sit over it.
     if (pointInChrome(event.clientX || 0, event.clientY || 0)) {
       dropSweepShield();
       itemsR.setHover(null);
+      rowSyncAt = null;
       itemsR.hideRowPort?.();
       return false;
     }
     let big = false;
     try { big = notedSpeedFlags().hitShield !== false && Boolean(itemsR.isBig?.()); } catch { big = false; }
     if (big) hitShield.raise();
-    try { sharedBgBudget().hold(sweepHoldKey, true); } catch { /* budget */ }
+    if (!sweepHeld) { sweepHeld = true; try { sharedBgBudget().hold(sweepHoldKey, true); } catch { /* budget */ } }
+    try { setHitGridEnabled(notedSpeedFlags().hitGrid !== false); } catch { /* flags */ }
     if (!sweepRects) sweepRects = paintRects();
     const screen = { x: (event.clientX || 0) - (rootRect.left || 0), y: (event.clientY || 0) - (rootRect.top || 0) };
     const hit = b ? hitTest(b, screenToWorld(vp, screen), sweepRects) : null;
     const item = hit?.part === "body" ? b.items.get(hit.uid) : null;
     const uid = item?.type === "card" ? hit.uid : null;
     const portCard = itemsR.rowPortCardUid?.() || "";
-    if (portCard && portCard !== (uid || "")) itemsR.hideRowPort?.();
+    if (portCard && portCard !== (uid || "")) { rowSyncAt = null; itemsR.hideRowPort?.(); }
     itemsR.setHover(uid);
     if (sweepRest) { sweepRest(); sweepRest = null; }
     sweepRest = timers.later(() => {
       sweepRest = null;
       if (disposed) return;
-      try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+      sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
       hitShield.drop();
       const card = uid ? board()?.items.get(uid) : null;
       const nextLift = card?.kind === "pdf" ? uid : "";
@@ -14834,7 +15060,7 @@ function buildBoardView(onFail, {
       return;
     }
     if (sweepRest) { sweepRest(); sweepRest = null; }
-    try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+    sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
     const pdfNode = event.target?.closest?.(".pxd-item--pdf");
     const pdfUnder = pdfNode?.getAttribute?.("data-uid") || "";
     if (pdfUnder !== liftHoverUid) { liftHoverUid = pdfUnder; scheduleLift(); }
@@ -14865,6 +15091,7 @@ function buildBoardView(onFail, {
     tablePointer = null;
     pointerInside = false;
     if (pointerBoard === root) pointerBoard = null;
+    rowSyncAt = null;
     itemsR.hideRowPort?.();
   });
   const closeHighlightDialog = () => {
@@ -16526,6 +16753,7 @@ function buildBoardView(onFail, {
     ctl.reconcile();
     dirty.selection = true;
     schedule();
+    quiet?.sweepSoon(); // W7 Q1: an undo, a remote edit or a layout command can move a paused card into view
     if (outlineMode) syncOutline();
     if (tableMode) tableCtl.refresh();
     if (kanbanMode) kanbanCtl.refresh();
@@ -16671,6 +16899,7 @@ function buildBoardView(onFail, {
       const ro = trackObserver(new RO(() => {
         if (disposed || suspended) return;
         measure(); markViewport(); chrome.ctx.reposition(); chrome.toolbar.scheduleDock?.();
+        quiet?.sweepSoon(); // W7 Q1: a bigger box (fullscreen, a sidebar closing) can show a card whose animations are paused
       }));
       ro.observe(root);
       if (chrome.toolbar?.el) ro.observe(chrome.toolbar.el);
@@ -17997,7 +18226,10 @@ function buildBoardView(onFail, {
         if (itemsR.attachedUid(item.uid)) attached += 1;
         else if (under?.has(item.uid)) covered += 1;
       }
-      return { inView, attached, covered, missing: inView - attached - covered, lod: tier, edges: edgesR.attachedCount?.() ?? 0 };
+      // F1b-2: boxes on the canvas for a card no longer on the board (a box a delete leaves), and boxes under an attached shell.
+      let gone = 0, under2 = 0;
+      if (under) for (const uid of under) { if (!b.items.has(uid)) gone += 1; else if (itemsR.attachedUid(uid)) under2 += 1; }
+      return { inView, attached, covered, missing: inView - attached - covered, gone, underShells: under2, lod: tier, edges: edgesR.attachedCount?.() ?? 0 };
     },
     // C2 probe: whether the overview canvas tier is on, and how many times it was drawn.
     flipStats() {
@@ -18005,7 +18237,11 @@ function buildBoardView(onFail, {
     },
     // E3 probe: underlay bitmap redraws and reallocations since the mount.
     underlayStats() {
-      return underlay.stats();
+      return { ...underlay.stats(), cover: { ...coverStats }, coverKey: { ...coverKeyStats }, shown: underlay.isShown(), kind: underlay.isShown() ? underlayKind : "" };
+    },
+    // W7 Q1 probe: the quiet animations' counters (null with the flag off).
+    quietAnims() {
+      return quiet ? quiet.stats() : null;
     },
     // E3-5 probe: the shell budget of each recent settle slice (adaptiveSlices).
     sliceStats() {
@@ -18051,7 +18287,8 @@ function buildBoardView(onFail, {
       inputProfile?.dispose();
       inputProfile = null;
       try { sharedBgBudget().hold(bgHoldKey, false); } catch { /* budget */ }
-      try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
+      try { quietScroll?.(); quiet?.dispose(); ledgerEnd(); } catch { /* gone */ } quiet = null;
+      sweepHeld = false; try { sharedBgBudget().hold(sweepHoldKey, false); } catch { /* budget */ }
       if (pdfTitleJob) { const stop = pdfTitleJob; pdfTitleJob = null; stop(); }
       if (coverJob) { const stop = coverJob; coverJob = null; stop(); }
       hitShield.drop();

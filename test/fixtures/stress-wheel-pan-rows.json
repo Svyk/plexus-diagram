@@ -1,0 +1,169 @@
+[
+ {
+  "label": "base367",
+  "group": "move",
+  "scenario": "wheel-pan",
+  "i": 1,
+  "at": "2026-12-15T21:35:15.962Z",
+  "secs": 6.6,
+  "stalls": {
+   "n": 4,
+   "total": 429,
+   "worst": 264,
+   "list": [
+    {
+     "st": 290.2,
+     "d": 264,
+     "bl": 214,
+     "rn": 0.9,
+     "sl": 0.8,
+     "scripts": [
+      {
+       "d": 262.9,
+       "f": 0,
+       "u": "blob:https://roamresearch.com/8ffee1a1-366d-41f4-8c9e-35f6320972a8",
+       "fn": "",
+       "inv": "TimerHandler:setInterval",
+       "it": "user-callback",
+       "pos": 1648793
+      }
+     ],
+     "step": "wheel 79"
+    },
+    {
+     "st": 560,
+     "d": 62.9,
+     "bl": 0,
+     "rn": 16.1,
+     "sl": 0.7,
+     "scripts": [
+      {
+       "d": 33.4,
+       "f": 13.7,
+       "u": "blob:https://roamresearch.com/aaada6c5-abb6-4827-a908-8c74853d04f5",
+       "fn": "",
+       "inv": "TimerHandler:setTimeout",
+       "it": "user-callback",
+       "pos": 1998803
+      },
+      {
+       "d": 12.3,
+       "f": 6.9,
+       "u": "blob:https://roamresearch.com/ce6a6ff2-9ae1-4fee-8924-b8564f6c69f8",
+       "fn": "",
+       "inv": "TimerHandler:setTimeout",
+       "it": "user-callback",
+       "pos": 812555
+      },
+      {
+       "d": 5.4,
+       "f": 0.4,
+       "u": "blob:https://roamresearch.com/ce6a6ff2-9ae1-4fee-8924-b8564f6c69f8",
+       "fn": "",
+       "inv": "FrameRequestCallback",
+       "it": "user-callback",
+       "pos": 1297167
+      }
+     ],
+     "step": "wheel 79"
+    },
+    {
+     "st": 133.7,
+     "d": 52.2,
+     "bl": 2.2,
+     "rn": 10.8,
+     "sl": 0.7,
+     "scripts": [
+      {
+       "d": 41.3,
+       "f": 3.6,
+       "u": "blob:https://roamresearch.com/aaada6c5-abb6-4827-a908-8c74853d04f5",
+       "fn": "",
+       "inv": "TimerHandler:setTimeout",
+       "it": "user-callback",
+       "pos": 1998803
+      }
+     ],
+     "step": "wheel 79"
+    },
+    {
+     "st": 130.2,
+     "d": 50.4,
+     "bl": 0.3,
+     "rn": 10.8,
+     "sl": 0.7,
+     "scripts": [
+      {
+       "d": 39.6,
+       "f": 3.2,
+       "u": "blob:https://roamresearch.com/aaada6c5-abb6-4827-a908-8c74853d04f5",
+       "fn": "",
+       "inv": "TimerHandler:setTimeout",
+       "it": "user-callback",
+       "pos": 1998803
+      }
+     ],
+     "step": "wheel 79"
+    }
+   ]
+  },
+  "owner": {
+   "plexus": 94,
+   "roam": 0,
+   "other": {
+    "Plexus": 263,
+    "better-tasks": 10
+   },
+   "forced": {
+    "plexus": 21,
+    "better-tasks": 7
+   },
+   "render": 3,
+   "unattributed": 32
+  }
+ },
+ {
+  "label": "base367",
+  "group": "move",
+  "scenario": "wheel-pan",
+  "i": 2,
+  "at": "2026-12-15T21:43:27.948Z",
+  "secs": 4.9,
+  "stalls": {
+   "n": 1,
+   "total": 50,
+   "worst": 50,
+   "list": [
+    {
+     "st": 134.3,
+     "d": 50.1,
+     "bl": 0,
+     "rn": 10.7,
+     "sl": 8.5,
+     "scripts": [
+      {
+       "d": 39.3,
+       "f": 3.5,
+       "u": "blob:https://roamresearch.com/8a7b9613-11f9-4ffa-b485-c72310936e93",
+       "fn": "",
+       "inv": "TimerHandler:setTimeout",
+       "it": "user-callback",
+       "pos": 1998803
+      }
+     ],
+     "step": "wheel 79"
+    }
+   ]
+  },
+  "owner": {
+   "plexus": 36,
+   "roam": 0,
+   "other": {},
+   "forced": {
+    "plexus": 4
+   },
+   "render": 9,
+   "unattributed": 2
+  }
+ }
+]

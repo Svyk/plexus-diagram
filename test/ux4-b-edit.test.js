@@ -54,7 +54,7 @@ test("B4: the textarea's own autocomplete wrapper does not lift the card out of 
   }
 });
 
-import { blk, editorHost, mount, settleEdit, show } from "./fixtures/ux4-b.js";
+import { blk, editorHost, mount, settleEdit, show, tick } from "./fixtures/ux4-b.js";
 
 const rect = (top, height, left = 0, width = 240) => ({ top, height, left, width, bottom: top + height, right: left + width, x: left, y: top });
 
@@ -75,15 +75,18 @@ test("B4: while typing, the caret row is kept inside the card editor's own scrol
     ta._rect = rect(260, 20);
     f.stub.dispatch(ta, "input", {});
     f.stub.flushFrames();
+    await tick(); // W7-W1-5 caretFrameRead: the caret is read after paint.
     assert.equal(body.scrollTop, 88, "scrolled by the overflow (280 - 200) plus an 8px margin, in world px at zoom 1");
     ta._rect = rect(-30, 20);
     body.scrollTop = 100;
     f.stub.dispatch(ta, "keyup", { key: "ArrowUp" });
     f.stub.flushFrames();
+    await tick(); // W7-W1-5 caretFrameRead: the caret is read after paint.
     assert.equal(body.scrollTop, 62, "back up so the row's top shows");
     ta._rect = rect(50, 20);
     f.stub.dispatch(ta, "input", {});
     f.stub.flushFrames();
+    await tick(); // W7-W1-5 caretFrameRead: the caret is read after paint.
     assert.equal(body.scrollTop, 62, "a visible caret does not scroll");
   } finally {
     f.view.dispose();

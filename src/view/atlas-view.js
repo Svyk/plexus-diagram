@@ -972,7 +972,7 @@ export function createAtlasView({
     refreshing = true;
     stats.refreshCalls += 1;
     let done;
-    try { done = Promise.resolve(index.refresh()); } catch { done = Promise.resolve(); }
+    try { done = Promise.resolve(index.refresh({ urgent: true })); } catch { done = Promise.resolve(); }
     done.catch(() => {}).then(() => {
       refreshing = false;
       requestMinis();

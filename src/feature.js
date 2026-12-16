@@ -5,6 +5,7 @@ import { clearBodyState, BODY_FULLSCREEN, hasBodyState, onBodyState } from "./bo
 import { acquireSession as acquireSessionDefault, hasSession } from "./session.js";
 import { resetSharedTaskProbe, sharedTaskProbe } from "./long-tasks.js";
 import { bindBgBudgetFlag, bindBgGateFlag, bindBgGestureFlag, resetSharedBgBudget, sharedBgBudget } from "./bg-budget.js";
+import { resetSharedFrameClock } from "./frame-clock.js";
 import { clearPinnedToast, mountBoardView, viewportStorageId } from "./view/board-view.js";
 import {
   captureSketch,
@@ -46,7 +47,7 @@ import { createPrefetch } from "./prefetch.js";
 import { installBoardRules } from "./model/board-rule.js";
 import { createResurface } from "./view/resurface-panel.js";
 import { closeOpenWhyPopovers } from "./view/why-pop.js";
-import { createCardCache } from "./model/card-cache.js";
+import { createCardCache, createCardNoter } from "./model/card-cache.js";
 import { createCardSweep } from "./model/card-sweep.js";
 import { imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT } from "./model/export.js";
 import { closeAskAI } from "./view/ask-ai.js";
@@ -73,7 +74,7 @@ import { disposeSharedClipEngine } from "./host/clip-web.js";
 import { disposeSharedImageVectorStore } from "./host/image-vectors.js";
 import { createDocCache } from "./host/doc-cache.js";
 import { createParseStore } from "./host/parse-store.js";
-import { pieceLoadAll, pieceLog } from "./piece-loader.js";
+import { bindPieceSheets, pieceLoadAll, pieceLog, piecePreloadCss } from "./piece-loader.js";
 import { createPdfTables } from "./host/pdf-tables.js";
 import { PDF_TABLES_CAPABILITIES } from "./model/pdf-capabilities.js";
 import { createAiTools, installAiMeta, installAiTools } from "./model/ai-tools.js";
@@ -127,7 +128,11 @@ import { applyPdfReaderDark, pdfReaderDarkOn } from "./view/pdf-reader-dark.js";
 import { sampleRoam } from "./view/theme-follow.js";
 import { highlighter, highlighterJob, INTEGRATION_EVENTS } from "./model/detect.js";
 import { createPerfLog, hasLiveCard, perfNow } from "./perf-log.js";
+import { checkBuiltins } from "./builtin-check.js";
+import { createExtNames } from "./ext-names.js";
 import { createSlowLog } from "./slow-log.js";
+import { createSpeedLedger } from "./speed-ledger.js";
+import { displayFrameMs } from "./frame-clock.js";
 import { createShiftWatch } from "./view/shift-watch.js";
 import { SIDEBAR_PDF_CLASS, sidebarPdfDirty, syncSidebarPdf } from "./view/sidebar-pdf.js";
 
@@ -498,11 +503,40 @@ export async function installPlexusDiagram({
   bindBgGestureFlag(() => speedFlags().gestureQuiet !== false);
   bindBgGateFlag(() => speedFlags().idleGate !== false);
   // R6 D6.2: the slow-moment log (memory only; "Plexus Diagram: Copy speed report" in the commands sheet).
-  const slowLog = createSlowLog({ win, context: (span) => slowContext(span) });
+  // R1-6 (pieceSheets): a lazy piece's CSS goes in an adopted stylesheet, not a <head> child.
+  bindPieceSheets(() => notedSpeedFlags().pieceSheets !== false);
+  // R1-2 (slowNames): other extensions' names, read once per blob at idle. R1-3: the gesture ledger.
+  const extNames = createExtNames({
+    win,
+    enabled: () => speedFlags().slowNames !== false,
+    schedule: (fn) => sharedBgBudget().run(() => { fn(); return true; }, { label: "ext-names", timeout: 4000 }),
+  });
+  // W7 Q1-2: hitches are counted in the display's own frames (Z1's frame clock; 16.7 ms with hzBudget off).
+  const speedLedger = createSpeedLedger({ win, frameMs: displayFrameMs, enabled: () => speedFlags().slowLog !== false });
+  const slowLog = createSlowLog({
+    win,
+    context: (span) => slowContext(span),
+    names: extNames,
+    ledger: speedLedger,
+    builtins: () => checkBuiltins({ g: win, findSources: (snippets) => extNames.findSources(snippets) }),
+  });
   // Q1-R 6: the flag is followed live (settings handler and each reconcile pass), not read once at install.
-  const syncSlowLog = () => { if (speedFlags().slowLog === false) slowLog.stop(); else slowLog.start(); };
+  // The ledger's window listeners and its Event Timing observer are attached at idle (never during install), and its
+  // display frame interval is measured there once (R1-3; Z1's frame clock replaces it when merged).
+  let ledgerJob = null;
+  const syncSlowLog = () => {
+    if (speedFlags().slowLog === false) { slowLog.stop(); speedLedger.detach(); return; }
+    slowLog.start();
+    if (ledgerJob || speedLedger.armed()) return;
+    ledgerJob = sharedBgBudget().run(() => {
+      ledgerJob = null;
+      if (!stopped && speedFlags().slowLog !== false) speedLedger.arm();
+      return true;
+    }, { label: "ledger-arm", timeout: 5000 });
+  };
   syncSlowLog();
-  lifecycle.add(() => slowLog.stop());
+  lifecycle.add(() => { ledgerJob?.(); ledgerJob = null; });
+  lifecycle.add(() => { slowLog.stop(); speedLedger.detach(); });
   lifecycle.add(() => disposeTopbarCache());
   // Sessions outlive a settings change (they are ref-counted and kept), so they read through this accessor.
   const liveSettings = { get: (id) => settings[id] };
@@ -599,25 +633,21 @@ export async function installPlexusDiagram({
   const pageUidByTitle = new Map();
   const previewBoards = new Map(); // board uid -> built board for the chip hover popover; dropped when that board changes
   let publicEmit = () => {};
-  const noteCards = (board) => {
+  const pageTarget = (title) => {
+    if (pageUidByTitle.has(title)) return pageUidByTitle.get(title);
+    let target = "";
+    try { target = host.pageUid?.(title) || ""; } catch { target = ""; }
+    if (target) pageUidByTitle.set(title, target);
+    return target;
+  };
+  // W1-2 (patchListeners): a publish that changed a few cards rewrites only those cards' cache entries.
+  const cardNoter = createCardNoter({ cache: cardCache, pageUid: pageTarget });
+  // F1a-4: `memo` false for a board that is only swept (not shown): its cards are written in full and the noter keeps
+  // nothing of it.
+  const noteCards = (board, { memo = true } = {}) => {
     if (!board?.uid || !board.items) return;
-    const children = [];
-    for (const item of board.items.values()) {
-      if (!item?.uid || item.type !== "card") continue;
-      let target = "";
-      if (item.target?.kind === "block" && item.target.uid) target = item.target.uid;
-      else if (item.target?.kind === "page" && item.target.title) {
-        const title = item.target.title;
-        if (pageUidByTitle.has(title)) target = pageUidByTitle.get(title);
-        else {
-          try { target = host.pageUid?.(title) || ""; } catch { target = ""; }
-          if (target) pageUidByTitle.set(title, target);
-        }
-      }
-      children.push({ uid: item.uid, target, string: typeof item.string === "string" ? item.string : "" });
-    }
     const title = board.title || parseBoardTitle(board.string) || "";
-    cardCache.setBoard(board.uid, title, children);
+    cardNoter.note(board, title, { patch: speedFlags().patchListeners !== false, memo });
     previewBoards.delete(board.uid);
   };
   const cardChips = createCardChips({
@@ -785,12 +815,14 @@ export async function installPlexusDiagram({
   lifecycle.add(() => previewBoards.clear());
   lifecycle.add(() => clearPinnedToast());
   lifecycle.add(() => resetSharedBgBudget());
+  lifecycle.add(() => resetSharedFrameClock());
   lifecycle.add(() => resetSharedTaskProbe());
   let cacheLoadMs = null;
   // A board that left the enhanced set or was deleted takes its chips with it.
   const dropBoardCards = (uid) => {
     if (!uid) return;
     cardCache.setBoard(uid, "", []);
+    cardNoter.forget(uid);
     previewBoards.delete(uid);
     editSeen.delete(uid);
     boardChips.scan(doc?.body);
@@ -825,6 +857,10 @@ export async function installPlexusDiagram({
     return next;
   };
   const cardsDue = (uids, next) => uids.filter((uid) => !(editSeen.has(uid) && editSeen.get(uid) === (next.has(uid) ? next.get(uid) : null)));
+  const boardShown = (uid) => {
+    for (const rec of mounts.values()) if (rec.session?.board?.uid === uid) return true;
+    return false;
+  };
   const pullCards = (uid, next) => {
     let board = null;
     let read = true;
@@ -836,7 +872,7 @@ export async function installPlexusDiagram({
     // The stamp is remembered only after a pull that did not throw, so a failed read is tried again.
     if (read) editSeen.set(uid, next.has(uid) ? next.get(uid) : null);
     previewBoards.delete(uid);
-    if (board?.uid) noteCards(board);
+    if (board?.uid) noteCards(board, { memo: boardShown(board.uid) });
     else cardCache.setBoard(uid, "", []);
   };
   const finishCards = (started) => {
@@ -903,7 +939,7 @@ export async function installPlexusDiagram({
       previewBoards.delete(uid);
       cardCache.setBoard(uid, "", []);
     },
-    onLiveBoard: (board) => noteCards(board),
+    onLiveBoard: (board) => noteCards(board, { memo: boardShown(board?.uid) }),
     scanChips: () => {
       boardChips.scan(doc?.body);
       cardChips.scan(doc?.body);
@@ -1828,7 +1864,15 @@ export async function installPlexusDiagram({
     const jobs = [...by].map(([name, ms]) => ({ name, ms })).sort((a, b) => b.ms - a.ms);
     return { open, jobs };
   }
+  let pieceCssQueued = false;
   function publishOpen(rec, entry) {
+    // R1-3: the open's time to live joins the gesture ledger. R1-6: the pieces' CSS is added at idle after the first open.
+    if (entry && Number(entry.liveMs) > 0) speedLedger.discrete("opening a board", entry.liveMs);
+    if (!pieceCssQueued && speedFlags().pieceSheets !== false) {
+      pieceCssQueued = true;
+      const stopCss = piecePreloadCss((part) => sharedBgBudget().run(part, { label: "piece-css", timeout: 6000, partMs: 4 }));
+      lifecycle.add(() => stopCss());
+    }
     openPerf.lastOpen = entry;
     openPerf.opens.push(entry);
     if (openPerf.opens.length > 20) openPerf.opens.shift();
@@ -2356,6 +2400,7 @@ export async function installPlexusDiagram({
       tableThumb: (item) => tableThumbFor(owner.rec, item),
       onTableShown: (item) => tableShown(owner.rec, item),
       sidebarDrag,
+      speedLedger,
       ...extra,
       host,
       session: rec0.session,
@@ -3755,6 +3800,7 @@ export async function installPlexusDiagram({
       if (other.session?.board?.uid === boardUid) still = true;
     }
     if (!still && boardUid) {
+      cardNoter.forget(boardUid);
       boardChips.dispose();
       boardChips.scan(doc?.body);
       cardChips.scan(doc?.body);
@@ -5002,11 +5048,11 @@ export async function installPlexusDiagram({
   }
   // R6 D6.2: the slow moments as text, for a bug report. No titles, block text or graph name.
   async function copySpeedReportCommand() {
-    const text = slowLog.report({ version: badge, flags: changedSpeedFlags() });
+    const text = await slowLog.reportFull({ version: badge, flags: changedSpeedFlags() });
     const clip = win?.navigator?.clipboard ?? globalThis.navigator?.clipboard;
     let ok = false;
     try { if (typeof clip?.writeText === "function") { await clip.writeText(text); ok = true; } } catch { ok = false; }
-    say(ok ? `Speed report copied (${slowLog.moments().length} slow moments)` : "Could not copy the speed report");
+    say(ok ? `Speed report copied (${slowLog.moments().length + slowLog.repeating().length} slow moments)` : "Could not copy the speed report");
     return ok;
   }
 
@@ -5888,6 +5934,7 @@ export async function installPlexusDiagram({
       try { void snapStore.remove(uid); } catch { /* snapshots */ }
       try { void modelStore.forget(uid); } catch { /* models */ }
       try { cardCache.forgetBlock(uid); } catch { /* cards */ }
+      cardNoter.forget(uid);
     }
     try { host.forgetBoards?.([...set]); } catch { /* host caches */ }
     clearPathCache();
@@ -6122,6 +6169,10 @@ export async function installPlexusDiagram({
     bgGate: () => sharedBgBudget().gateState(),
     slowMoments: () => slowLog.moments(),
     speedReport: () => slowLog.report({ version: badge, flags: changedSpeedFlags() }),
+    // R1: the report with other extensions named and the built-ins checked; the gesture ledger's data.
+    speedReportFull: () => slowLog.reportFull({ version: badge, flags: changedSpeedFlags() }),
+    speedLedger: () => speedLedger.snapshot(),
+    slowRepeating: () => slowLog.repeating(),
     // PXD-26: the background budget's recent slices by job, [{ name: "bg:<label>", start, ms }] (2 ms and up, the
     // last 600 spans of any kind), for the live speed checks: which job a 50-100 ms task was.
     bgSpans: () => sharedTaskProbe().spans().filter((s) => typeof s.name === "string" && s.name.startsWith("bg:")).map((s) => ({ name: s.name, start: Math.round(s.start), ms: Math.round(s.ms * 10) / 10 })),

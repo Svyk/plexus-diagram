@@ -3,6 +3,7 @@
 import { isDiagramString, storedLayoutIn } from "../discovery.js";
 import { readNative } from "../host/migrate.js";
 import { boardPreview } from "./board.js";
+import { STARVE_MS, sharedBgBudget } from "../bg-budget.js";
 import { countCards, itemKind } from "./board-counts.js";
 import { createNameTree, splitTitle } from "./atlas-names.js";
 import { crumbBoardName } from "./crumbs.js";
@@ -21,6 +22,9 @@ export const SLICE_MS = 8;
 // SW5-C: the index's own idle slices stop at 6 ms (8 ms slices of the prewarm were long tasks under a big board's
 // settle). The budget loop's default stays SLICE_MS for other callers.
 export const ATLAS_SLICE_MS = 6;
+// F1a-5: a background index job still waiting in the shared budget after this long runs from the old idle callback
+// (a hold that is never released, or no idle gate to starve it out). Longer than the budget's own STARVE_MS.
+export const ATLAS_STARVE_MS = Math.round(STARVE_MS * 1.5);
 // Names (docs/spec-plexus-levels.md section 3): a refresh reads them at most once in this long.
 export const NAMES_EVERY_MS = 10000;
 export const UNTITLED = "Untitled";
@@ -451,6 +455,13 @@ export function createBudgetLoop({ idle, now, next, onSlice, budgetMs = SLICE_MS
     try { onSlice?.({ ran, ms: now() - start }); } catch { /* subscriber */ }
     if (!disposed) kick();
   };
+  // F1a-5: what is waiting for the timer is scheduled again (the idle choice may differ now); a running slice kicks
+  // the next one itself.
+  function hurry() {
+    if (disposed || running || !pending) return;
+    cancelPending();
+    kick();
+  }
   function kick() {
     if (disposed || pending || running) return;
     if (!next.peek()) return;
@@ -462,6 +473,7 @@ export function createBudgetLoop({ idle, now, next, onSlice, budgetMs = SLICE_MS
   }
   return {
     kick,
+    hurry,
     busy: () => Boolean(pending) || running,
     dispose() {
       disposed = true;
@@ -489,10 +501,60 @@ function defaultIdle(fn) {
   return () => g.clearTimeout(id);
 }
 
-export function createAtlasIndex({ host, known = () => [], timers = null, flags = null, now = () => Date.now() } = {}) {
-  const idle = typeof timers?.idle === "function" ? (fn) => timers.idle(fn) : defaultIdle;
+// P2-2 (flag atlasBudget): the index's slices run in the shared background budget, so none starts while a gesture, a
+// zoom animation or typing holds it (a bare requestIdleCallback with a timeout fires after a second whatever the page
+// is doing, and its pulls landed in the middle of a zoom burst). The budget's own starvation rule still lets the first
+// build finish on a page that never idles. `budget` is injected by tests.
+// F1a-5: only the background work (prewarm, reconcile scan, a refresh nobody waits on) goes through the budget. Reads
+// the user waits for (an ensureMinis batch at the front, `refresh({ urgent: true })` while the Atlas is open) use the
+// old idle callback. A budget job still waiting after ATLAS_STARVE_MS falls back to it too. `later(fn, ms)` returns a
+// cancel function (tests inject it).
+const defaultLater = (fn, ms) => {
+  const id = setTimeout(fn, ms);
+  try { id?.unref?.(); } catch { /* browser timer */ }
+  return () => clearTimeout(id);
+};
+export function createAtlasIndex({ host, known = () => [], timers = null, flags = null, now = () => Date.now(), budget = null, later = defaultLater } = {}) {
+  const budgetIdle = (fn) => {
+    let done = false;
+    let fallback = null;
+    let stopStarve = null;
+    const once = (d) => {
+      if (done) return;
+      done = true;
+      stopStarve?.();
+      fn(d);
+    };
+    const cancelBudget = (budget || sharedBgBudget()).idle(once, { label: "atlas-index", timeout: 1500 });
+    if (!done) {
+      stopStarve = later(() => {
+        stopStarve = null;
+        if (done) return;
+        try { cancelBudget?.(); } catch { /* gone */ }
+        fallback = defaultIdle(once);
+      }, ATLAS_STARVE_MS);
+    }
+    return () => {
+      done = true;
+      try { cancelBudget?.(); } catch { /* gone */ }
+      stopStarve?.();
+      fallback?.();
+    };
+  };
+  const budgetOn = () => typeof timers?.idle !== "function" && flagOn(flags, "atlasBudget");
+  const bgIdle = typeof timers?.idle === "function" ? (fn) => timers.idle(fn) : (fn) => (budgetOn() ? budgetIdle(fn) : defaultIdle(fn));
+  // The loop's slices: the old idle callback while a batch the user waits for is first in line.
+  let loopInBudget = false;
+  const loopIdle = (fn) => {
+    loopInBudget = false;
+    if (!budgetOn()) return bgIdle(fn);
+    if (batches.length && batches[0].front === true) return defaultIdle(fn);
+    loopInBudget = true;
+    return budgetIdle(fn);
+  };
+  const idle = loopIdle;
   // Read 1 waits for the next task (spec 2: nothing is read inside the click).
-  const task = typeof timers?.task === "function" ? (fn) => timers.task(fn) : idle;
+  const task = typeof timers?.task === "function" ? (fn) => timers.task(fn) : bgIdle;
   let list = [];
   let byUid = new Map();
   let ver = 0;
@@ -884,8 +946,12 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     }
     if (!want.length) return;
     peeked = null;
-    if (front) batches.unshift(want);
-    else batches.push(want);
+    if (front) {
+      want.front = true;
+      batches.unshift(want);
+      // F1a-5: a slice already waiting in the budget is asked for again from the old idle callback.
+      if (loopInBudget) loop.hurry();
+    } else batches.push(want);
     loop.kick();
   };
 
@@ -938,21 +1004,42 @@ export function createAtlasIndex({ host, known = () => [], timers = null, flags 
     return true;
   };
 
-  const refresh = () => {
+  // F1a-5: `urgent` (the Atlas is open and waits for it): with atlasBudget on the read runs from the old idle callback,
+  // and a refresh already waiting in the budget is moved there.
+  let refreshRun = null;
+  let refreshSlot = null; // cancel of the scheduled run
+  let refreshInBudget = false;
+  const refresh = (opts) => {
     if (disposed) return Promise.resolve();
-    if (refreshing) return refreshing;
+    const fast = opts?.urgent === true && budgetOn() && typeof timers?.task !== "function";
+    if (refreshing) {
+      if (fast && refreshInBudget && refreshRun) {
+        const slot = refreshSlot;
+        if (typeof slot === "function") { try { slot(); } catch { /* gone */ } }
+        refreshInBudget = false;
+        refreshSlot = defaultIdle(refreshRun);
+      }
+      return refreshing;
+    }
     refreshing = new Promise((resolve) => {
       const run = () => {
         refreshCancel = null;
+        refreshRun = null;
+        refreshSlot = null;
         try { if (!disposed) applyMembership(); } catch { /* the index stays as it was */ }
         refreshing = null;
         // Names come in later idle slices, never in this task (at most one read in NAMES_EVERY_MS).
         if (!disposed) void readNames();
         resolve();
       };
-      const cancel = task(run);
+      refreshRun = run;
+      refreshInBudget = !fast && budgetOn() && typeof timers?.task !== "function";
+      refreshSlot = fast ? defaultIdle(run) : task(run);
       refreshCancel = () => {
-        if (typeof cancel === "function") { try { cancel(); } catch { /* gone */ } }
+        const slot = refreshSlot;
+        if (typeof slot === "function") { try { slot(); } catch { /* gone */ } }
+        refreshRun = null;
+        refreshSlot = null;
         refreshing = null;
         resolve();
       };

@@ -6,9 +6,11 @@
 import { countText } from "../model/card-face.js";
 import { placeNearAnchor } from "./avoid.js";
 import { createRowScheduler, isHeavyRow, mountFpsFromStamps, pushFrameStamp } from "./progressive.js";
+import { frameSliceMs } from "../frame-clock.js";
 import { DEFAULT_SIZES, FONT_SIZES, MIN_SIZES, PALETTE, attrNameOf, classifyString, cssColor, firstLine, hexColor, isUntitledBoard, boardLabel, parseBoardTitle, parseLoneImage, plainText } from "../model/schema.js";
 import { IMAGE_CARD_CHROME_X, IMAGE_CARD_CHROME_Y, imageCardSize } from "../model/image-aspect.js";
 import { isQueryString } from "../model/query.js";
+import { trim } from "../text-fast.js";
 import { createQueryCards } from "./query-card.js";
 import { dueChip, isTaskString, taskAttrId, taskMeta, taskNamesSig } from "../model/tasks.js";
 import { commentCount } from "../model/section6.js";
@@ -39,7 +41,7 @@ import { inkKey, inkSvgPaths } from "../model/ink.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PLEXUS_LIBRARIES_PREFIX, shapeRefModel } from "../model/plexus-library.js";
 import { defaultInflate, shapeSvgSrc } from "../host/roam-plexus.js";
-import { assertionsOf, displayValue } from "../model/attr-model.js";
+import { assertionsOf, attrOptions, displayValue } from "../model/attr-model.js";
 import { renderShapeCard } from "./shape-card.js";
 import { PDF_CARD_MAX, clampPdfCard, coverModel, coverOuterBox, embedSplit, pdfMacroUrl, readerRule, writeReaderPage } from "../model/pdf.js";
 import { PROVIDER_LABEL, VIDEO_MACRO_RE, classifyVideoUrl, countTimestampBlocks, hasVideoTimestamp, parseVideoSource, parseVideoTimestamp } from "../model/video-macro.js";
@@ -299,6 +301,17 @@ function pageCaretChrome(node) {
     el = el.parentElement;
   }
   return false;
+}
+
+// W7-W1-5 (speed flag caretFrameRead): the caret keeper reads layout (three boxes, a computed style). In the
+// animation frame those reads force the layout the key dirtied, before the board's own frame writes dirty it again.
+// After paint (the frame, then a task) the layout is clean and the reads are free; the scroll write lands before the
+// next frame. One read per frame either way: the caller's guard drops repeats until the read has run.
+export function caretReadScheduler(read, { frame, later, afterPaint }) {
+  return () => {
+    if (typeof afterPaint === "function" && afterPaint() && typeof later === "function") frame(() => { later(read); });
+    else frame(read);
+  };
 }
 
 // PCW-3. The screen band [top, bottom] of a textarea's caret line, estimated from the text before the caret: the
@@ -1348,6 +1361,7 @@ export function createItemRenderer({
   let contentSched = null;
   let frameSample = null;
   const frameStamps = [];
+  let stampCount = 0;
   let wanted = new Set();
   let lastBoard = null;
   let lastRects = null;
@@ -2714,7 +2728,7 @@ export function createItemRenderer({
     if (item.collapsed && item.type !== "section" && !revealing(item)) cls.push("pxd-item--collapsed");
     if (item.type === "section" && item.collapsed) cls.push("pxd-section--collapsed");
     if (item.type === "section" && item.look === "lane") cls.push("pxd-section--lane", item.axis === "vertical" ? "pxd-lane-v" : "pxd-lane-h");
-    if (!item.string?.trim()) cls.push("pxd-item--empty");
+    if (!trim(item.string)) cls.push("pxd-item--empty");
     if (item.type === "text" && FONT_SIZES.includes(item.fontSize)) cls.push(`pxd-item--fs${item.fontSize}`);
     if (item.type !== "section" && item.fontSize) cls.push("pxd-fs");
     if (item.textColor) cls.push("pxd-has-textc");
@@ -3331,7 +3345,8 @@ export function createItemRenderer({
     const t0 = now();
     const built = [];
     let taken = 0;
-    const budgetMs = Math.min(PUMP_MS, priority ? PUMP_FRAME_MS : PUMP_BG_MS);
+    // W7 Z1-4 (hzBudget): a frame chunk follows the display's frame (2 ms at 240 Hz); the bg chunk stays.
+    const budgetMs = Math.min(PUMP_MS, priority ? frameSliceMs(PUMP_FRAME_MS) : PUMP_BG_MS);
     while (shellQueue.length && taken < limit && (taken === 0 || now() - t0 < budgetMs)) {
       if (priority && priorityLeft <= 0) break;
       const uid = shellQueue.shift();
@@ -3876,7 +3891,7 @@ export function createItemRenderer({
     if (shellQueue.length && shellsLive && !shellBg && !priorityFrame) armShellPump();
     const chips = board?.chips || [];
     if (chips.length !== prevChips.length || chips.some((n, i) => n !== prevChips[i])) {
-      for (const rec of shells.values()) renderBadges(rec);
+      renderAllBadges();
     }
   };
 
@@ -7755,13 +7770,17 @@ export function createItemRenderer({
   const contentSoon = (fn) => {
     // Space slices by one 60 Hz frame (16 ms) with a real timeRemaining countdown so wheel-zoom frames always paint
     // between mounts instead of stacking back-to-back 0 ms timers before composite.
+    // W7 Z1-4 (hzBudget): slice and spacing both follow the display's frame (same share of each frame, so the same
+    // bodies a second); at 60 Hz they are CHUNK_MS and 16 ms.
+    const chunkMs = frameSliceMs(CHUNK_MS);
+    const gapMs = chunkMs === CHUNK_MS ? 16 : Math.max(1, Math.round((16 * chunkMs) / CHUNK_MS));
     const run = () => {
       schedFast = false;
       const t0 = now();
-      fn({ timeRemaining: () => Math.max(0, CHUNK_MS - (now() - t0)), didTimeout: false });
+      fn({ timeRemaining: () => Math.max(0, chunkMs - (now() - t0)), didTimeout: false });
     };
-    if (typeof timers?.later === "function") return timers.later(run, 16, "content-soon");
-    const t = setTimeout(run, 16);
+    if (typeof timers?.later === "function") return timers.later(run, gapMs, "content-soon");
+    const t = setTimeout(run, gapMs);
     return () => clearTimeout(t);
   };
   contentSched = createRowScheduler({
@@ -7804,8 +7823,14 @@ export function createItemRenderer({
       frameSample = null;
       if (disposed) return;
       pushFrameStamp(frameStamps, Number.isFinite(t) ? t : now());
-      publishMountFps();
-      if (contentSched.pending() > 0) armFrames();
+      const more = contentSched.pending() > 0;
+      // W7 Z1-4 (hzBudget): mountFps is a diagnostic (host.stats). Its median sorted up to 120 deltas every frame of
+      // a zoom (48 ms self time in a rail-zoom run at 240 Hz); it is worked out every 30th frame and on the last one.
+      let thin = false;
+      try { thin = speedOf().hzBudget !== false; } catch { thin = false; }
+      stampCount += 1;
+      if (!thin || !more || stampCount % 30 === 0) publishMountFps();
+      if (more) armFrames();
     });
   };
 
@@ -8018,10 +8043,11 @@ export function createItemRenderer({
     for (const [uid, rec] of shells) queue.push([uid, rec]);
     const pump = () => {
       freezeFrame = null;
+      const chunkMs = frameSliceMs(CHUNK_MS);
       while (queue.length) {
         const start = now();
         let n = 0;
-        while (queue.length && (n === 0 || now() - start < CHUNK_MS)) {
+        while (queue.length && (n === 0 || now() - start < chunkMs)) {
           if (gen !== freezeGen || !quieted || disposed) return;
           const [uid, rec] = queue.shift();
           if (shells.get(uid) === rec) holdQuiet(rec, uid);
@@ -8381,7 +8407,7 @@ export function createItemRenderer({
         if (timers?.frame) timers.frame(step);
         else step();
       } else {
-        for (const rec of shells.values()) renderBadges(rec);
+        renderAllBadges();
       }
     }
   };
@@ -8724,6 +8750,74 @@ export function createItemRenderer({
   };
 
   let changedUids = null;
+  let badgeBuilds = 0;
+  // Everything the chip list reads, as primitives and object identities (compared one by one with ===). item.string and
+  // item.content change in place on a typed edit, so both are in the list. P2-3: the values that are the same for every
+  // card in one pass (day, Better Tasks editable, task names, attribute options) are read once per pass, and each record
+  // keeps one slot array that is overwritten in place, so an unchanged pass allocates nothing.
+  const BADGE_SLOTS = 20;
+  let badgePassOn = false;
+  let badgePassVal = null;
+  let badgeArrayAllocs = 0;
+  let badgePassKeys = 0;
+  // F1b-1: the badgeMemo speed flag is read once per pass (undefined: not read yet in this pass), once per lone call.
+  let badgeMemoPass;
+  let badgeMemoReads = 0;
+  const badgeMemoOn = () => {
+    if (badgePassOn && badgeMemoPass !== undefined) return badgeMemoPass;
+    badgeMemoReads += 1;
+    const on = speedOf().badgeMemo !== false;
+    if (badgePassOn) badgeMemoPass = on;
+    return on;
+  };
+  const badgePassNow = () => {
+    badgePassKeys += 1;
+    const day = new Date();
+    return {
+      editable: Boolean(bt?.available?.()) && typeof onTaskChip === "function",
+      names: taskNamesSig(),
+      attr: attrOptionsSig(),
+      day: day.getFullYear() * 10000 + day.getMonth() * 100 + day.getDate(),
+    };
+  };
+  const slotDiff = (arr, i, v) => { if (arr[i] === v) return 0; arr[i] = v; return 1; };
+  // True when every input equals the last painted one (and the record has painted before). Always leaves the slots current.
+  const badgeInputsSame = (rec, item) => {
+    let arr = rec.badgeIn;
+    let changed = 0;
+    if (!arr) { arr = rec.badgeIn = new Array(BADGE_SLOTS); badgeArrayAllocs += 1; changed = 1; }
+    const pass = badgePassOn ? (badgePassVal || (badgePassVal = badgePassNow())) : badgePassNow();
+    const info = badgeMap?.get?.(rec.uid) || null;
+    changed |= slotDiff(arr, 0, item);
+    changed |= slotDiff(arr, 1, item.string);
+    changed |= slotDiff(arr, 2, item.content);
+    changed |= slotDiff(arr, 3, item.kind);
+    changed |= slotDiff(arr, 4, item.type);
+    changed |= slotDiff(arr, 5, rec.refString);
+    changed |= slotDiff(arr, 6, info?.refs);
+    changed |= slotDiff(arr, 7, info?.boards);
+    changed |= slotDiff(arr, 8, info?.open);
+    changed |= slotDiff(arr, 9, info?.done);
+    changed |= slotDiff(arr, 10, info?.comments);
+    changed |= slotDiff(arr, 11, info?.commentThread);
+    changed |= slotDiff(arr, 12, commentCount(lastBoard, rec.uid));
+    changed |= slotDiff(arr, 13, showBadges);
+    changed |= slotDiff(arr, 14, taskChips);
+    changed |= slotDiff(arr, 15, lod);
+    changed |= slotDiff(arr, 16, pass.editable);
+    changed |= slotDiff(arr, 17, pass.names);
+    changed |= slotDiff(arr, 18, pass.attr);
+    changed |= slotDiff(arr, 19, pass.day);
+    return changed === 0 && rec.badgeInOk === true;
+  };
+  const attrOptionsSig = () => { const o = attrOptions(); return `${o.commaRefs}|${o.remoteProxies}`; };
+  // One pass over every shell shares one pass key.
+  const renderAllBadges = () => {
+    const outer = badgePassOn;
+    badgePassOn = true;
+    if (!outer) { badgePassVal = null; badgeMemoPass = undefined; }
+    try { for (const rec of shells.values()) renderBadges(rec); } finally { if (!outer) { badgePassOn = false; badgePassVal = null; badgeMemoPass = undefined; } }
+  };
   const renderBadges = (rec) => {
     const changed = Boolean(changedUids?.has(rec.uid));
     if (changed !== (rec.changedPaint === true)) {
@@ -8733,8 +8827,18 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(rec.uid);
     const picked = picksOn();
     const visible = (showBadges || picked) && lod === "detail" && rec.type === "card" && item && editing?.uid !== rec.uid;
-    const clear = () => { if (rec.badgeEl) { rec.badgeEl.remove(); rec.badgeEl = null; } rec.badgeKey = null; };
+    const clear = () => { if (rec.badgeEl) { rec.badgeEl.remove(); rec.badgeEl = null; } rec.badgeKey = null; rec.badgeInOk = false; };
     if (!visible) return clear();
+    // W7 P1-4 (badgeMemo): the chips are a function of these inputs. Same inputs as the last paint and the row still in
+    // place means nothing to build. Property chips (picks) read outside state, so a picked board always builds.
+    let memo = false;
+    if (!picked && badgeMemoOn()) {
+      memo = true;
+      const same = badgeInputsSame(rec, item);
+      if (same && rec.badgeKey === rec.badgeInKey && (rec.badgeEl ? rec.badgeEl.parentElement === rec.el : rec.badgeKey === null)) return;
+      rec.badgeInOk = false;
+    } else rec.badgeInOk = false;
+    badgeBuilds += 1;
     const chips = [];
     let propChips = [];
     if (picked) {
@@ -8746,7 +8850,9 @@ export function createItemRenderer({
     }
     if (!showBadges) {
       for (const c of propChips) chips.push({ cls: "prop", text: `${c.name}: ${c.text}`, title: `${c.name}:: ${c.text}` });
-      return paintBadges(rec, chips, clear);
+      const painted = paintBadges(rec, chips, clear);
+      rec.badgeInOk = memo; rec.badgeInKey = rec.badgeKey;
+      return painted;
     }
     const info = badgeMap?.get?.(rec.uid) || null;
     if (info?.refs > 0) chips.push({ cls: "refs", text: countText(info.refs, "ref", "refs"), title: `${countText(info.refs, "reference", "references")} to this card` });
@@ -8768,7 +8874,9 @@ export function createItemRenderer({
     chips.splice(at, 0, ...propChips.map((c) => ({ cls: "prop", text: `${c.name}: ${c.text}`, title: `${c.name}:: ${c.text}` })));
     const shown = propChips.length ? new Set(propChips.map((c) => c.name)) : null;
     for (const text of attrChipsOf(rec, item, shown)) chips.push({ cls: "attr", text });
-    return paintBadges(rec, chips, clear);
+    const painted = paintBadges(rec, chips, clear);
+    rec.badgeInOk = memo; rec.badgeInKey = rec.badgeKey;
+    return painted;
   };
   const paintBadges = (rec, chips, clear) => {
     if (!chips.length) return clear();
@@ -8832,7 +8940,7 @@ export function createItemRenderer({
   };
   const setChanged = (set) => {
     changedUids = set instanceof Set && set.size ? set : null;
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
   };
   let badgeSig = null;
   const badgeStatsSig = (map) => {
@@ -8850,13 +8958,13 @@ export function createItemRenderer({
       badgeSig = sig;
     }
     badgeMap = next;
-    if (badgesOn()) for (const rec of shells.values()) renderBadges(rec);
+    if (badgesOn()) renderAllBadges();
   };
   // The Task Status Tags list changed (ready, unload, rename, recolour): rebuild the palette and repaint tasks.
   const refreshStatuses = () => {
     statusPal = null;
     statusSig = paletteEntries(palette()).map((row) => `${row.name}:${row.glyph}:${row.light?.base}:${row.dark?.base}`).join("|");
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
     if (!lastBoard) return;
     // Task cards whose content key changed are cleared by the sync; the content pass mounts them again.
     const tasks = new Set();
@@ -8868,13 +8976,13 @@ export function createItemRenderer({
     const next = ["full", "due only", "none"].includes(mode) ? mode : "full";
     if (next === taskChips) return;
     taskChips = next;
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
   };
   const setShowBadges = (on) => {
     const next = Boolean(on);
     if (next === showBadges) return;
     showBadges = next;
-    for (const rec of shells.values()) renderBadges(rec);
+    renderAllBadges();
   };
   let trailBadgeSig = "";
   const setTrailBadges = (map) => {
@@ -9852,10 +9960,15 @@ export function createItemRenderer({
         if (!delta) return;
         scroller.scrollTop = Math.max(0, (Number(scroller.scrollTop) || 0) + delta / z);
       };
+      const scheduleCaret = caretReadScheduler(keepCaret, {
+        frame: frameLater,
+        later: (fn) => later(fn, 0, "keep-caret"),
+        afterPaint: () => speedOf().caretFrameRead !== false,
+      });
       const onCaretKey = () => {
         if (caretFrame) return;
         caretFrame = true;
-        frameLater(keepCaret);
+        scheduleCaret();
       };
       for (const type of ["input", "keyup"]) editor.addEventListener(type, onCaretKey);
       editor.__pxdCaretOff = () => { for (const type of ["input", "keyup"]) editor.removeEventListener(type, onCaretKey); };
@@ -10974,6 +11087,8 @@ export function createItemRenderer({
   }
   return {
     sync,
+    badgeBuildCount: () => badgeBuilds,
+    badgeAllocStats: () => ({ arrays: badgeArrayAllocs, passKeys: badgePassKeys, memoReads: badgeMemoReads }),
     scheduleContent,
     quiet,
     setPaused,

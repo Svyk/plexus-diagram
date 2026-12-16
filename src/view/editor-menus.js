@@ -9,13 +9,18 @@
 // ancestor transforms and pin the one calendar Blueprint actually positioned. A picker
 // rendered inside the card is left where it is.
 
+import { notedSpeedFlags } from "../settings.js";
+
 const MENU_SELECTOR = ".rm-autocomplete__results, .bp3-datepicker, .rm-date-picker";
 const MENU_CLASSES = ["rm-autocomplete__results", "bp3-datepicker", "rm-date-picker"];
 
 // PERF5-P2: the open menus, without a document walk on a steady frame. getElementsByClassName returns a live collection
 // the browser caches until the DOM changes, so an edit frame with no menu reads three lengths of 0. querySelectorAll walked
 // the whole Roam document every frame while a card was edited.
+let menuWalks = 0;
+export function editorMenuWalks() { return menuWalks; }
 const openMenus = (doc) => {
+  menuWalks += 1;
   if (typeof doc?.getElementsByClassName !== "function") return [...(doc?.querySelectorAll?.(MENU_SELECTOR) || [])];
   const out = [];
   for (const name of MENU_CLASSES) {
@@ -163,7 +168,7 @@ const menusByDoc = new WeakMap();
 function menuHub(doc) {
   let hub = menusByDoc.get(doc);
   if (hub) return hub;
-  hub = { doc, entries: [], frame: 0, looping: false, misses: 0, listening: false, onPointer: null, menuSig: "" };
+  hub = { doc, entries: [], frame: 0, looping: false, misses: 0, listening: false, onPointer: null, menuSig: "", watch: null, menuDirty: true };
   menusByDoc.set(doc, hub);
   return hub;
 }
@@ -197,7 +202,50 @@ function editorMenuSig(doc, anchor) {
   return `${n(box.left)},${n(box.top)},${n(box.width)},${n(box.height)}|${menus}`;
 }
 
+// W7-W1-5 (speed flag menuWatch): with no menu open, a frame walks the menu classes only after a node
+// that is or holds a menu was added. getElementsByClassName is cheap on a steady DOM, but typing changes the
+// DOM, and then each of the three live lists walks the whole Roam document again on the next frame.
+// An open menu keeps the old path every frame: the anchor box and the overlay open class are not DOM adds.
+const holdsMenu = (node) => {
+  if (!node || node.nodeType !== 1) return false;
+  for (const name of MENU_CLASSES) if (node.classList?.contains?.(name)) return true;
+  try { return Boolean(node.querySelector?.(MENU_SELECTOR)); } catch { return true; }
+};
+function noteMenuRecords(hub, records) {
+  if (hub.menuDirty) return;
+  for (const record of records || []) {
+    for (const node of record.addedNodes || []) {
+      if (holdsMenu(node)) { hub.menuDirty = true; return; }
+    }
+  }
+}
+function armMenuWatch(hub) {
+  if (hub.watch || notedSpeedFlags().menuWatch === false) return;
+  const view = hub.doc?.defaultView || globalThis;
+  const Observer = view.MutationObserver || globalThis.MutationObserver;
+  const body = hub.doc?.body;
+  if (typeof Observer !== "function" || !body) return;
+  try {
+    const watch = new Observer((records) => noteMenuRecords(hub, records));
+    watch.observe(body, { childList: true, subtree: true });
+    hub.watch = watch;
+    hub.menuDirty = true;
+  } catch { hub.watch = null; }
+}
+function dropMenuWatch(hub) {
+  if (!hub.watch) return;
+  try { hub.watch.disconnect(); } catch { /* gone */ }
+  hub.watch = null;
+  hub.menuDirty = true;
+}
+function menusMayHaveOpened(hub) {
+  if (!hub.watch) return true;
+  if (typeof hub.watch.takeRecords === "function") noteMenuRecords(hub, hub.watch.takeRecords());
+  return hub.menuDirty || hub.menuSig !== "";
+}
+
 function stopMenuHub(hub) {
+  dropMenuWatch(hub);
   hub.looping = false;
   const view = hub.doc?.defaultView || globalThis;
   if (hub.frame && typeof view.cancelAnimationFrame === "function") view.cancelAnimationFrame(hub.frame);
@@ -223,6 +271,7 @@ function startMenuLoop(hub) {
   if (hub.looping || !hub.entries.length) return;
   hub.looping = true;
   hub.misses = 0;
+  armMenuWatch(hub);
   const view = hub.doc?.defaultView || globalThis;
   const tick = () => {
     hub.frame = 0;
@@ -237,8 +286,10 @@ function startMenuLoop(hub) {
     }
     if (!anchor) {
       hub.menuSig = "";
+      hub.menuDirty = true;
       hub.misses += 1;
       if (hub.misses > 12) {
+        dropMenuWatch(hub);
         hub.looping = false;
         for (const entry of hub.entries) {
           try { entry.onIdle?.(); } catch { /* caller */ }
@@ -249,10 +300,13 @@ function startMenuLoop(hub) {
       hub.misses = 0;
       // The caret and the menu set are the only reasons to pin. A steady frame
       // does not write left/top, and it does not read menu layout to decide.
-      const sig = editorMenuSig(hub.doc, anchor);
-      if (sig !== hub.menuSig) {
-        hub.menuSig = sig;
-        placeEditorMenus(hub.doc, anchor);
+      if (menusMayHaveOpened(hub)) {
+        hub.menuDirty = false;
+        const sig = editorMenuSig(hub.doc, anchor);
+        if (sig !== hub.menuSig) {
+          hub.menuSig = sig;
+          placeEditorMenus(hub.doc, anchor);
+        }
       }
     }
     if (!hub.looping) return;

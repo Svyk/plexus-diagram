@@ -1,6 +1,7 @@
 import { DEPOT_BUILD } from "./host/build-flavor.js";
 import { onGuardCount } from "./guard.js";
 import { setAttrOptions } from "./model/attr-model.js";
+import { setParseMemo } from "./model/parse-memo.js";
 import { integrations, statusLine } from "./model/detect.js";
 import { bindPerfReadout, perfReadoutText, readHostPerf } from "./perf-log.js";
 
@@ -327,12 +328,33 @@ export function normalizeSetting(id, value) {
 // their "on board" chips when the board leaves full screen.
 // R6 S2: quietSnapCanvas off keeps the minimap a GPU canvas, as 3.55.0; on, a software canvas (willReadFrequently), so the
 // snapshot's read of its pixels does not wait for the GPU.
+// W7 H1: rowPortLazy off syncs the child-row connect dot with elementFromPoint after every settle part, as 3.67.0; on,
+// the model answers first and one frame read follows. hitGrid off keeps hitTest a linear pass over every item.
 // R7 F1: linkOnSurface off leaves a plain click on a Roam link to a board (a block alias, a Roam URL, a link in a card) to
 // Roam's route, as 3.56.0; on, the board opens on the surface. Off whenever openOnSurface is off.
-const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards", "atlasPrewarm", "atlasMotion", "inPlaceHistory", "idleGate", "slowLog", "viewFirst", "paintFirst", "openOnSurface", "bodyAttrs", "coveredChips", "quietSnapCanvas", "linkOnSurface"];
+// W7 P1: parseMemo off computes every block-string classifier again on each call (task attribute names, attribute names,
+// source attributes, PDF macro urls), as 3.67.0. badgeMemo off rebuilds every card's badge chips on each pass, as 3.67.0.
+// W7 Z1-1: coverKeyMemo off reads a PDF card's source block from Roam for its cover key on every canvas paint, cover
+// warm and sharp-cover pass (3.67.0); on, the key is kept per card while the board object and the card string stay.
+// W7 Z1-2: titleFitCache off fits canvas card titles per 1/8 em bucket of width / font, cleared every 2,000 entries
+// (3.67.0); on (with stepSettle), each fit is kept with the exact width / font range over which it stays the same.
+// W7 Z1-3: coverOncePerSettle off paints the hand-off cover in the settle task that attached the shells (a forced style
+// recalc of the board) and repaints it on each queue change inside the settle (3.67.0); on, one paint at the next frame.
+// W7 Z1-4: hzBudget off sizes every in-gesture slice and frame part for 60 Hz (3.67.0); on, they follow the display's
+// measured frame (frame-clock.js), so an 8 ms slice is 2 ms on a 240 Hz display. At 60 Hz nothing changes.
+// W7 Z1-5: wheelNoAlloc off builds the burst underlay's card boxes and edge pairs anew on every redraw, and redraws
+// on every wheel event while the view reaches past the board's edge (3.67.0); on, they are kept per board and only
+// the view's overlap with the drawn content has to lie in the drawn window.
+// W7 Q1: quietAnims off lets every endless CSS animation inside the board tick (3.67.0), also on cards attached outside
+// the board's box, where Chrome cannot run them on the compositor; on, those are paused (and every one during a gesture
+// or a zoom animation) and played again when a sweep after the settle sees them (src/view/quiet-anims.js).
+// W7 F1a-2: floatSet off finds the open modal surfaces with querySelectorAll('[aria-modal="true"]') on every board key
+// (3.67.0); on, it walks the surfaces markFloat made. sidebarSkip off looks up the right sidebar list on every DOM change
+// (3.67.0); on, with no PDF shown and no sidebar at the last look, it checks only the added nodes for a sidebar.
+const SPEED_FLAG_NAMES = ["posters", "parking", "keepAlive", "prefetch", "sketch", "budgetedMount", "snapshot", "splitWatch", "virtualShells", "virtualEdges", "hitShield", "deferReveal", "parkInPlace", "edgeFingerprint", "slicedMount", "bgBudget", "trustSnapshot", "overviewFast", "slicedSettle", "overviewCanvas", "steadyCamera", "keepFullscreen", "styledUnderlay", "gestureQuiet", "dragLayer", "editQuiet", "slicedResume", "searchHay", "tableCaptionEdit", "storedDerived", "idlePark", "quietBodies", "adaptiveSlices", "bucketLayers", "zoomNoLayer", "mainFade", "canvasCovers", "roamOutline", "richRows", "childCaret", "editBulletFocus", "searchLayerDim", "sliceGrow", "foldResets", "peekPick", "editFocus", "childDrop", "editClip", "refPathContain", "steadyRows", "fsCover", "zoomHeads", "childEndMark", "quietTextarea", "zoomVarScope", "handlesWrap", "seedRows", "canvasPrebuild", "cardRowDrop", "slicedCards", "slicedDerived", "lateDetect", "lateChips", "warmWait", "slicedKeep", "stepSettle", "gestureJobs", "layoutPatch", "boardPreviewCanvas", "fastPageRows", "fastPdfCounts", "fastStructuralPatch", "contentSoon", "fastTableCards", "atlasPrewarm", "atlasMotion", "inPlaceHistory", "idleGate", "slowLog", "viewFirst", "paintFirst", "openOnSurface", "bodyAttrs", "coveredChips", "quietSnapCanvas", "linkOnSurface", "parseMemo", "badgeMemo", "rowPortLazy", "hitGrid", "slowNames", "pieceSheets", "coverKeyMemo", "titleFitCache", "coverOncePerSettle", "hzBudget", "wheelNoAlloc", "burstPublish", "patchListeners", "caretFrameRead", "menuWatch", "atlasBudget", "quietAnims", "floatSet", "sidebarSkip"];
 
 export function defaultSpeedFlags() {
-  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true, atlasPrewarm: true, atlasMotion: true, inPlaceHistory: false, idleGate: true, slowLog: true, viewFirst: true, paintFirst: true, openOnSurface: true, bodyAttrs: true, coveredChips: true, quietSnapCanvas: true, linkOnSurface: true };
+  return { posters: true, parking: true, keepAlive: true, prefetch: true, sketch: true, budgetedMount: true, snapshot: true, splitWatch: true, virtualShells: true, virtualEdges: true, hitShield: true, deferReveal: true, parkInPlace: true, edgeFingerprint: false, slicedMount: true, bgBudget: true, trustSnapshot: true, overviewFast: true, slicedSettle: true, overviewCanvas: true, steadyCamera: true, keepFullscreen: true, styledUnderlay: true, gestureQuiet: true, dragLayer: true, editQuiet: true, slicedResume: true, searchHay: true, tableCaptionEdit: true, storedDerived: true, idlePark: false, quietBodies: false, adaptiveSlices: true, bucketLayers: true, zoomNoLayer: true, mainFade: true, canvasCovers: true, roamOutline: true, richRows: true, childCaret: true, editBulletFocus: true, searchLayerDim: true, sliceGrow: false, foldResets: true, peekPick: true, editFocus: true, childDrop: true, editClip: true, refPathContain: true, steadyRows: true, fsCover: true, zoomHeads: true, childEndMark: true, quietTextarea: true, zoomVarScope: true, handlesWrap: true, seedRows: true, canvasPrebuild: true, cardRowDrop: true, slicedCards: true, slicedDerived: true, lateDetect: true, lateChips: true, warmWait: true, slicedKeep: true, stepSettle: true, gestureJobs: true, layoutPatch: true, boardPreviewCanvas: true, fastPageRows: true, fastPdfCounts: true, fastStructuralPatch: true, contentSoon: true, fastTableCards: true, atlasPrewarm: true, atlasMotion: true, inPlaceHistory: false, idleGate: true, slowLog: true, viewFirst: true, paintFirst: true, openOnSurface: true, bodyAttrs: true, coveredChips: true, quietSnapCanvas: true, linkOnSurface: true, parseMemo: true, badgeMemo: true, rowPortLazy: true, hitGrid: true, slowNames: true, pieceSheets: true, coverKeyMemo: true, titleFitCache: true, coverOncePerSettle: true, hzBudget: true, wheelNoAlloc: true, burstPublish: true, patchListeners: true, caretFrameRead: true, menuWatch: true, atlasBudget: true, quietAnims: true, floatSet: true, sidebarSkip: true };
 }
 
 export function parseSpeedFlags(raw) {
@@ -360,6 +382,7 @@ let speedSource = null;
 
 export function noteSpeedFlags(raw) {
   notedFlags = parseSpeedFlags(raw);
+  setParseMemo(notedFlags.parseMemo);
   return notedFlags;
 }
 

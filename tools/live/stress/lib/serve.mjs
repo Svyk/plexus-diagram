@@ -2,16 +2,19 @@
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
+import { patchBundle } from "./flag-override.mjs";
 
 const MATCH = /plexus-diagram\/(extension\.(js|css))(\?|$)/;
 
-export async function serveBuild(c, dir) {
-  const out = { dir: dir || null, sha: null, bytes: 0, chars: 0, served: { js: 0, css: 0 }, stop: async () => {} };
+// flags: a speed-flag arm (see flag-override.mjs). The served extension.js is rewritten so the extension reads the arm's flags.
+export async function serveBuild(c, dir, { flags = null } = {}) {
+  const out = { dir: dir || null, sha: null, bytes: 0, chars: 0, served: { js: 0, css: 0 }, flags, patched: 0, stop: async () => {} };
   if (!dir || dir === "installed") return out;
   const js = await readFile(join(dir, "extension.js"));
   out.sha = createHash("sha256").update(js).digest("hex").slice(0, 12);
   out.bytes = js.length;
   out.chars = js.toString("utf8").length;
+  if (flags && !patchBundle(js.toString("utf8")).patched) throw new Error(`cannot set speed flags: ${join(dir, "extension.js")} does not end with the onload/onunload export this tool rewrites`);
   const off = c.on(async (m) => {
     if (m.method !== "Fetch.requestPaused") return;
     const { requestId, request } = m.params;
@@ -19,7 +22,8 @@ export async function serveBuild(c, dir) {
       const hit = MATCH.exec(request.url);
       if (!hit) { await c.send("Fetch.continueRequest", { requestId }); return; }
       const kind = hit[2];
-      const body = await readFile(join(dir, `extension.${kind}`)); // re-read each time
+      let body = await readFile(join(dir, `extension.${kind}`)); // re-read each time
+      if (flags && kind === "js") { const p = patchBundle(body.toString("utf8")); if (p.patched) { body = Buffer.from(p.text, "utf8"); out.patched++; } }
       out.served[kind]++;
       await c.send("Fetch.fulfillRequest", {
         requestId,

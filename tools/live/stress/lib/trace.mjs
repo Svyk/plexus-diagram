@@ -3,10 +3,18 @@ import { createWriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
 
-export async function startTrace(c, { cpu = true, selectors = false } = {}) {
-  const includedCategories = ["devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame", "v8.execute", "v8", "blink.user_timing", "loading", "latencyInfo"];
-  if (cpu) includedCategories.push("disabled-by-default-v8.cpu_profiler");
-  if (selectors) includedCategories.push("disabled-by-default-blink.debug");
+// Trace categories. `cats` (or STRESS_TRACE_CATS, comma separated) adds more, for example disabled-by-default-v8.compile.
+export function traceCategories({ cpu = true, selectors = false, cats = [], env = process.env.STRESS_TRACE_CATS } = {}) {
+  const list = ["devtools.timeline", "disabled-by-default-devtools.timeline", "disabled-by-default-devtools.timeline.frame", "v8.execute", "v8", "blink.user_timing", "loading", "latencyInfo"];
+  if (cpu) list.push("disabled-by-default-v8.cpu_profiler");
+  if (selectors) list.push("disabled-by-default-blink.debug");
+  const extra = [...(Array.isArray(cats) ? cats : String(cats || "").split(",")), ...String(env || "").split(",")].map((x) => x.trim()).filter(Boolean);
+  for (const x of extra) if (!list.includes(x)) list.push(x);
+  return list;
+}
+
+export async function startTrace(c, { cpu = true, selectors = false, cats = [] } = {}) {
+  const includedCategories = traceCategories({ cpu, selectors, cats });
   const r = await c.send("Tracing.start", { transferMode: "ReturnAsStream", streamFormat: "json", streamCompression: "gzip", traceConfig: { recordMode: "recordAsMuchAsPossible", includedCategories } });
   if (r && r.error) throw new Error("Tracing.start failed: " + (r.error.message || JSON.stringify(r.error)));
   // the analyser finds this page's main thread from this mark

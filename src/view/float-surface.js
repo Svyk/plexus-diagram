@@ -4,14 +4,25 @@
 // hepta-r3-float-surfaces.test.js fails on a dialog that sets aria-modal by hand or a surface left unmarked. Every board's and the Atlas's window
 // capture key handler stands down for it, whatever element inside has focus (a button, a row, the layer itself), so
 // Arrow, Backspace, Delete, Enter and Escape there never reach a board mounted behind it.
+import { notedSpeedFlags } from "../settings.js";
+
 export const FLOAT_ATTR = "data-pxd-float";
 export const FLOAT_SELECTOR = `[${FLOAT_ATTR}]`;
 
 // modal: the surface blocks the page behind it (a backdrop): it also gets aria-modal="true".
+// W7-W1-5: the modal surfaces markFloat made, so a key does not run querySelectorAll over the document. A key drops
+// every surface that is not in the document: each caller marks and appends a surface in one task, and a surface that is
+// shown again (the video pane) calls markFloat again on each open. hepta-r3-float-surfaces.test.js keeps every modal
+// surface on markFloat.
+const modals = new Set();
+export function floatModalCount() { return modals.size; }
 export function markFloat(el, { modal = false } = {}) {
   if (!el?.setAttribute) return el;
   el.setAttribute(FLOAT_ATTR, "");
-  if (modal) el.setAttribute("aria-modal", "true");
+  if (modal) {
+    el.setAttribute("aria-modal", "true");
+    modals.add(el);
+  }
   return el;
 }
 
@@ -27,8 +38,23 @@ export function floatOwnsKeys(root, target, active) {
   // Fix R4: an open modal surface outside the root owns the keys wherever focus went (a press on its title or list
   // padding leaves focus on the body).
   const doc = root?.ownerDocument || target?.ownerDocument || active?.ownerDocument || globalThis.document;
-  for (const m of doc?.querySelectorAll?.('[aria-modal="true"]') || []) {
-    if (m.hasAttribute?.(FLOAT_ATTR) && m.isConnected !== false && !root?.contains?.(m)) return true;
+  let setOn = true;
+  try { setOn = notedSpeedFlags().floatSet !== false; } catch { setOn = true; }
+  if (!setOn) {
+    // F1a-2: flag off, the 3.67.0 document lookup (the set is not walked, so it is not kept either).
+    modals.clear();
+    for (const m of doc?.querySelectorAll?.('[aria-modal="true"]') || []) {
+      if (m.hasAttribute?.(FLOAT_ATTR) && m.isConnected !== false && !root?.contains?.(m)) return true;
+    }
+    return false;
+  }
+  for (const m of modals) {
+    if (m.isConnected === false) {
+      modals.delete(m);
+      continue;
+    }
+    if (typeof doc?.contains === "function" && !doc.contains(m)) continue;
+    if (m.getAttribute?.("aria-modal") === "true" && m.hasAttribute?.(FLOAT_ATTR) && !root?.contains?.(m)) return true;
   }
   return false;
 }

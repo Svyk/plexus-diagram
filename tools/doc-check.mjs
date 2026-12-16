@@ -45,6 +45,8 @@ export const MODULE_FILES = [
   "src/model/lift/vectorize.js",
   "src/model/lift/classify.js",
   "src/model/lift/index.js",
+  "src/model/hit-grid.js", "src/text-fast.js", "src/model/parse-memo.js", "src/frame-clock.js", "src/speed-ledger.js",
+  "src/ext-names.js", "src/builtin-check.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";

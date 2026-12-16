@@ -328,12 +328,14 @@ export function createCardChips({
     return answer;
   };
 
+  // W1-2: the cache's targets as a lookup, not a copy of the whole set for every block (44 ms in a 50-card burst).
+  const targetView = { has: (uid) => Boolean(cache?.hasTarget?.(uid)) };
   const attach = (container, memo) => {
     if (!container || container.nodeType !== 1 || container.closest?.(SKIP)) return;
     let uid = container.getAttribute?.("data-block-uid") || "";
     if (!uid) {
       const input = container.querySelector?.("textarea");
-      uid = uidFromElementId(input?.id, cache?.targets?.() || new Set()) || "";
+      uid = uidFromElementId(input?.id, targetView) || "";
     }
     if (!uid || !cache?.hasTarget?.(uid)) return;
     if (covered && isCovered(container, memo)) {

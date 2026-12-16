@@ -17,7 +17,8 @@ export const tick = (ms = 0) => { clock.t += ms; return new Promise((r) => setTi
 // renderMs: each card body render spins this long (Roam's renderString/renderBlock cost per card). With 0 the stub
 // builds a whole view of shells in one pump chunk, which hid the live zoom-in gap (QA3: 2-3 shells per pump frame).
 const spin = (ms) => { if (!(ms > 0)) return; const t0 = realNow(); while (realNow() - t0 < ms) { /* render */ } };
-export function mountBig(vp, { flags = {}, fullscreen = false, theme = null, prep = null, renderMs = 0, unmountMs = 0, slowUids = null, virtualClock = false } = {}) {
+// viewOptions: more mountBoardView options (W7 Q1-2: a gesture ledger).
+export function mountBig(vp, { flags = {}, fullscreen = false, theme = null, prep = null, renderMs = 0, unmountMs = 0, slowUids = null, virtualClock = false, viewOptions = {} } = {}) {
   noteSpeedFlags(flags);
   const prevNow = globalThis.performance.now;
   if (virtualClock) { globalThis.performance.now = () => clock.t; resetSharedBgBudget(); }
@@ -55,7 +56,7 @@ export function mountBig(vp, { flags = {}, fullscreen = false, theme = null, pre
   };
   const mountEl = stub.document.createElement("div");
   stub.document.body.append(mountEl);
-  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "1.0.0", fullscreen });
+  const view = mountBoardView({ ...viewOptions, host, session, mountEl, settings: { get: () => undefined }, version: "1.0.0", fullscreen });
   const pump = async (n) => {
     for (let i = 0; i < n; i += 1) { stub.flushFrames(); stub.flushIdle(); stub.flushTimers(); }
     await tick(0);

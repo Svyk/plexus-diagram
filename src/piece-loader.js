@@ -9,6 +9,11 @@ let core = [];
 const loaded = new Map();
 const styles = [];
 const styled = new Set();
+// R1-6 (speed flag pieceSheets): a piece's CSS goes in a constructable stylesheet pushed on document.adoptedStyleSheets,
+// not a <style> appended to <head>. Other extensions watch <head> children (a first zoom mid-gesture used to wake
+// them). Without constructable sheets the <style> element stays. The flag is read when the CSS is added.
+let sheetsOn = () => true;
+export function bindPieceSheets(fn) { sheetsOn = typeof fn === "function" ? fn : () => true; }
 const log = [];
 
 // Which pieces ran in this window, and how long each took to inflate and evaluate.
@@ -80,17 +85,54 @@ export function pieceDefer(make, idle) {
 }
 
 function addPieceStyle(name, css) {
+  const doc = globalThis.document;
+  let on = true;
+  try { on = sheetsOn() !== false; } catch { on = true; }
+  if (on && doc && typeof globalThis.CSSStyleSheet === "function" && doc.adoptedStyleSheets != null) {
+    try {
+      const sheet = new globalThis.CSSStyleSheet();
+      sheet.replaceSync(css);
+      doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet];
+      styles.push({ sheet });
+      return;
+    } catch { /* no constructable sheets here: the <style> below */ }
+  }
   const style = document.createElement("style");
   style.setAttribute("data-pxd-piece", name);
   style.textContent = css;
   document.head.appendChild(style);
-  styles.push(style);
+  styles.push({ style });
 }
 
 export function removePieceStyles() {
-  for (const style of styles) style.remove();
+  const doc = globalThis.document;
+  const gone = new Set();
+  for (const entry of styles) {
+    if (entry.sheet) gone.add(entry.sheet);
+    else entry.style?.remove();
+  }
+  // Only the sheets added here leave; other extensions' entries stay in place.
+  if (gone.size && doc?.adoptedStyleSheets) {
+    try { doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter((s) => !gone.has(s)); } catch { /* gone */ }
+  }
   styles.length = 0;
   styled.clear();
+}
+
+// R1-6: the CSS of every piece, added at idle (one piece a call) so the first use of a piece in a gesture adds no
+// stylesheet. CSS only; the code still loads on first use. `schedule(part)` runs part in a background job and part
+// returns true when it is done.
+export function piecePreloadCss(schedule) {
+  const todo = Object.keys(table).filter((name) => table[name]?.css && !styled.has(name));
+  if (!todo.length) return () => {};
+  return schedule(() => {
+    const name = todo.shift();
+    if (name && table[name]?.css && !styled.has(name)) {
+      styled.add(name);
+      addPieceStyle(name, new TextDecoder().decode(inflateBase64(table[name].css)));
+    }
+    return todo.length === 0;
+  });
 }
 
 const LENGTH_BASE = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];

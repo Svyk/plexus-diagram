@@ -8,6 +8,8 @@ import { homedir, tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { median, summarize } from "./lib/stats.mjs";
+import { notMeasured } from "./lib/summary.mjs";
+import { ownersOfLine, stallsWithoutPeriodic } from "./lib/periodic.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BUDGETS_FILE = join(HERE, "budgets.json");
@@ -65,20 +67,18 @@ function byScenario(lines) {
 }
 const ok = (l) => !l.err && !l.skip && l.stalls;
 
-// blob urls carry no name; match each url's script ms to the line's owner totals to say plexus / roam / other
-function ownersOfLine(l) {
-  const per = new Map();
-  for (const st of l.stalls?.list || []) for (const sc of st.scripts || []) per.set(sc.u, (per.get(sc.u) || 0) + (sc.d - (sc.f || 0)));
-  const map = {};
-  const used = new Set();
-  const want = [["plexus", l.owner?.plexus], ["roam", l.owner?.roam], ...Object.entries(l.owner?.other || {})];
-  for (const [u] of [...per].sort((p, q) => q[1] - p[1])) {
-    if (u && !u.startsWith("blob:")) { map[u] = u.includes("roamresearch.com") ? "roam" : u.replace(/^https?:\/\//, "").split("/")[0] || "(unknown)"; continue; }
-    const ms = per.get(u);
-    const hit = want.find(([n, v]) => !used.has(n) && num(v) != null && Math.abs(v - ms) <= 1.5);
-    if (hit) { used.add(hit[0]); map[u] = hit[0]; } else map[u] = "ext:" + String(u || "").slice(-6);
+// The top non-Plexus owners of a scenario by median ms inside stalls. Rows from before owner.byName fall back to roam + owner.other.
+export function topOwners(lines, n = 2) {
+  const names = new Set();
+  const of = (l) => l.owner?.byName || { ...(num(l.owner?.roam) ? { roam: l.owner.roam } : {}), ...(l.owner?.other || {}) };
+  for (const l of lines) for (const k of Object.keys(of(l))) names.add(k);
+  const rows = [];
+  for (const k of names) {
+    const v = med(lines.map((l) => num(of(l)[k]) ?? 0));
+    if (v != null && v >= 1) rows.push([k, v]);
   }
-  return map;
+  rows.sort((p, q) => q[1] - p[1] || p[0].localeCompare(q[0]));
+  return rows.slice(0, n);
 }
 
 // an unnamed extension gets a new blob url on every reload: name it by what it ran instead
@@ -236,11 +236,16 @@ export function buildReport(opts = {}) {
   const first = mine[0] || {};
   const runs = [...new Set(mine.map((l) => l.run))];
   const win = first.window || {};
+  const wn = first.win || null;
   const out = [];
 
   // 1
   out.push(`# ${opts.title || `Stress board round: ${label}`}`);
-  out.push(`${(first.at || new Date().toISOString()).slice(0, 10)}. Plexus ${first.version || "?"}. Window ${win.inner ? win.inner.join("x") : "?"}, dpr ${win.dpr ? r1(win.dpr) : "?"}, ${win.hz || "?"} Hz. ${mine.length} result lines (${timed.length} timed, ${traced.length} traced). Build sha ${[...new Set(mine.map((l) => l.build && l.build.sha).filter(Boolean))].join(", ") || "none (installed build)"}. ${runs.length} distinct run ids for label ${label}: ${runs.join(", ") || "none"}.`);
+  out.push(`${(first.at || new Date().toISOString()).slice(0, 10)}. Plexus ${first.version || "?"}. Window ${win.inner ? win.inner.join("x") : "?"}${wn && wn.board ? ` (board ${wn.board.join("x")})` : ""}, dpr ${win.dpr ? r1(win.dpr) : "?"}, ${win.hz || "?"} Hz${wn && wn.frameMs ? ` (${f(wn.frameMs)} ms frame)` : ""}. ${mine.length} result lines (${timed.length} timed, ${traced.length} traced). Build sha ${[...new Set(mine.map((l) => l.build && l.build.sha).filter(Boolean))].join(", ") || "none (installed build)"}. ${runs.length} distinct run ids for label ${label}: ${runs.join(", ") || "none"}.`);
+
+  // 1b
+  const nm = notMeasured(timed);
+  if (nm.length) out.push(`## NOT MEASURED\n\nThese scenarios produced no numbers in at least one run. Do not read a missing row as fast.\n\n${table(["scenario", "runs without numbers", "runs", "why"], nm.map((e) => [e.scenario, e.lost, e.runs, `${e.kind}: ${e.reason}`]))}`);
 
   // 2
   out.push(`## Quick check\n\n${table(["Command", "Should print", "Takes"], QUICK_CHECKS.map((r) => r.map((c, i) => (i === 0 ? `\`${c}\`` : c))))}\n\n${WINDOW_NOTE}`);
@@ -259,17 +264,19 @@ export function buildReport(opts = {}) {
       const nSkip = ls.filter((l) => l.skip).length, nFail = ls.filter((l) => !l.skip && (l.err || l.extra?.ok === false)).length;
       const nOk = ls.filter((l) => !l.skip && !l.err && l.extra?.ok !== false).length;
       const okCol = `${nOk} / ${nSkip} / ${nFail}`;
-      if (!gl.length) { rows.push([sc.split("/")[1], 0, okCol, "-", "-", "-", "-", "-"]); continue; }
+      if (!gl.length) { rows.push([sc.split("/")[1], 0, okCol, "-", "-", "-", "-", "-", "-", "-"]); continue; }
       const oth = gl.map((l) => sumVals(l.owner?.other));
       rows.push([
         sc.split("/")[1], gl.length, okCol, rng(gl.map((l) => l.ttnp)),
         `${f(medOf(gl, "stalls.n"))} / ${f(medOf(gl, "stalls.total"))} / ${f(medOf(gl, "stalls.worst"))}`,
         `${f(medOf(gl, "frames.p95"))} / ${f(medOf(gl, "frames.max"))}`,
+        `${f(medOf(gl, "frames.hitchPerS"))} / ${f(medOf(gl, "frames.over2"))}`,
         `${f(medOf(gl, "content.readable.p95"))} / ${f(medOf(gl, "content.live.p95"))}`,
         `${f(medOf(gl, "owner.plexus"))} / ${f(medOf(gl, "owner.roam"))} / ${f(med(oth))} / ${f(medOf(gl, "owner.render"))} / ${f(medOf(gl, "owner.unattributed"))}`,
+        topOwners(gl).map(([k, v]) => `${k} ${f(v)}`).join(", ") || "-",
       ]);
     }
-    base.push(`### ${g}\n\n${table(["scenario", "runs", "ok / skipped / failed", "time to next paint p50 (min..max) ms", "stalls per run (n / ms / worst)", "frames p95 / max (ms)", "cards readable p95 / live p95 (ms)", "ms inside stalls: Plexus / Roam / other / style+layout / unattributed"], rows)}${notes.length ? `\n\n${notes.join("\n")}` : ""}`);
+    base.push(`### ${g}\n\n${table(["scenario", "runs", "ok / skipped / failed", "time to next paint p50 (min..max) ms", "stalls per run (n / ms / worst)", "frames p95 / max (ms)", "hitch ms per s / frames over 2.5 x display", "cards readable p95 / live p95 (ms)", "ms inside stalls: Plexus / Roam / other / style+layout / unattributed", "who (top 2 outside Plexus, ms)"], rows)}${notes.length ? `\n\n${notes.join("\n")}` : ""}`);
   }
   out.push(`## Baseline\n\n${base.join("\n\n") || "(no timed lines for this label)"}`);
 
@@ -295,8 +302,16 @@ export function buildReport(opts = {}) {
     const keep = (r) => !(/^\(anonymous\)$/.test(r.fn || "") && (r.ms ?? r.selfMs ?? 0) < 5);
     const pl = (fx.plexus || []).filter(keep).slice(0, 12).map((r) => [r.fn, f(r.ms), f(r.selfMs)]);
     const sf = (fx.self || []).filter(keep).slice(0, 8).map((r) => [r.owner, r.fn, f(r.ms)]);
-    if (!pl.length && !sf.length) return null;
-    return `### ${key(l)}\n\n${pl.length ? table(["function", "inclusive ms", "self ms"], pl) : "(no Plexus functions)"}\n\n${sf.length ? table(["owner", "function", "self ms"], sf) : "(no self-time rows)"}`;
+    const fn = l.trace.fn || null;
+    if (!pl.length && !sf.length && !fn) return null;
+    let extra = "";
+    if (fn) {
+      const fr = (fn.forced?.rows || []).slice(0, 10).map((r) => [r.key, r.n, f(r.ms), f(r.max)]);
+      const br = (fn.builtins?.byCaller || []).slice(0, 10).map((r) => [r.owner, r.caller, f(r.ms)]);
+      const sr = (fn.self || []).slice(0, 10).map((r) => [r.owner, r.key, f(r.ms)]);
+      extra = `\n\nSelf time, native leaves charged to their script caller:\n\n${sr.length ? table(["owner", "function", "self ms"], sr) : "(none)"}\n\nForced style and layout under script: ${f(fn.forced?.totalMs)} ms.\n\n${fr.length ? table(["stack (innermost first)", "n", "ms", "worst ms"], fr) : "(none)"}\n\nReplaced built-ins (trim, parseInt) in other extensions' scripts: ${f(fn.builtins?.totalMs)} ms${(fn.builtins?.byFn || []).length ? ` (${fn.builtins.byFn.map((x) => `${x.fn} ${f(x.ms)}`).join(", ")})` : ""}.\n\n${br.length ? table(["caller owner", "caller", "ms"], br) : "(none)"}`;
+    }
+    return `### ${key(l)}\n\n${pl.length ? table(["function", "inclusive ms", "self ms"], pl) : "(no Plexus functions)"}\n\n${sf.length ? table(["owner", "function", "self ms"], sf) : "(no self-time rows)"}${extra}`;
   }).filter(Boolean);
   out.push(`## Hot functions (unminified build)\n\nSampled CPU time under tracing; use it to see which functions carry a scenario, not as timings.\n\n${hot.length ? hot.join("\n\n") : "(no traces from the unminified build)"}`);
 
@@ -340,6 +355,20 @@ export function buildReport(opts = {}) {
   // 9
   const orows = [...roamOther].sort((p, q) => q[1].ms - p[1].ms).map(([o, r]) => [o, f(r.ms), r.n, [...r.sc].sort((p, q) => q[1] - p[1]).slice(0, 3).map(([n, v]) => `${n} (${f(v)})`).join(", ")]);
   out.push(`## Roam and other extensions\n\nMilliseconds inside stalls for every owner except Plexus, summed over all timed lines.\n\n${orows.length ? table(["owner", "ms inside stalls", "stalls", "top 3 scenarios (ms)"], orows) : "(none)"}`);
+
+  // 9b
+  const per = new Map();
+  for (const l of good) {
+    for (const e of stallsWithoutPeriodic(l)?.left?.by || []) {
+      const k = `${e.owner}|${e.kind}|${e.pos}`;
+      const x = per.get(k) || { owner: e.owner, kind: e.kind, pos: e.pos, n: 0, ms: 0, period: null, sc: new Map() };
+      x.n += e.n; x.ms += e.total; if (e.periodMs) x.period = e.periodMs;
+      x.sc.set(key(l), (x.sc.get(key(l)) || 0) + e.total);
+      per.set(k, x);
+    }
+  }
+  const prow = [...per.values()].sort((p, q) => q.ms - p.ms).map((x) => [x.owner, x.kind, x.pos == null ? "-" : `@${Math.round(x.pos / 1000)}k`, x.period ? `${f(x.period / 1000)} s` : "-", x.n, f(x.ms), [...x.sc].sort((p, q) => q[1] - p[1]).slice(0, 3).map(([n, v]) => `${n} (${f(v)})`).join(", ")]);
+  out.push(`## Periodic foreign work\n\nStalls whose biggest script is a timer of another owner. They stay in the rows above and are left out of the stall numbers an A/B run compares.\n\n${prow.length ? table(["owner", "timer", "position", "period", "stalls", "ms", "top 3 scenarios (ms)"], prow) : "(none)"}`);
 
   // 10
   const nl = new Map();

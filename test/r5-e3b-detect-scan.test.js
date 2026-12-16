@@ -191,9 +191,9 @@ test("E3-B: integration announce during and after background detect causes zero 
   const env = makeEnv({ matchAt: 5 });
   try {
     await env.install();
-    // Run 2 idle slices (still mid-scan, before sheet 5).
-    env.runOneIdleSlice();
-    env.runOneIdleSlice();
+    // Other install-time idle jobs (the speed ledger arm) take the first slices; run slices until the detect job
+    // has read a sheet (still mid-scan, before sheet 5).
+    for (let i = 0; i < 12 && env.reads() === 0; i += 1) env.runOneIdleSlice();
     const beforeDuring = env.reads();
     assert.ok(beforeDuring > 0 && beforeDuring < 5, `background detect is still mid-scan (${beforeDuring} sheets read)`);
 

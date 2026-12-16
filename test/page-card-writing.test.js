@@ -7,6 +7,7 @@ import test from "node:test";
 
 import { buildBoard, worldRects } from "../src/model/board.js";
 import { createItemRenderer, pageCaretAtPoint, textareaCaretBand } from "../src/view/cards.js";
+import { noteSpeedFlags } from "../src/settings.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 
 const OUTLINE = readFileSync(new URL("../src/css/ux3-outline.css", import.meta.url), "utf8");
@@ -216,8 +217,9 @@ function harness({ pageBlocks = [] } = {}) {
   const idleQueue = [];
   const timers = {
     idle(fn) { idleQueue.push(fn); return () => {}; },
-    later() { return () => {}; },
+    later(fn, ms, label) { laterQueue.push({ fn, label }); return () => {}; },
   };
+  const laterQueue = [];
   const r = createItemRenderer({ doc, host, session: {}, itemsLayer, sectionsLayer, timers });
   const board = buildBoard(rawBoard([blk("pg0000001", "[[Alpha]]", PAGE, 0)]));
   r.sync({ board, rects: worldRects(board), dirty: null, structural: true });
@@ -228,7 +230,8 @@ function harness({ pageBlocks = [] } = {}) {
   r.setLod("detail", 1);
   r.scheduleContent({ visibleRect: visible, zoom: 1, tier: "detail" });
   flush();
-  return { stub, doc, host, r, flush, uid: board.order[0], shell: () => r.shellOf(board.order[0]), done() { r.dispose(); restore(); } };
+  const flushKeepCaret = () => { for (const t of laterQueue.filter((x) => x.label === "keep-caret")) t.fn(); laterQueue.length = 0; };
+  return { stub, doc, host, r, flush, flushKeepCaret, uid: board.order[0], shell: () => r.shellOf(board.order[0]), done() { r.dispose(); restore(); } };
 }
 
 async function settle(h, promise) {
@@ -386,7 +389,8 @@ test("PCW-3: the caret band of a tall paragraph follows the caret's line", () =>
   assert.equal(textareaCaretBand(null, { tagName: "DIV" }, rect), null);
 });
 
-test("PCW-3: typing on line 1 of a tall block does not scroll its top out of the card; the last line still scrolls in", async () => {
+// W7 W1-5 (caretFrameRead, default on): the caret keeper reads after the frame, in the next task.
+async function typeInTallBlock(afterFrame) {
   const blocks = tree(4);
   const h = harness({ pageBlocks: blocks });
   try {
@@ -409,13 +413,27 @@ test("PCW-3: typing on line 1 of a tall block does not scroll its top out of the
     active.selectionStart = 0;
     editor.dispatchEvent({ type: "keyup" });
     h.stub.flushFrames();
+    afterFrame(h);
     assert.equal(editor.scrollTop, 0, "the caret's line is in view: the card does not move");
     active.selectionStart = 400;
     editor.dispatchEvent({ type: "keyup" });
     h.stub.flushFrames();
+    afterFrame(h);
     assert.equal(editor.scrollTop, 306 - 200 + 8, "the last line scrolls in by exactly what it needs");
     await h.r.exitEdit({ silent: true });
   } finally { h.done(); }
+}
+
+test("PCW-3: typing on line 1 of a tall block does not scroll its top out of the card; the last line still scrolls in", async () => {
+  noteSpeedFlags(null);
+  await typeInTallBlock((h) => h.flushKeepCaret());
+});
+
+test("PCW-3: the same steps with caretFrameRead off need only the frame", async () => {
+  noteSpeedFlags({ caretFrameRead: false });
+  try {
+    await typeInTallBlock(() => {});
+  } finally { noteSpeedFlags(null); }
 });
 
 test("PCW-1: page cards receive pxd-item--ol by default so outline edit CSS actually matches", () => {

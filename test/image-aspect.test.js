@@ -947,12 +947,17 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
       },
     },
   });
+  // A card's content mounts in a later idle slice: tick and flush (bounded) until its picture is there.
+  const imgOf = async (text) => {
+    for (let k = 0; k < 40 && !imgsByText.has(text); k += 1) { await tick(5); await f.flush(); }
+    return imgsByText.get(text);
+  };
   try {
     await f.flush();
     fake.clearLog();
 
     // Pre-existing unsized lone-picture card loads: zero writes.
-    const oldImg = imgsByText.get("![](https://files.test/old-existing.png)");
+    const oldImg = await imgOf("![](https://files.test/old-existing.png)");
     assert.ok(oldImg);
     oldImg.naturalWidth = 400;
     oldImg.naturalHeight = 600;
@@ -967,7 +972,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     assert.equal(fake.props(tallUid).plexus.h, undefined);
     fake.clearLog();
 
-    const tallImg = imgsByText.get("![](https://files.test/tall-unindexed.png)");
+    const tallImg = await imgOf("![](https://files.test/tall-unindexed.png)");
     assert.ok(tallImg);
     tallImg.naturalWidth = 1170;
     tallImg.naturalHeight = 2532;
@@ -994,7 +999,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     await session.commitMove([movedUid], 40, 10);
     await f.flush();
     fake.clearLog();
-    const movedImg = imgsByText.get("![](https://files.test/wide-moved.png)");
+    const movedImg = await imgOf("![](https://files.test/wide-moved.png)");
     assert.ok(movedImg);
     movedImg.naturalWidth = 800;
     movedImg.naturalHeight = 400;
@@ -1008,7 +1013,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     await session.commitRects([{ uid: resizedUid, x: 320, y: 240, w: 340, h: 200 }]);
     await f.flush();
     fake.clearLog();
-    const resizedImg = imgsByText.get("![](https://files.test/resized.png)");
+    const resizedImg = await imgOf("![](https://files.test/resized.png)");
     assert.ok(resizedImg);
     resizedImg.naturalWidth = 400;
     resizedImg.naturalHeight = 600;
@@ -1021,10 +1026,8 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     // Card created with explicit w/h (e.g. from index): never auto-fits on load.
     const [explicitUid] = await session.addRefCards([{ string: "((srcExpl01))", x: 640, y: 240, w: 280, h: 160 }]);
     await f.flush();
-    // The card's content mounts in a later idle slice: flush until its picture is there.
-    for (let k = 0; k < 10 && !imgsByText.has("![](https://files.test/explicit.png)"); k += 1) await f.flush();
     fake.clearLog();
-    const explicitImg = imgsByText.get("![](https://files.test/explicit.png)");
+    const explicitImg = await imgOf("![](https://files.test/explicit.png)");
     assert.ok(explicitImg);
     explicitImg.naturalWidth = 400;
     explicitImg.naturalHeight = 600;
@@ -1035,7 +1038,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     // Image loading while the user is dragging does not write during the drag, then fits once the gesture ends.
     const [dragUid] = await session.addRefCards([{ string: "((srcDrag01))", x: 0, y: 500 }]);
     await f.flush();
-    for (let k = 0; k < 10 && !imgsByText.has("![](https://files.test/drag-deferred.png)"); k += 1) await f.flush();
+    await imgOf("![](https://files.test/drag-deferred.png)");
     fake.clearLog();
     // Start a canvas pan gesture (pointerdown on empty canvas).
     f.stub.dispatch(f.root, "pointerdown", { button: 0, pointerId: 1, clientX: 700, clientY: 500 });

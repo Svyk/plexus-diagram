@@ -268,6 +268,23 @@ test("Q1 view: flag on, a wheel pan hushes once and its settle runs one sweep; f
   assert.equal(off.after, null);
 });
 
+test("Q1 view: a click on empty space that never moves asks no sweep and hushes nothing", async () => {
+  const m = mountBig({ x: 300, y: 20, zoom: 0.5 }, { virtualClock: true });
+  try {
+    await m.pump(300); await tick(700); await m.pump(50);
+    const before = m.view.quietAnims();
+    const root = m.view.root;
+    m.stub.dispatch(root, "pointerdown", { clientX: 5, clientY: 5, button: 0, buttons: 1, pointerId: 3 });
+    m.stub.flushFrames();
+    m.stub.dispatch(root, "pointerup", { clientX: 5, clientY: 5, button: 0, buttons: 0, pointerId: 3 });
+    m.stub.flushFrames();
+    for (let i = 0; i < 10; i += 1) { await tick(100); await m.pump(4); }
+    const after = m.view.quietAnims();
+    assert.equal(after.asks, before.asks, `a click asks no sweep: ${JSON.stringify(after)}`);
+    assert.equal(after.hushes, before.hushes, "a click hushes nothing");
+  } finally { m.done(); }
+});
+
 test("Q1 view: a board change (a card moved without a gesture) asks one sweep", async () => {
   const m = mountBig({ x: 300, y: 20, zoom: 0.5 }, { virtualClock: true });
   try {

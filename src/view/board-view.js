@@ -5807,7 +5807,7 @@ function buildBoardView(onFail, {
   }
   // The background hold opening is a gesture's start: pause them all and open its ledger gesture. A pointer gesture
   // holds from its pointerdown, so it starts when it first moves (a click hushes nothing and books nothing); a wheel
-  // burst at once. The hold's close asks a sweep only when the gesture went live (a click that moved hushed nothing).
+  // burst at once. The hold's close asks a sweep only when the gesture went live (a click that never moved hushed nothing).
   function syncGestureHold(on) {
     if (on !== gestureHeld) {
       gestureHeld = on;

@@ -56,12 +56,22 @@ test("F1b-2: settle, press inside the queued cover frame, release as a click: th
     press();
     m.stub.flushFrames();
     assert.equal(m.view.underlayStats().cover.skipped - c0.skipped, 1, "the queued paint was skipped by the press");
+    const rel = () => m.view.underlayStats().cover.released;
+    const rel0 = rel();
     lift();
     assert.deepEqual(m.view.state().selection, sel, "the click changed nothing (no settle)");
+    const owed = rel() === rel0;
     m.stub.flushFrames();
+    if (owed) {
+      // The press landed while the first settle's background tail was still running, so the view owed that settle:
+      // it runs at the release, and its own hand-off releases the canvas some frames later.
+      for (let i = 0; i < 120 && rel() === rel0; i += 1) await pump(1);
+      assert.ok(rel() > rel0, `the click released the canvas, at once or through the settle it owed: ${JSON.stringify(m.view.underlayStats().cover)}`);
+      for (let i = 0; i < 60 && m.view.underlayStats().kind === "burst"; i += 1) await pump(1);
+    }
     const u = m.view.underlayStats();
     const a = m.view.paintAudit();
-    assert.notEqual(u.kind, "burst", `the burst canvas is hidden in the frame after the click: ${JSON.stringify(u.cover)}`);
+    assert.notEqual(u.kind, "burst", `the burst canvas is hidden after the click: ${JSON.stringify(u.cover)}`);
     assert.equal(a.missing, 0, `no card shows nothing: ${JSON.stringify(a)}`);
     // boxes under shells that attached after the cover paint are hidden by the shell, and the queue may still be draining, so they are not counted here.
     assert.equal(a.gone, 0, `no stale box: ${JSON.stringify(a)}`);

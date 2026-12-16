@@ -10,6 +10,13 @@ import {
   planPdfSheet, planSheets, printHtml, sheetRecord, sheetsOnBoard, tilesOf,
 } from "../model/print-sheet.js";
 import { cardBodies, measurerFor } from "../model/print-content.js";
+import {
+  MAX_PAGE_BLOCKS, MAX_TEXT_SHEETS, TEXT_FAMILY, TEXT_PAPERS, canvasMeasure, epubTextBlocks, layoutText, monoMeasure,
+  pageTextBlocks, textRecordFields, textSheetSvg, webTextBlocks,
+} from "../model/print-text.js";
+import { PARAGRAPH_MAX, extractReadableHtml, parseWebCardSource, readWebCardChildren } from "../model/web-card.js";
+import { fetchReadable } from "../host/web-fetch.js";
+import { chapterForHighlight, highlightsContainerOf, locateHighlightInChapter } from "../model/epub.js";
 import { markFloat } from "./float-surface.js";
 
 export const MAX_PDF_PAGES = 60;
@@ -538,4 +545,245 @@ export function openPdfPrintDialog(ctx) {
   })();
 
   return { el: ui.root, close, print, ready, state, refresh, focus() { try { ui.cancel.focus(); } catch { /* stub */ } } };
+}
+
+// ---- text that reflows (MN-12) -----------------------------------------------
+
+export const TEXT_LAYOUTS = Object.freeze([
+  { key: "one", label: "One column, notes on the right", layout: { columns: 1, side: "right" } },
+  { key: "outer", label: "One column, notes outside (two-sided)", layout: { columns: 1, side: "outer" } },
+  { key: "two", label: "Two columns, notes beside each", layout: { columns: 2 } },
+]);
+// The most paragraphs a web article is read with for printing (the card itself keeps READABLE_CAP).
+export const WEB_PRINT_CAP = 2000;
+
+// What a text print reads, when the dialog opens. spec:
+//   { kind: "web", cardUid, string, content }            a web card (its link and, as a fallback, its stored rows)
+//   { kind: "epub", epubUid, chapterIndex, book, highlights }  the chapter open in the EPUB pane
+//   { kind: "page", title }                               a Roam page
+// deps: { host, fetch, fetchPage }. Returns { title, blocks, marks, source, more, note } or null. Never writes: a web
+// article longer than its stored rows is fetched in full for this print only.
+export async function loadTextSource(spec, { host = null, fetch: fetchImpl = globalThis.fetch?.bind?.(globalThis), fetchPage = fetchReadable } = {}) {
+  if (spec?.kind === "web") {
+    const link = parseWebCardSource(spec.string || "");
+    if (!link) return null;
+    let kids = spec.content || [];
+    try {
+      const tree = await host?.pullTree?.(spec.cardUid, 3, 400);
+      const list = Array.isArray(tree) ? tree : tree?.[":block/children"] || tree?.children;
+      if (Array.isArray(list)) kids = list;
+    } catch { /* the stored copy on the item */ }
+    const stored = readWebCardChildren(kids);
+    let paragraphs = stored.paragraphs.map((p) => p.text);
+    let title = link.title;
+    let full = false;
+    let proxyUrl = "";
+    try { proxyUrl = String(host?.corsProxyUrl?.() || ""); } catch { proxyUrl = ""; }
+    try {
+      const got = await fetchPage(link.url, { fetch: fetchImpl, proxyUrl, extract: (html, base) => extractReadableHtml(html, base, { cap: WEB_PRINT_CAP, max: PARAGRAPH_MAX }) });
+      if (got?.ok && got.readable?.paragraphs?.length > paragraphs.length) {
+        paragraphs = got.readable.paragraphs;
+        full = true;
+      }
+      title ||= got?.readable?.title || "";
+    } catch { /* the stored rows */ }
+    if (!paragraphs.length) return null;
+    const made = webTextBlocks({ title: title || link.domain, paragraphs, highlights: stored.highlights });
+    return { ...made, source: { kind: "web", uid: spec.cardUid, url: link.url, title: made.title, full }, more: false, note: full ? "" : "Printing the stored text" };
+  }
+  if (spec?.kind === "epub") {
+    const chapter = await spec.book?.chapter?.(spec.chapterIndex);
+    if (!chapter) return null;
+    const ranges = [];
+    for (const hl of spec.highlights || []) {
+      if (chapterForHighlight(spec.book, hl) !== chapter.index) continue;
+      const at = locateHighlightInChapter(chapter.text, hl);
+      if (at) ranges.push({ start: at.start, end: at.end, color: hl.color });
+    }
+    const made = epubTextBlocks(chapter, ranges);
+    const title = [spec.book?.title, made.title].filter(Boolean).join(" · ");
+    return { ...made, title, source: { kind: "epub", uid: spec.epubUid, chapter: chapter.index, href: chapter.href, title }, more: false, note: "" };
+  }
+  if (spec?.kind === "page") {
+    const title = String(spec.title || "");
+    let outline = null;
+    try { outline = host?.pageOutline?.(title, MAX_PAGE_BLOCKS, { heading: true }); } catch { outline = null; }
+    if (!outline?.exists) return null;
+    const resolve = (uid) => { try { return host?.blockString?.(uid) || ""; } catch { return ""; } };
+    const made = pageTextBlocks({ title, blocks: outline.blocks, resolve });
+    const count = (list) => (list || []).reduce((n, b) => n + 1 + count(b.children), 0);
+    const more = made.more || count(outline.blocks) >= MAX_PAGE_BLOCKS;
+    return { ...made, source: { kind: "page", uid: outline.uid, title, offsets: "visible" }, more, note: more ? `Only the first ${MAX_PAGE_BLOCKS.toLocaleString("en-US")} blocks print` : "" };
+  }
+  return null;
+}
+
+// MN-13: what a printed text sheet's source reads like now, for a lift: { kind, title, blocks: [{ id, text }] } plus
+// what textWriteOps needs to write there (web: cardUid, highlightsUid, paragraphs; EPUB: epubUid, chapter, href,
+// chapterTitle, containerUid, starts, chapterText; page: strings Map uid -> block string, resolve). An article printed
+// from its stored rows is read from them again (no fetch). EPUB needs its book open (book: the open book or null).
+// Reads only. null when the source is gone or cannot be read.
+export async function liftTextSource(record, { host = null, fetch: fetchImpl = globalThis.fetch?.bind?.(globalThis), fetchPage = fetchReadable, book = null } = {}) {
+  const src = record?.source;
+  if (!src || typeof src !== "object") return null;
+  if (src.kind === "web") {
+    const cardUid = String(src.uid || "");
+    let string = "";
+    try { string = String(host?.blockString?.(cardUid) || ""); } catch { string = ""; }
+    if (!string) return null;
+    // An article printed from the stored rows reads from them again, so its paragraphs line up with what printed.
+    const noFetch = async () => null;
+    const now = await loadTextSource({ kind: "web", cardUid, string }, { host, fetch: fetchImpl, fetchPage: src.full ? fetchPage : noFetch });
+    if (!now) return null;
+    let kids = [];
+    try {
+      const tree = await host?.pullTree?.(cardUid, 3, 400);
+      kids = (Array.isArray(tree) ? tree : tree?.[":block/children"] || tree?.children) || [];
+    } catch { kids = []; }
+    const stored = readWebCardChildren(kids);
+    return { kind: "web", title: now.title, blocks: now.blocks, cardUid, highlightsUid: stored.highlightsUid || "", paragraphs: stored.paragraphs };
+  }
+  if (src.kind === "epub") {
+    const epubUid = String(src.uid || "");
+    if (!book || typeof book.chapter !== "function") return null;
+    const chapter = await book.chapter(Number(src.chapter) || 0);
+    if (!chapter) return null;
+    const made = epubTextBlocks(chapter, []);
+    const starts = new Map();
+    (chapter.blocks || []).forEach((b, i) => starts.set(`b${i}`, Number(b?.start) || 0));
+    let containerUid = "";
+    try { containerUid = highlightsContainerOf(host?.outlineKids?.([epubUid])?.get?.(epubUid)); } catch { containerUid = ""; }
+    return { kind: "epub", title: src.title || made.title, blocks: made.blocks, epubUid, chapter: chapter.index, href: chapter.href || src.href || "", chapterTitle: made.title || "", containerUid, starts, chapterText: String(chapter.text || "") };
+  }
+  if (src.kind === "page") {
+    const title = String(src.title || "");
+    let outline = null;
+    try { outline = host?.pageOutline?.(title, MAX_PAGE_BLOCKS, { heading: true }); } catch { outline = null; }
+    if (!outline?.exists) return null;
+    const resolve = (uid) => { try { return host?.blockString?.(uid) || ""; } catch { return ""; } };
+    const made = pageTextBlocks({ title, blocks: outline.blocks, resolve });
+    const strings = new Map();
+    const parents = new Map();
+    const walk = (list, up) => {
+      for (const b of list || []) {
+        if (b?.uid) { strings.set(String(b.uid), String(b.string ?? "")); if (up) parents.set(String(b.uid), up); }
+        walk(b?.children, b?.uid ? String(b.uid) : "");
+      }
+    };
+    walk(outline.blocks, "");
+    return { kind: "page", title: made.title, blocks: made.blocks, strings, parents, resolve };
+  }
+  return null;
+}
+
+// ctx: { doc, host, boardUid, load() -> Promise<{ title, blocks, marks, source, more, note }>, write(records),
+// toast, onClose, print, now, random, measure }. Records go under the board (boardUid), like a poster's.
+export function openTextPrintDialog(ctx) {
+  const { doc, host, boardUid, toast = () => {} } = ctx;
+  const saved = readPrefs(ctx).text || {};
+  const state = {
+    layout: TEXT_LAYOUTS.some((l) => l.key === saved.layout) ? saved.layout : "one",
+    paper: TEXT_PAPERS.includes(saved.paper) ? saved.paper : "letter",
+    from: 1, to: 1, count: 0,
+  };
+  const measure = ctx.measure || canvasMeasure(doc) || monoMeasure(0.5);
+  let text = null;
+  let plan = null;
+  let closed = false;
+  let busy = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    ui.root.remove();
+    ctx.onClose?.();
+  };
+  const ui = dialogShell(doc, "Print for markup", close);
+  ui.root.classList.add("pxd-print-dialog--text");
+  const layoutOf = () => ({ paper: state.paper, ...(TEXT_LAYOUTS.find((l) => l.key === state.layout) || TEXT_LAYOUTS[0]).layout });
+  const picked = () => {
+    const from = Math.min(state.count, Math.max(1, Math.round(Number(state.from)) || 1));
+    const to = Math.min(state.count, Math.max(from, Math.round(Number(state.to)) || from));
+    return { from, to, total: to - from + 1 };
+  };
+  const relayout = () => {
+    if (!text) return;
+    plan = layoutText({ title: text.title, blocks: text.blocks, layout: layoutOf(), measure });
+    const was = state.count;
+    // A range that covered the whole text keeps covering it when a new layout changes the sheet count.
+    const whole = !was || (Number(state.from) <= 1 && Number(state.to) >= Math.min(was, MAX_TEXT_SHEETS));
+    state.count = plan.total;
+    if (whole) { state.from = 1; state.to = Math.min(plan.total, MAX_TEXT_SHEETS); }
+    state.from = Math.min(state.from, state.count);
+    state.to = Math.min(Math.max(state.to, state.from), state.count);
+    from.max = String(state.count);
+    to.max = String(state.count);
+    from.value = String(state.from);
+    to.value = String(state.to);
+  };
+  const refresh = () => {
+    if (closed || !plan) return;
+    const { from: first, to: last, total } = picked();
+    const tooMany = total > MAX_TEXT_SHEETS;
+    const range = `${total} ${total === 1 ? "sheet" : "sheets"}${state.count > 1 ? `, ${first}${last > first ? `–${last}` : ""} of ${state.count}` : ""}`;
+    ui.status.textContent = tooMany ? `Up to ${MAX_TEXT_SHEETS} sheets at a time` : [range, text.note].filter(Boolean).join(" · ");
+    ui.print.disabled = busy || tooMany || !state.count;
+    ui.preview.innerHTML = textSheetSvg(plan, first - 1, { id: 1, title: text.title, marks: text.marks, measure });
+  };
+  ui.select("layout", "Layout", TEXT_LAYOUTS.map((l) => ({ value: l.key, label: l.label })), state.layout, (v) => { state.layout = v; relayout(); refresh(); });
+  ui.select("paper", "Paper", PAPERS.filter((p) => TEXT_PAPERS.includes(p.key)).map((p) => ({ value: p.key, label: p.label })), state.paper, (v) => { state.paper = v; relayout(); refresh(); });
+  const from = ui.number("from", "From sheet", 1, 1, (v) => { state.from = v; refresh(); });
+  const to = ui.number("to", "To sheet", 1, 1, (v) => { state.to = v; refresh(); });
+  ui.status.textContent = "Reading the text…";
+  ui.print.disabled = true;
+
+  const print = async () => {
+    if (busy || closed || !plan || !state.count) return false;
+    const { from: first, to: last, total } = picked();
+    if (total > MAX_TEXT_SHEETS) return false;
+    busy = true;
+    ui.print.disabled = true;
+    try {
+      const taken = new Set(sheetsOnBoard(host, boardUid).map((r) => r.id));
+      const madeAt = dateNow(ctx.now);
+      const pages = [];
+      const records = [];
+      const paper = PAPERS.find((p) => p.key === plan.layout.paper)?.label || "Letter";
+      for (let i = first - 1; i < last; i += 1) {
+        const sheet = plan.sheets[i];
+        const id = newSheetId(taken, ctx.random);
+        taken.add(id);
+        pages.push({ svg: textSheetSvg(plan, i, { id, title: text.title, marks: text.marks, measure }), w: sheet.w, h: sheet.h });
+        records.push(sheetRecord({
+          id, kind: "text", paper: plan.layout.paper, w: sheet.w, h: sheet.h, made: madeAt,
+          label: `${paper} text ${i + 1} of ${plan.total}`,
+          print: { margin: "narrow", family: TEXT_FAMILY },
+          ...textRecordFields(plan, i, { source: text.source, title: text.title, marks: text.marks, measure }),
+        }));
+      }
+      if (closed) return false;
+      const res = await ctx.write(records);
+      if (!res?.ok) { toast("Couldn't save the print record; nothing was printed"); return false; }
+      writePrefs(ctx, "text", { layout: state.layout, paper: state.paper });
+      close();
+      const printed = await (ctx.print || printFrame)(doc, printHtml(pages, { title: text.title || "Text" }));
+      if (!printed) toast("The print dialog could not be opened");
+      return printed;
+    } catch {
+      toast("Couldn't print the text");
+      return false;
+    } finally {
+      busy = false;
+    }
+  };
+  ui.print.addEventListener("click", () => { void print(); });
+
+  const ready = (async () => {
+    try { text = await ctx.load(); } catch { text = null; }
+    if (closed) return;
+    if (!text?.blocks?.length) { ui.status.textContent = "Couldn't read any text to print"; return; }
+    relayout();
+    refresh();
+  })();
+
+  return { el: ui.root, close, print, ready, state, get plan() { return plan; }, refresh, focus() { try { ui.cancel.focus(); } catch { /* stub */ } } };
 }

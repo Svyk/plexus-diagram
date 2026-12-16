@@ -6,6 +6,7 @@
 import {
   EPUB_PROP,
   EPUB_COLORS,
+  HL_MARKS,
   isEncryptedEpubUrl,
   epubFileTitle,
   parseEpubSource,
@@ -21,6 +22,7 @@ import {
 export {
   EPUB_PROP,
   EPUB_COLORS,
+  HL_MARKS,
   isEncryptedEpubUrl,
   epubFileTitle,
   parseEpubSource,
@@ -39,7 +41,8 @@ export const EPUB_LIMITS = Object.freeze({ entries: 500, total: 25 * 1024 * 1024
 const num = (v, d = 0) => (typeof v === "number" && Number.isFinite(v) ? v : d);
 
 // Plans one highlight: the Highlights container when missing, the quote block with its locator, an optional note.
-export function planEpubHighlightWrite({ epubUid, chapterIndex, chapterTitle = "", href = "", quote, offset, length, color = "yellow", note = "", containerUid = "" } = {}) {
+// keepNote: the note child is made even when empty (the Note button's margin note, in the highlight's undo step).
+export function planEpubHighlightWrite({ epubUid, chapterIndex, chapterTitle = "", href = "", quote, offset, length, color = "yellow", mark = "", note = "", containerUid = "", keepNote = false } = {}) {
   const text = String(quote ?? "").replace(/\s+/g, " ").trim();
   if (typeof epubUid !== "string" || !epubUid || !text) return null;
   const props = {
@@ -50,6 +53,7 @@ export function planEpubHighlightWrite({ epubUid, chapterIndex, chapterTitle = "
       offset: Math.max(0, Math.floor(num(offset))),
       length: Math.max(0, Math.floor(num(length, text.length))),
       color: EPUB_COLORS.includes(color) ? color : "yellow",
+      ...(HL_MARKS.includes(mark) ? { mark } : {}),
       ...(chapterTitle ? { chapterTitle: String(chapterTitle).slice(0, 200) } : {}),
     },
   };
@@ -58,7 +62,7 @@ export function planEpubHighlightWrite({ epubUid, chapterIndex, chapterTitle = "
     container: containerUid ? null : { parentUid: epubUid, string: EPUB_HIGHLIGHTS_TITLE, open: false },
     containerUid: containerUid || "",
     block: { string: epubHighlightString(text), props },
-    note: noteText ? { string: noteText } : null,
+    note: noteText || keepNote ? { string: noteText } : null,
   };
 }
 
@@ -71,20 +75,41 @@ export function highlightsContainerOf(rows) {
 }
 
 // Runs the plan in one undo step. Returns the new highlight's uid ("" when nothing was written).
-export async function writeEpubHighlight(host, fields) {
-  if (!host || typeof host.createBlock !== "function") return "";
+// With { detail: true } returns { uid, noteUid }. A write that fails part way takes back what it made, in the same
+// undo step, and throws.
+export async function writeEpubHighlight(host, fields, { detail = false } = {}) {
+  const none = detail ? { uid: "", noteUid: "" } : "";
+  if (!host || typeof host.createBlock !== "function") return none;
   let containerUid = "";
   try { containerUid = highlightsContainerOf(host.outlineKids?.([fields?.epubUid])?.get?.(fields?.epubUid)); } catch { containerUid = ""; }
   const plan = planEpubHighlightWrite({ ...fields, containerUid });
-  if (!plan) return "";
+  if (!plan) return none;
   const run = async () => {
-    let parent = plan.containerUid;
-    if (!parent) parent = await host.createBlock({ parentUid: plan.container.parentUid, string: plan.container.string, open: false });
-    const uid = await host.createBlock({ parentUid: parent, string: plan.block.string, props: plan.block.props });
-    if (plan.note) await host.createBlock({ parentUid: uid, string: plan.note.string });
-    return uid;
+    const made = [];
+    try {
+      let parent = plan.containerUid;
+      if (!parent) {
+        parent = await host.createBlock({ parentUid: plan.container.parentUid, string: plan.container.string, open: false });
+        made.push(parent);
+      }
+      const uid = await host.createBlock({ parentUid: parent, string: plan.block.string, props: plan.block.props });
+      made.push(uid);
+      let noteUid = "";
+      if (plan.note) {
+        noteUid = await host.createBlock({ parentUid: uid, string: plan.note.string });
+        if (typeof noteUid !== "string" || !noteUid) throw new Error("note not made");
+      }
+      return { uid, noteUid };
+    } catch (error) {
+      for (const uid of made.reverse()) {
+        if (typeof uid !== "string" || !uid) continue;
+        try { await host.deleteBlock?.(uid); } catch { /* gone */ }
+      }
+      throw error;
+    }
   };
-  return typeof host.group === "function" ? host.group(run, "EPUB highlight") : run();
+  const got = await (typeof host.group === "function" ? host.group(run, "EPUB highlight") : run());
+  return detail ? got : got.uid;
 }
 
 // Every highlight of a book: the Highlights container's children, then any direct child that carries a locator.

@@ -21,7 +21,7 @@ import { placePopover } from "../relchips.js";
 import { chromeObstacles } from "./avoid.js";
 import { createDragGhost, dispatchDrop } from "./drag-ghost.js";
 import { renderEnginesPanel } from "./engines-panel.js";
-import { makeHighlight, selectionBarPlacement, selectionInReader } from "./make-highlight.js";
+import { makeHighlight, roamTipSaveButton, selectionBarPlacement, selectionInReader } from "./make-highlight.js";
 import { highlightOfSelection, highlightShapes, highlightsInClips, paragraphRect } from "../model/clipping.js";
 import { renderParseStatus } from "./parse-status.js";
 import { readShowParsed, writeShowParsed } from "./page-chips.js";
@@ -36,6 +36,7 @@ import { pdfNameFor } from "../model/pdf-name-for.js";
 import { motionRouter } from "./card-parse-motion.js";
 import { createReadDrawer } from "./read-drawer.js";
 import { createPdfAnnotateLayer } from "./pdf-annotate-layer.js";
+import { createReadMargin, marginFitScale, selectionFractions, selectionPosition } from "./read-margin.js";
 
 const PLACE_W = 300;
 const PLACE_H = 140;
@@ -128,6 +129,20 @@ export function placeDecision(row, items, origin) {
   const item = placePayload(row, origin);
   if (!item) return { kind: "none" };
   return { kind: "create", item };
+}
+
+// MN-3: several rows placed together (a margin note and its highlights), stacked `step` apart from `origin`.
+// Rows already on the board pulse; the rest become cards for one addRefCards call (one undo step).
+export function placeManyPlan(rows, items, origin, step = 160) {
+  const create = [];
+  const pulse = [];
+  const at = origin || { x: 0, y: 0 };
+  (Array.isArray(rows) ? rows : []).forEach((row, i) => {
+    const decision = placeDecision(row, items, { x: at.x, y: at.y + i * step });
+    if (decision.kind === "pulse" && decision.uid) pulse.push(decision.uid);
+    else if (decision.kind === "create") create.push(decision.item);
+  });
+  return { create, pulse };
 }
 
 function svgIcon(doc, pathD, stroke) {
@@ -229,6 +244,10 @@ export function createReadPane({
   // Injection point for an in-browser OCR source: { status(): {state, progress?, mb?}, download(), cancel(),
   // read({ pages, url, getPdf, signal, onProgress }) -> pxd-ocr/1 page records }. None ships yet.
   deviceOcr = null,
+  // MN-3: the margin API (session.margin), or a function that makes it on first open. Tests pass a fake.
+  margin = null,
+  // MN-3: several rows placed beside the reader at once (a margin note and its highlights), in one undo step.
+  onPlaceMany = null,
 } = {}) {
   const el = (tag, cls, parent) => {
     const node = doc.createElement(tag);
@@ -357,6 +376,11 @@ export function createReadPane({
   const clipBtn = pillButton(doc, el, pill, "Clip a region to the board", "✂");
   clipBtn.classList.add("pxd-read__clip");
   clipBtn.setAttribute("aria-pressed", "false");
+  // MN-3: margin notes on or off, remembered on this device. Shown only when the margin API is there.
+  const marginBtn = pillButton(doc, el, pill, "Margin notes", "¶");
+  marginBtn.classList.add("pxd-read__margin");
+  marginBtn.setAttribute("data-tip", "read.margin");
+  marginBtn.setAttribute("aria-pressed", "false");
   const parsedMount = el("div", "pxd-read__parsed", pane);
   const drawerMount = el("div", "pxd-read__drawer", pane);
   // U3. Selection bar: Copy · Card · Quote · drag handle. Placed below Roam's own tip, never over it.
@@ -364,7 +388,7 @@ export function createReadPane({
   bar.setAttribute("role", "toolbar");
   bar.setAttribute("aria-label", "Selection");
   setHidden(bar, true);
-  for (const [act, text, tip] of [["copy", "Copy", "read.sel.copy"], ["clip", "Clip to board", "read.sel.clip"], ["card", "Card", "read.sel.card"], ["quote", "Quote", "read.sel.quote"], ["ask", "Ask AI", "read.sel.ask"], ["basket", "Add to question", "read.sel.basket"]]) {
+  for (const [act, text, tip] of [["note", "Note", "read.sel.note"], ["copy", "Copy", "read.sel.copy"], ["clip", "Clip to board", "read.sel.clip"], ["card", "Card", "read.sel.card"], ["quote", "Quote", "read.sel.quote"], ["ask", "Ask AI", "read.sel.ask"], ["basket", "Add to question", "read.sel.basket"]]) {
     const button = el("button", "pxd-selbar__btn pxd-chrome", bar);
     button.type = "button";
     const mark = act === "ask" && typeof doc.createTextNode === "function" ? askAiIcon(doc, 14) : null;
@@ -387,6 +411,11 @@ export function createReadPane({
   let legacyKept = null;
   // HEP-11: Pen and Note on the PDF pages. Made once the reader box exists (below).
   let annot = null;
+  // MN-3: the margin column. Made on the first open when a margin API is there; null keeps the 3.67.0 pane.
+  let readMargin = null;
+  let marginTried = false;
+  // A press on a highlight mark shows the bar with Note only (the mark's uid and client rect).
+  let markBar = null;
 
   let openFlag = false;
   let mountW = 0;
@@ -490,6 +519,7 @@ export function createReadPane({
     try { watchOff = host.watchPage(name, () => refreshList()); } catch { watchOff = null; }
   };
   const clearLive = () => {
+    try { readMargin?.detach(); } catch { /* margin */ }
     disarm();
     stopFirstHlWatch();
     detachReaderWatch();
@@ -739,9 +769,11 @@ export function createReadPane({
     } catch { placedItems = []; }
     if (openFlag) {
       try { annot?.setTree(tree); } catch { /* overlay */ }
+      if (readMargin) { try { readMargin.setShapes(highlightShapes(tree)); } catch { /* margin */ } }
     }
     let rows = [];
     try { rows = highlightRows(tree, { placed: placedItems }); } catch { rows = []; }
+    if (readMargin) { try { rows = readMargin.decorate(rows); } catch { /* margin */ } }
     totalRows = rows.length;
     if (boardOnly) {
       const keep = highlightsInClips(highlightShapes(tree), clipList);
@@ -974,6 +1006,11 @@ export function createReadPane({
     }
   };
 
+  // A highlight's Note: its margin note when the margin is on, else Roam's sidebar (the 3.67.0 path).
+  function noteRow(row) {
+    if (readMargin?.isOn() && row?.uid) { void readMargin.noteFor(row.uid); return; }
+    try { onNote?.(row); } catch { /* host */ }
+  }
   const rowFromEvent = (event) => {
     const node = event.target?.closest?.(".pxd-read__row");
     if (!node || !list?.contains?.(node)) return null;
@@ -993,9 +1030,7 @@ export function createReadPane({
     if (event.target?.closest?.(".pxd-read__note")) {
       event.stopPropagation();
       const row = rowFromEvent(event);
-      if (row) {
-        try { onNote?.(row); } catch { /* host */ }
-      }
+      if (row) noteRow(row);
       return;
     }
     if (event.target?.closest?.("button")) return;
@@ -1049,6 +1084,7 @@ export function createReadPane({
     armedUid = "";
     armedHighlight = null;
     armedPart = null;
+    try { readMargin?.hover(null); } catch { /* margin */ }
     live.classList?.remove("pxd-read__live--overmark");
   };
   const armTarget = (node, found, part) => {
@@ -1061,6 +1097,7 @@ export function createReadPane({
     armedUid = found.uid;
     armedHighlight = found.highlight || null;
     armedPart = part || null;
+    try { readMargin?.hover(found.uid); } catch { /* margin */ }
     node.draggable = true;
     try { node.setAttribute?.("draggable", "true"); } catch { /* stub */ }
     live.classList?.add("pxd-read__live--overmark");
@@ -1241,6 +1278,9 @@ export function createReadPane({
       // A click inside the selection collapses it, as it would without us.
       clearLiveSelection();
       hideBar();
+    } else if (p.kind === "mark" && readMargin?.active()) {
+      // MN-3: a click on a highlight offers Note on the bar, below Roam's own tip. Nothing is written yet.
+      showMarkBar(p.uid, p.from);
     }
     endPress();
   };
@@ -1368,6 +1408,10 @@ export function createReadPane({
       startPress({ kind: "text", text: hit.text, page: hit.page, from: hit.rect }, event);
       return;
     }
+    // A press in the reader outside Roam's colour tip starts a new selection or dismisses the picker: a pending Note
+    // press is over. Not on every hideBar: a colour pick clears the selection (and the bar) before Roam's highlight
+    // reaches the list, and the note must still follow it.
+    if (!event.target?.closest?.(".PdfHighlighter__tip-container")) readMargin?.clearPending?.();
     hideBar();
   };
   // Mousedown inside the selection would collapse it or start the browser's own text drag.
@@ -1489,6 +1533,7 @@ export function createReadPane({
   const onBarKey = (event) => {
     if (event.key !== "Escape" || !barInfo) return;
     escSeen = event;
+    readMargin?.clearPending?.();
     hideBar();
   };
   let escSeen = null;
@@ -1502,6 +1547,7 @@ export function createReadPane({
     cancelBarTimers();
     disarmBarKeys();
     barInfo = null;
+    markBar = null;
     setHidden(bar, true);
   }
   const tipRect = () => {
@@ -1509,11 +1555,23 @@ export function createReadPane({
     const r = rectOf(tip);
     return r && r.right > r.left && r.bottom > r.top ? r : null;
   };
+  // MN-3: Note shows only with a margin; a bar for a highlight mark shows Note alone.
+  const paintBarActs = () => {
+    const onMark = Boolean(barInfo?.mark);
+    for (const button of bar.querySelectorAll?.("[data-act]") || []) {
+      const act = button.getAttribute?.("data-act");
+      setHidden(button, act === "note" ? !readMargin : onMark);
+    }
+    setHidden(barHandle, onMark);
+  };
   const placeBar = () => {
     if (!openFlag || dragging) return;
-    const info = selectionInReader(selectionOf(), live);
+    const sel = selectionInReader(selectionOf(), live);
+    if (sel) markBar = null;
+    const info = sel || (markBar ? { text: "", page: markBar.page, rect: markBar.rect, mark: markBar.uid } : null);
     if (!info || !info.rect) { hideBar(); return; }
     barInfo = info;
+    paintBarActs();
     armBarKeys();
     setHidden(bar, false);
     const paneBox = rectOf(pane);
@@ -1529,6 +1587,13 @@ export function createReadPane({
     const originY = usePane ? paneBox.top : 0;
     bar.style.left = `${Math.round(at.left - originX)}px`;
     bar.style.top = `${Math.round(at.top - originY)}px`;
+  };
+  const showMarkBar = (uid, rect) => {
+    if (!uid || !rect) return;
+    const row = catalog.find((entry) => entry.uid === uid);
+    markBar = { uid, rect, page: typeof row?.page === "number" ? row.page : null };
+    cancelBarTimers();
+    barTimers.push(later(placeBar, 0), later(placeBar, BAR_SETTLE_MS));
   };
   const HL_MARK_SELECTOR = `${PDF_MARK}, .TextHighlight, .Highlight, .Highlight__part, .rm-pdf-highlight, [data-highlight-id]`;
   const isHighlightNode = (node) => {
@@ -1650,6 +1715,12 @@ export function createReadPane({
     if (!act || !barInfo) return;
     event.stopPropagation?.();
     const { text, page } = barInfo;
+    if (act === "note") {
+      const info = barInfo;
+      hideBar();
+      void noteFromBar(info);
+      return;
+    }
     if (act === "copy") {
       void writeClip(text).then(() => toast("Copied"), () => toast("Copy failed"));
       return;
@@ -1690,8 +1761,54 @@ export function createReadPane({
       void Promise.resolve(fn({ text, page, pdfUid: current.cardUid || "", quote: act === "quote" })).catch(() => {});
     } catch { /* host */ }
   };
+  // MN-3: Note on the bar. A mark's own highlight, the highlight a selection lies on, or a new highlight first (Roam
+  // writes it; its note follows, see notePending). Then the note box in the margin, focused.
+  const noteFromBar = async (info) => {
+    if (!readMargin || !info) return;
+    stampUser();
+    if (info.mark) { await readMargin.noteFor(info.mark); return; }
+    let rects = [];
+    try { rects = [...(info.range?.getClientRects?.() || [])]; } catch { rects = []; }
+    const box = layerBox(info.pageEl);
+    const fracs = selectionFractions(rects, box);
+    let hl = "";
+    try { hl = highlightOfSelection(highlightShapes(treeOf()), info.page, fracs); } catch { hl = ""; }
+    if (hl) { await readMargin.noteFor(hl); return; }
+    const position = selectionPosition(rects, box, info.page);
+    if (!position) { toast("Could not find the selection on the page"); return; }
+    readMargin.notePending({ page: info.page, fracs });
+    let made = null;
+    try {
+      made = await makeHighlight({
+        block: { type: "para", page: info.page, text: info.text },
+        position,
+        live,
+        pageEl: info.pageEl,
+        page: { n: info.page, w: box.width, h: box.height },
+        getContext: () => readerContext(),
+        adoptCreated: () => { try { refreshList(); } catch { /* list */ } },
+        toast,
+        tipButton: () => roamTipSaveButton(live),
+      });
+    } catch { made = null; }
+    // Only Roam's tip button or its colour picker writes the highlight later; any other end of the press leaves nothing
+    // waiting.
+    if (made?.path !== "picker" && made?.path !== "tip") readMargin.clearPending();
+    if (made?.path === "roam" && made.uid) await readMargin.noteFor(made.uid);
+  };
   // Buttons on the bar must not take the selection away.
   const onSelBarMouseDown = (event) => { event.preventDefault?.(); };
+  // LIVE-M: Note runs on the button's mouseup. Roam's selection tip is still on screen then, and gone once the click
+  // is dispatched (live 2026-12-15), so a fresh selection's highlight is written through Roam's own tip button. The
+  // click that follows finds the bar hidden and does nothing; a keyboard press (click only) still runs Note there.
+  const onSelBarMouseUp = (event) => {
+    if (event.button != null && event.button !== 0) return;
+    const act = event.target?.closest?.("[data-act]")?.getAttribute?.("data-act");
+    if (act !== "note" || !barInfo) return;
+    const info = barInfo;
+    hideBar();
+    void noteFromBar(info);
+  };
   const onBarHandleDown = (event) => {
     if (event.button != null && event.button !== 0) return;
     if (!barInfo) return;
@@ -1944,7 +2061,16 @@ export function createReadPane({
     searchWatch = { node: input, fn };
     try { input.focus?.(); } catch { /* stub */ }
   };
+  // MN-3: a fit that leaves the margin's room is ours; Roam's own fit fills the whole width.
+  const refit = () => {
+    if (!openFlag) return;
+    userZoomed = false;
+    fitDone = false;
+    fitState.clicks = 0;
+    armFit();
+  };
   const proxyPill = (name) => {
+    if (name === "fit" && marginReserve() > 0) { refit(); return; }
     if (name === "zoomIn" || name === "zoomOut") userZoomed = true;
     if (name === "fit") fitDone = true;
     const button = pillActions(toolbarButtons())[name];
@@ -2038,6 +2164,7 @@ export function createReadPane({
     settleNoted = true;
     paintPill();
     attachReaderWatch();
+    try { readMargin?.attach(); } catch { /* margin */ }
     emitSnapshot("settle");
   };
   const cancelFit = () => {
@@ -2058,6 +2185,9 @@ export function createReadPane({
     return false;
   };
   // P32-3. Geometry of the first painted page against the scroller that holds it.
+  const marginReserve = () => {
+    try { return Number(readMargin?.fitReserve?.()) || 0; } catch { return 0; }
+  };
   const fitGeom = () => {
     const scroller = live.querySelector?.(".PdfHighlighter") || live.querySelector?.(".rm-pdf-viewer-container");
     const page = live.querySelector?.(".page");
@@ -2068,7 +2198,8 @@ export function createReadPane({
     if (!(pageW > 0)) pageW = parseFloat(page.style?.width) || 0;
     try { viewW = Number(scroller.clientWidth) || Number(scroller.getBoundingClientRect?.()?.width) || 0; } catch { viewW = 0; }
     if (!(pageW > 0) || !(viewW > 0)) return null;
-    return { pageW, viewW };
+    // MN-3: with the margin on, the page fits what the column leaves.
+    return { pageW, viewW: viewW - marginReserve(), fullW: viewW };
   };
   const pressZoom = (name) => {
     const button = pillActions(toolbarButtons())[name];
@@ -2135,7 +2266,14 @@ export function createReadPane({
         fitState.path = "viewer";
         let set = false;
         autoZoom = true;
-        try { viewer.currentScaleValue = "page-width"; set = true; } catch { set = false; }
+        const reserve = marginReserve();
+        if (reserve > 0) {
+          const g = fitGeom();
+          const scale = g ? marginFitScale({ scale: Number(viewer.currentScale), pageW: g.pageW, viewW: g.fullW, reserve }) : 0;
+          try { if (scale > 0) { viewer.currentScale = scale; set = true; } } catch { set = false; }
+        } else {
+          try { viewer.currentScaleValue = "page-width"; set = true; } catch { set = false; }
+        }
         autoZoom = false;
         if (set) {
           // Verify after the re-render; a viewer that ignored the value falls back to the buttons.
@@ -2209,8 +2347,11 @@ export function createReadPane({
       try { onPlace?.(row); } catch { /* host */ }
       showHighlight(row);
     },
-    onNote(row) {
-      try { onNote?.(row); } catch { /* host */ }
+    onNote(row) { noteRow(row); },
+    // MN-3: the margin line on a row focuses that note in the column.
+    onMarginNote(row) {
+      if (!readMargin || !row?.uid) { noteRow(row); return; }
+      if (!readMargin.focusFor(row.uid)) void readMargin.noteFor(row.uid);
     },
     ...(typeof onAskHighlight === "function" ? {
       onAsk(row, opts) {
@@ -2298,6 +2439,51 @@ export function createReadPane({
     onSaved: () => refreshList(),
     onPinClick: revealHighlight,
   });
+  // MN-3. The margin column, made on the first open (the reader piece is loaded by then; start code never builds it).
+  const paintMarginBtn = () => {
+    setHidden(marginBtn, !readMargin);
+    marginBtn.setAttribute("aria-pressed", readMargin?.isOn() ? "true" : "false");
+  };
+  const placeRows = (rows) => {
+    if (typeof onPlaceMany === "function") {
+      try { onPlaceMany(rows); } catch { /* host */ }
+      return;
+    }
+    for (const row of rows) { try { onPlace?.(row); } catch { /* host */ } }
+  };
+  const ensureReadMargin = () => {
+    if (readMargin || marginTried) return readMargin;
+    marginTried = true;
+    let api = null;
+    try { api = typeof margin === "function" ? margin() : margin; } catch { api = null; }
+    if (!api) { try { api = session?.ensureMargin?.() ?? null; } catch { api = null; } }
+    if (!api) return null;
+    readMargin = createReadMargin({
+      doc,
+      live,
+      pane,
+      dockParent: stage,
+      margin: api,
+      storage,
+      onState: () => paintMarginBtn(),
+      onData: () => {
+        try { drawer?.refresh?.(); } catch { /* drawer */ }
+        if (legacyKept && drawer !== legacyKept) { try { legacyKept.refresh(); } catch { /* list */ } }
+      },
+      onPlaceNote: (rows) => placeRows(rows),
+      onJump: (uid) => locateHighlight(uid),
+    });
+    paintMarginBtn();
+    return readMargin;
+  };
+  setHidden(marginBtn, true);
+  listen(marginBtn, "click", (event) => {
+    event.stopPropagation();
+    if (!readMargin) return;
+    readMargin.setOn(!readMargin.isOn());
+    paintMarginBtn();
+    if (openFlag && !userZoomed) refit();
+  });
   list = drawerMount.querySelector?.(".pxd-read__list") || null;
   colorSel = drawerMount.querySelector?.(".pxd-read__color") || null;
   pageFilt = drawerMount.querySelector?.(".pxd-read__pagefilt") || null;
@@ -2344,6 +2530,7 @@ export function createReadPane({
   listen(drawerMount, "pointerdown", onDrawerDown, true);
   listen(bar, "click", onSelBarClick);
   listen(bar, "mousedown", onSelBarMouseDown);
+  listen(bar, "mouseup", onSelBarMouseUp);
   listen(barHandle, "pointerdown", onBarHandleDown);
   listen(live, "dragstart", onMarkDrag);
   if (root) listen(root, "drop", clearDragClass);
@@ -3114,7 +3301,9 @@ export function createReadPane({
         narrowTab = "page";
         applyModeClass();
       }
+      ensureReadMargin();
       const remounted = mountReader(blockUid);
+      try { readMargin?.attach(); } catch { /* margin */ }
       // A remount with nothing to restore fits again; one with a kept zoom gets it back after the jump.
       if (remounted && !(kept && jumping)) fitDone = false;
       attachReaderWatch();
@@ -3164,6 +3353,8 @@ export function createReadPane({
       try { drawer?.dispose?.(); } catch { /* drawer */ }
       textLayer.dispose();
       try { annot?.dispose(); } catch { /* overlay */ }
+      try { readMargin?.destroy(); } catch { /* margin */ }
+      readMargin = null;
       for (const [node, type, fn, capture] of armed) node.removeEventListener?.(type, fn, capture);
       armed.length = 0;
     },
@@ -3237,5 +3428,13 @@ export function createReadPane({
     textLayerStats: () => textLayer.stats(),
     selectionBarOpen: () => Boolean(barInfo) && !bar.hasAttribute("hidden"),
     annotate: () => annot,
+    margin: () => readMargin,
+    // Start code asks this (board-view's input listener): Roam's block editor in a margin note is a Roam edit.
+    inMargin: (el) => {
+      try {
+        const col = readMargin?.isOn?.() ? readMargin.element?.() : null;
+        return Boolean(el && col?.isConnected !== false && col?.contains?.(el));
+      } catch { return false; }
+    },
   };
 }

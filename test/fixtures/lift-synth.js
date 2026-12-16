@@ -1012,6 +1012,177 @@ export function makeCase(seed, opts = {}) {
   return { desc, photo, truth, renderOriginal: originalRenderer(desc) };
 }
 
+// ---- margin notes (L7): one note, several links ----
+
+// The scenes of linkSheet: each a note (or two) in a margin tied to marked passages by arrows or plain lines.
+export const LINK_SCENES = Object.freeze(["two-arrows", "line-and-arrow", "near", "shared", "crossing", "both-margins"]);
+
+// A sheet of the given scene, drawn on the text of makeSheet(seed) with no other marks. Truth notes carry `anchors`
+// (indices of every passage they are tied to, top to bottom) and `anchor` (the first).
+export function linkSheet(seed, scene) {
+  const base = makeSheet(seed, { pens: 0, highlights: 0, notes: 0 });
+  const R = rng(seed * 4241 + LINK_SCENES.indexOf(scene) + 7);
+  const { sheet, lines } = base;
+  const xh = 1.75;
+  const body = lines.filter((ln) => ln.words.length >= 6 && ln.top > 60 && ln.bottom < sheet.h - 60);
+  const pens = [];
+  const highlights = [];
+  const drawn = [];
+  const sample = (fn, len, step = 0.25) => {
+    const n = Math.max(2, Math.ceil(len / step));
+    const pts = [];
+    for (let i = 0; i <= n; i += 1) pts.push(fn(i / n));
+    return pts;
+  };
+  const ink = [25, 25, 35];
+  const lineAt = (k) => body[Math.min(body.length - 1, Math.max(0, k))];
+  const highlight = (ln, a, b, color) => {
+    highlights.push({ color, x0: ln.words[a].x0 - 0.8, x1: ln.words[b].x1 + 0.8, y0: ln.base - xh * 1.9, y1: ln.base + xh * 0.75, wobble: R() * 1000, line: ln, words: [a, b] });
+    return highlights.length - 1;
+  };
+  // A ref to a drawn mark is its index after the highlights; resolved once all highlights are in.
+  const later = (i) => ({ drawn: i });
+  const underline = (ln, a, b) => {
+    const x0 = ln.words[a].x0;
+    const x1 = ln.words[b].x1;
+    pens.push({ color: [185, 30, 40], width: 0.6, points: sample((t) => ({ x: x0 + (x1 - x0) * t, y: ln.base + 1.3 + 0.2 * Math.sin(t * 9) }), x1 - x0) });
+    drawn.push({ kind: "underline", pens: [pens.length - 1], text: [{ x0, x1, y0: ln.top, y1: ln.bottom }] });
+    return later(drawn.length - 1);
+  };
+  const sidebar = (x, k0, k1) => {
+    const ya = lineAt(k0).top;
+    const yb = lineAt(k1).bottom;
+    pens.push({ color: [28, 48, 150], width: 0.6, points: sample((t) => ({ x: x + 0.3 * Math.sin(t * 5), y: ya + (yb - ya) * t }), yb - ya) });
+    const beside = lines.filter((ln) => ln.words.length && ln.bottom > ya && ln.top < yb && (ln.base - ya) > -0.5 && ln.base <= yb + 0.5);
+    drawn.push({ kind: "sidebar", pens: [pens.length - 1], text: beside.map((ln) => ({ x0: ln.words[0].x0, x1: ln.words[ln.words.length - 1].x1, y0: ln.top, y1: ln.bottom })) });
+    return later(drawn.length - 1);
+  };
+  // A one-row handwritten note of two words from x0 (as makeSheet writes notes).
+  const note = (x0, y) => {
+    const ids = [];
+    let x = x0;
+    for (let wd = 0; wd < 2; wd += 1) {
+      const len = 4 + R() * 2;
+      const om = 1.9 + R() * 0.4;
+      const ph = R() * 6;
+      const x1 = x;
+      pens.push({ color: ink, width: 0.5, points: sample((t) => {
+        const u = t * len;
+        return { x: x1 + u - 0.75 * Math.sin(om * u), y: y - 1.15 * Math.cos(om * u) - 1.4 * Math.max(0, Math.sin(u * 0.9 + ph)) ** 8 + 0.2 * Math.sin(u * 2.3 + ph) };
+      }, len * 4, 0.15) });
+      ids.push(pens.length - 1);
+      x += len + 2;
+    }
+    drawn.push({ kind: "note", pens: ids, text: [], rows: 1, anchors: [] });
+    return drawn.length - 1;
+  };
+  // Where a link leaves note n: 2 mm off its ink on the side facing the text (as makeSheet draws), dy below its middle.
+  const from = (n, dy = 0) => {
+    const b = inkBox(pens, drawn[n].pens);
+    return { x: b.x0 < sheet.w / 2 ? b.x1 + 2 : b.x0 - 2, y: (b.y0 + b.y1) / 2 + dy };
+  };
+  const link = (n, tail, head, to, withHead) => {
+    const ids = [pens.length];
+    pens.push({ color: ink, width: 0.6, points: sample((t) => ({ x: tail.x + (head.x - tail.x) * t, y: tail.y + (head.y - tail.y) * t + 0.6 * Math.sin(t * 3.14) }), Math.hypot(head.x - tail.x, head.y - tail.y)) });
+    if (withHead) {
+      const ang = Math.atan2(head.y - tail.y, head.x - tail.x);
+      for (const d of [2.6, -2.6]) {
+        const hx = head.x - 2.6 * Math.cos(ang + d / 6);
+        const hy = head.y - 2.6 * Math.sin(ang + d / 6);
+        pens.push({ color: ink, width: 0.6, points: sample((t) => ({ x: head.x + (hx - head.x) * t, y: head.y + (hy - head.y) * t }), 2.6) });
+        ids.push(pens.length - 1);
+      }
+    }
+    drawn[n].anchors.push(to);
+    drawn.push({ kind: "arrow", pens: ids, text: [], tail, head, target: null, from: { drawn: n }, to, linked: true });
+  };
+  const L = 3;
+  const R0 = sheet.w - 21;
+  const k = 2 + Math.floor(R() * Math.max(1, body.length - 12));
+  const mid = (ln) => (ln.top + ln.bottom) / 2;
+  if (scene === "two-arrows") {
+    const [a, b] = [lineAt(k), lineAt(k + 4)];
+    const h1 = highlight(a, 0, 2, "yellow");
+    const h2 = highlight(b, 0, 3, "green");
+    const n = note(L, (mid(a) + mid(b)) / 2);
+    link(n, from(n, -1.5), { x: a.words[0].x0 - 1.5, y: mid(a) }, h1, true);
+    link(n, from(n, 1.5), { x: b.words[0].x0 - 1.5, y: mid(b) }, h2, true);
+  } else if (scene === "line-and-arrow") {
+    // A plain line up to an underline, an arrow down to a side bar in the same margin.
+    const a = lineAt(k);
+    const u = underline(a, 0, 2);
+    const sb = sidebar(20.5, k + 5, k + 8);
+    const n = note(L, mid(lineAt(k + 2)));
+    link(n, from(n, -1.5), { x: a.words[0].x0 - 1.2, y: a.base + 1.3 }, u, false);
+    const b = inkBox(pens, drawn[n].pens);
+    link(n, { x: (b.x0 + b.x1) / 2, y: b.y1 + 1.5 }, { x: 20.5, y: lineAt(k + 5).top - 1.2 }, sb, true);
+  } else if (scene === "near") {
+    const a = lineAt(k);
+    const h1 = highlight(a, 0, 3, "yellow");
+    const n = note(L, mid(a) + 0.5);
+    drawn[n].anchors.push(h1);
+  } else if (scene === "shared") {
+    const a = lineAt(k);
+    const h1 = highlight(a, 2, 4, "pink");
+    const n1 = note(L, mid(lineAt(k + 3)));
+    link(n1, from(n1, -1), { x: a.words[2].x0 - 1.5, y: mid(a) + 0.5 }, h1, true);
+    const n2 = note(R0, mid(lineAt(k + 3)));
+    link(n2, from(n2, -1), { x: a.words[4].x1 + 1.5, y: mid(a) + 0.5 }, h1, true);
+  } else if (scene === "crossing") {
+    const [a, b] = [lineAt(k), lineAt(k + 6)];
+    const h1 = highlight(a, 0, 2, "yellow");
+    const h2 = highlight(b, 0, 2, "blue");
+    const n1 = note(L, mid(lineAt(k + 1)));
+    const n2 = note(L, mid(lineAt(k + 5)));
+    link(n1, from(n1, 1), { x: b.words[0].x0 - 1.2, y: mid(b) - 1 }, h2, false);
+    link(n2, from(n2, -1), { x: a.words[0].x0 - 1.2, y: mid(a) + 1 }, h1, false);
+  } else if (scene === "both-margins") {
+    const [a, b] = [lineAt(k), lineAt(k + 5)];
+    const h1 = highlight(a, 0, 2, "yellow");
+    const last = b.words.length - 1;
+    const h2 = highlight(b, last - 2, last, "green");
+    const n1 = note(L, mid(lineAt(k + 2)));
+    link(n1, from(n1, -1.5), { x: a.words[0].x0 - 1.5, y: mid(a) }, h1, true);
+    const n2 = note(R0, mid(lineAt(k + 3)));
+    link(n2, from(n2, 1.5), { x: b.words[last].x1 + 1.5, y: mid(b) }, h2, false);
+  } else throw new Error(`unknown scene ${scene}`);
+  // Resolve refs: highlights keep their index, drawn marks follow them.
+  const ref = (r) => (r && typeof r === "object" ? highlights.length + r.drawn : r);
+  for (const d of drawn) {
+    if (d.anchors) {
+      d.anchors = d.anchors.map(ref);
+      d.anchors.sort((p, q) => topOf(p) - topOf(q));
+      d.anchor = d.anchors.length ? d.anchors[0] : null;
+    }
+    if (d.kind === "arrow") { d.from = ref(d.from); d.to = ref(d.to); }
+  }
+  function topOf(i) {
+    if (i < highlights.length) return (highlights[i].y0 + highlights[i].y1) / 2;
+    const d = drawn[i - highlights.length];
+    let y0 = Infinity, y1 = -Infinity;
+    for (const id of d.pens) for (const q of pens[id].points) { y0 = Math.min(y0, q.y); y1 = Math.max(y1, q.y); }
+    return (y0 + y1) / 2;
+  }
+  const marks = markTruth(highlights, drawn, pens);
+  marks.forEach((m, i) => { if (m.kind === "note") m.anchors = drawn[i - highlights.length].anchors; });
+  return { ...base, highlights, pens, marks, scene };
+}
+
+// One link-sheet case: sheet, photo and renderOriginal, as makeCase.
+export function makeLinkCase(seed, scene, opts = {}) {
+  const desc = linkSheet(seed, scene);
+  const long = opts.long || 1800;
+  const { photo, truth } = makePhoto(desc, { ...opts, seed, width: Math.round((long * 3) / 4), height: long });
+  return { desc, photo, truth, renderOriginal: originalRenderer(desc) };
+}
+
+// Anchor recall and precision over the true notes that carry `anchors`: a true note's found anchors are those of the
+// lifted note holding most of its ink (mapped to the true marks they stand for). { tp, fp, fn }.
+export function anchorLinks(result, desc) {
+  const scores = markScores(result, desc);
+  return { tp: scores.linkTp, fp: scores.linkFp, fn: scores.linkFn };
+}
+
 // ---- scores ----
 
 export function cornerError(found, truth) {
@@ -1149,7 +1320,7 @@ export function markScores(result, desc, kinds = null) {
   });
   const idIndex = new Map(result.marks.map((m, j) => [m.id, j]));
   const standsFor = (id) => (id == null ? null : stands[idIndex.get(id)] ?? -1);
-  let classN = 0, classOk = 0, arrowN = 0, arrowOk = 0, anchorN = 0, anchorOk = 0, rowsN = 0, rowsOk = 0;
+  let classN = 0, classOk = 0, arrowN = 0, arrowOk = 0, anchorN = 0, anchorOk = 0, rowsN = 0, rowsOk = 0, linkTp = 0, linkFp = 0, linkFn = 0;
   const confusion = {};
   desc.marks.forEach((t, i) => {
     if (kinds && !kinds.includes(t.kind)) return;
@@ -1168,6 +1339,12 @@ export function markScores(result, desc, kinds = null) {
     if (t.kind === "note") {
       anchorN += 1;
       if (m && m.kind === "note" && standsFor(m.anchor) === t.anchor) anchorOk += 1;
+      // L7: every link of a note (truth notes with `anchors`).
+      if (Array.isArray(t.anchors)) {
+        const found = new Set(m && m.kind === "note" ? (m.anchors || []).map((a) => standsFor(a.mark)) : []);
+        for (const a of t.anchors) if (found.has(a)) linkTp += 1; else linkFn += 1;
+        for (const f of found) if (!t.anchors.includes(f)) linkFp += 1;
+      }
       // Handwriting rows (L4-2): a note lifted as a note with as many rows as were written.
       if (t.rows && m && m.kind === "note") {
         rowsN += 1;
@@ -1176,7 +1353,7 @@ export function markScores(result, desc, kinds = null) {
     }
   });
   const spurious = stands.filter((v) => v === null).length;
-  return { classN, classOk, classAcc: classN ? classOk / classN : 1, arrowN, arrowOk, arrowEnds: arrowN ? arrowOk / arrowN : 1, anchorN, anchorOk, anchors: anchorN ? anchorOk / anchorN : 1, rowsN, rowsOk, rows: rowsN ? rowsOk / rowsN : 1, spurious, confusion };
+  return { classN, classOk, classAcc: classN ? classOk / classN : 1, arrowN, arrowOk, arrowEnds: arrowN ? arrowOk / arrowN : 1, anchorN, anchorOk, anchors: anchorN ? anchorOk / anchorN : 1, rowsN, rowsOk, rows: rowsN ? rowsOk / rowsN : 1, linkTp, linkFp, linkFn, spurious, confusion };
 }
 
 // A finder-like pattern painted straight into a photo (L4-5 decoys): a white quiet zone two modules wide, then the

@@ -11,7 +11,17 @@ import {
   ANNOT_COLORS, INK_KEY, INK_POINTS_MAX, NOTE_KEY, annotColor, cleanStrokes, hashProps, highlightProps, highlightString, inkPaths,
   notesAnchorPlan, simplifyStroke as simplifyPageStroke, strokesBox, validHighlightProps,
 } from "./pdf-annotate.js";
+import { inkMarkerString } from "./pdf-annot-read.js";
 import { INK_MAX_CHARS, INK_MAX_PATHS, INK_MAX_POINTS, INK_MAX_WIDTH, INK_PAD, normalizeInkItem, simplifyStroke } from "./ink.js";
+import { checkLinkLabel, LINK_LABEL, linkAttrOps } from "./lift-links.js";
+import { linesBesideNote, markRanges, mmOf, rangeText, shownQuote, sourceRange, textSheetOf, wrapRanges } from "./lift-text.js";
+import { planWebHighlight } from "./web-card.js";
+import { planEpubHighlightWrite } from "./epub.js";
+import { EPUB_COLORS } from "./epub-source.js";
+import { HIGHLIGHTS_HEADER } from "./web-link.js";
+import { DEFAULT_LABEL, applyOps as applyNoteOps, parseAttr, passTest, planLink } from "../vendor/margin/core/index.js";
+
+export { checkLinkLabel, LINK_LABEL, LINK_LABEL_MAX, linkAttrOps } from "./lift-links.js";
 
 export const LIFT_CAP = 4000;
 export const FINGERPRINT_IOU = 0.6;
@@ -86,6 +96,69 @@ const insideBox = (inner, outer, pad) => inner[0] >= outer[0] - pad && inner[1] 
   && inner[0] + inner[2] <= outer[0] + outer[2] + pad && inner[1] + inner[3] <= outer[1] + outer[3] + pad;
 const residueOf = (existing, fp) => fp.b[2] <= RESIDUE_MM && fp.b[3] <= RESIDUE_MM && existing.some((e) => insideBox(fp.b, e.b, FINGERPRINT_NEAR_MM));
 export const isLifted = (existing, fp) => existing.some((e) => e.k === fp.k && (nearBox(e.b, fp.b) || boxIou(e.b, fp.b) >= FINGERPRINT_IOU)) || residueOf(existing, fp);
+// The block an earlier lift made of this mark (a standing fingerprint that names its uid), or "".
+export const liftedUid = (existing, fp) => existing.find((e) => e.uid && e.k === fp.k && (nearBox(e.b, fp.b) || boxIou(e.b, fp.b) >= FINGERPRINT_IOU))?.uid || "";
+
+// ---- links (margin notes L7) ----
+
+// A lifted note tied to several passages becomes one note with a link to each: `label:: ((uid))` under the note
+// (the attribute model), or a labelled connection on a board. The dialog names each link `${noteId}>${anchorId}`.
+export const linkKey = (noteId, markId) => `${noteId}>${markId}`;
+
+// The links of a note mark the dialog leaves on: [{ mark, via, by, label }] in the note's anchor order. links: Map
+// (linkKey -> { label, off }). A result from before L7 (no `anchors`) gives its one `anchor`. A label that fails
+// checkLinkLabel falls back to LINK_LABEL.
+export function noteLinks(m, links = new Map(), passThrough = []) {
+  const list = Array.isArray(m?.anchors) && m.anchors.length ? m.anchors : m?.anchor ? [{ mark: m.anchor, via: "near", by: null }] : [];
+  const out = [];
+  for (const a of list) {
+    if (!a || typeof a.mark !== "string" || out.some((x) => x.mark === a.mark)) continue;
+    const set = links?.get?.(linkKey(m.id, a.mark));
+    if (set?.off) continue;
+    const ok = set?.label != null ? checkLinkLabel(set.label, passThrough) : null;
+    out.push({ mark: a.mark, via: a.via || "near", by: typeof a.by === "string" ? a.by : null, label: ok?.ok ? ok.label : LINK_LABEL });
+  }
+  return out;
+}
+
+const KIND_WORDS = { highlight: "Highlight", underline: "Underline", sidebar: "Side bar" };
+export const LINK_WORDS_MAX = 6;
+// The first words of a passage, for a link row ("the words under …").
+export function firstWords(text, n = LINK_WORDS_MAX) {
+  const words = String(text ?? "").replace(/\s+/g, " ").trim().split(" ").filter(Boolean);
+  return words.length > n ? `${words.slice(0, n).join(" ")}…` : words.join(" ");
+}
+
+// L7: the dialog's link rows, one group per note mark that has anchors and is not lifted yet: [{ note, rows: [{ key,
+// mark, via, words, label, off, child, bad }] }]. child: the anchor the plan keeps the note under as a child block (no
+// label there). bad: checkLinkLabel's reason for a label that cannot be written ("" when it can). words: Map(mark id
+// -> the words under it), else the mark's kind.
+export function linkRows({ result, plan, links = new Map(), passThrough, words = new Map() } = {}) {
+  const marks = marksOf(result);
+  const kinds = new Map(marks.map((m) => [m.id, m.kind]));
+  const already = new Set(plan?.already || []);
+  const childOf = new Map();
+  for (const h of plan?.highlights || []) for (const n of h.notes || []) childOf.set(n.markId, h.markId);
+  // MN-13: a margin note is a child of its first passage.
+  for (const n of plan?.marginNotes || []) if (n.firstMark) childOf.set(n.markId, n.firstMark);
+  const out = [];
+  for (const m of marks) {
+    if (m.kind !== "note" || already.has(m.id)) continue;
+    const list = Array.isArray(m.anchors) && m.anchors.length ? m.anchors : m.anchor ? [{ mark: m.anchor, via: "near", by: null }] : [];
+    const rows = [];
+    for (const a of list) {
+      if (!a || typeof a.mark !== "string" || rows.some((r) => r.mark === a.mark)) continue;
+      const key = linkKey(m.id, a.mark);
+      const set = links?.get?.(key) || {};
+      const label = set.label != null ? String(set.label) : LINK_LABEL;
+      const check = checkLinkLabel(label, passThrough);
+      rows.push({ key, mark: a.mark, via: a.via || "near", words: words.get(a.mark) || KIND_WORDS[kinds.get(a.mark)] || "Mark", label, off: set.off === true, child: childOf.get(m.id) === a.mark, bad: check.ok ? "" : check.reason });
+    }
+    if (rows.length) out.push({ note: m.id, rows });
+  }
+  return out;
+}
+
 
 // The fingerprints still standing for one sheet: every board item or edge whose `plexus.lift.sheet` is the record
 // (its own fp or fps), and every `lifted` entry of the record whose block still exists. Undo or delete makes a mark
@@ -368,8 +441,8 @@ export function liftInkItem(strokes, { color = "", width } = {}) {
 //   highlights: [{ markId, clipUid, pdfUid, page, rects: [{ x1, y1, x2, y2 }], colour, fp, notes: [{ markId, text, fp }] }],
 //   notes: [{ key, markId, text, rect, fp }], edges: [{ from, to, fp }] (from/to: { uid } a card, or { key } a new note),
 //   already: [mark ids], later: [mark ids left for the next Apply], writes }.
-export function planBoardLift({ record, result, toggles = {}, texts = new Map(), clips = [], cards = [], existing = [], cap = LIFT_WRITE_CAP } = {}) {
-  const plan = { ink: [], highlights: [], notes: [], edges: [], already: [], later: [], writes: 0 };
+export function planBoardLift({ record, result, toggles = {}, texts = new Map(), clips = [], cards = [], existing = [], cap = LIFT_WRITE_CAP, links = new Map(), passThrough } = {}) {
+  const plan = { ink: [], highlights: [], notes: [], edges: [], attrs: [], already: [], later: [], writes: 0 };
   const sheet = result?.sheet;
   const rect = record?.rect;
   if (!sheet || !rect || !(rect.w > 0) || !(rect.h > 0) || !(sheet.w > 0) || !(sheet.h > 0)) return plan;
@@ -387,6 +460,10 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     if (isLifted(known, fpOf(m))) { plan.already.push(m.id); return false; }
     return true;
   };
+  const markOf = new Map(marksOf(result).map((m) => [m.id, m]));
+  const linkFpsOf = (list) => list.map((l) => markOf.get(l.by)).filter((a) => a && !isLifted(known, fpOf(a))).map(fpOf);
+  const linkBy = new Set();
+  const cardLinks = [];
   const strokesOf = (m) => m.strokes.map((i) => strokes[i]).filter((s) => s?.points?.length);
   const inkOf = (m, layer) => {
     const list = strokesOf(m);
@@ -430,27 +507,38 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
       inkOf(m, INK_LAYER);
       continue;
     }
-    const anchor = m.anchor ? byId.get(m.anchor)?.highlight : null;
-    if (anchor) anchor.notes.push({ markId: m.id, text, fp: fpOf(m) });
+    // L7: a note tied to one highlight on a clipping stays its child; any other note is a card with one labelled
+    // connection per arrow or line link (and `label:: ((highlight))` under the card for a clipping's highlight).
+    // The arrows and lines that are links are written as those links, not as connections of their own.
+    const list = noteLinks(m, links, passThrough);
+    for (const l of list) if (l.by) linkBy.add(l.by);
+    const linkFps = linkFpsOf(list);
+    const anchor = list.length === 1 ? byId.get(list[0].mark)?.highlight : null;
+    if (anchor) anchor.notes.push({ markId: m.id, text, fp: fpOf(m), linkFps });
     else {
       const key = `note:${m.id}`;
-      plan.notes.push({ key, markId: m.id, text, rect: worldOf(m), fp: fpOf(m) });
+      plan.notes.push({ key, markId: m.id, text, rect: worldOf(m), fp: fpOf(m), linkFps });
       byId.set(m.id, { key });
+      const ties = list.filter((l) => l.via !== "near");
+      if (ties.length) cardLinks.push({ key, markId: m.id, links: ties });
+      const attrs = list.filter((l) => byId.get(l.mark)?.highlight).map((l) => ({ label: l.label, markId: l.mark }));
+      if (attrs.length) plan.attrs.push({ key, markId: m.id, links: attrs });
     }
     inkOf(m, RAW_LAYER);
   }
   const cardList = cards.filter((c) => c?.uid && c.rect);
+  const end = (id, pt) => {
+    const known2 = id ? byId.get(id) : null;
+    if (known2?.key) return { key: known2.key };
+    if (known2?.clipUid) return { uid: known2.clipUid };
+    if (!pt || !finite(pt.x) || !finite(pt.y)) return null;
+    const w = sheetToWorld(rect, sheet, pt.x * sheet.w, pt.y * sheet.h);
+    const hit = cardAt(cardList, w, 3 * k);
+    return hit ? { uid: hit.uid } : null;
+  };
   for (const m of marks) {
     if (m.kind !== "arrow" || !fresh(m)) continue;
-    const end = (id, pt) => {
-      const known2 = id ? byId.get(id) : null;
-      if (known2?.key) return { key: known2.key };
-      if (known2?.clipUid) return { uid: known2.clipUid };
-      if (!pt || !finite(pt.x) || !finite(pt.y)) return null;
-      const w = sheetToWorld(rect, sheet, pt.x * sheet.w, pt.y * sheet.h);
-      const hit = cardAt(cardList, w, 3 * k);
-      return hit ? { uid: hit.uid } : null;
-    };
+    if (linkBy.has(m.id)) { inkOf(m, RAW_LAYER); continue; }
     const from = end(m.from, m.tail);
     const to = end(m.to, m.head);
     const same = from && to && ((from.uid && from.uid === to.uid) || (from.key && from.key === to.key));
@@ -529,6 +617,21 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
     const sorted = g.widths.slice().sort((a, b) => a - b);
     plan.ink.push({ key: g.key, layer: g.layer, color: g.color, width: r1(Math.max(0.5, sorted[sorted.length >> 1] || 2)), strokes: g.strokes, fps: g.fps, marks: g.marks, ...(g.other ? { other: true } : {}) });
   }
+  // L7 link connections: note card -> the anchor's clipping, its ink item, or the card under it.
+  for (const c of cardLinks) {
+    for (const l of c.links) {
+      const a = markOf.get(l.mark);
+      let to = end(byId.has(l.mark) ? l.mark : null, null);
+      if (!to) {
+        const g = plan.ink.find((x) => x.layer !== RAW_LAYER && x.marks.includes(l.mark));
+        if (g) to = { key: g.key };
+      }
+      if (!to && a?.box) to = end(null, { x: a.box.x + a.box.w / 2, y: a.box.y + a.box.h / 2 });
+      if (!to || to.key === c.key) continue;
+      const by = l.by ? markOf.get(l.by) : null;
+      plan.edges.push({ markId: by ? by.id : c.markId, from: { key: c.key }, to, label: l.label, link: true, fp: fpOf(by || markOf.get(c.markId)) });
+    }
+  }
   trimToCap(plan, cap);
   return plan;
 }
@@ -537,8 +640,21 @@ export function planBoardLift({ record, result, toggles = {}, texts = new Map(),
 export function planWrites(plan) {
   const pdfPages = new Set((plan.highlights || []).map((h) => `${h.pdfUid}:${h.page}`));
   const notesUnder = (plan.highlights || []).reduce((n, h) => n + (h.notes?.length || 0), 0);
-  return (plan.ink?.length || 0) + (plan.notes?.length || 0) + (plan.edges?.length || 0) + (plan.highlights?.length || 0)
+  return planLinks(plan) + (plan.ink?.length || 0) + (plan.notes?.length || 0) + (plan.edges?.length || 0) + (plan.highlights?.length || 0)
     + notesUnder + 2 * pdfPages.size + (plan.penNotes?.length || 0) * 2 + (plan.textNotes?.length || 0) * 2;
+}
+
+// L7: the links a plan writes between notes and what they are about (connections and `label:: ((uid))` values).
+export function linkCount(plan) {
+  if (plan?.kind === "text") return (plan.marginNotes || []).reduce((n, x) => n + (x.links?.length || 0), 0);
+  return (plan?.edges || []).filter((e) => e.link).length + (plan?.highlights || []).reduce((n, h) => n + (h.notes || []).reduce((k, x) => k + (x.links?.length || 0), 0), 0)
+    + (plan?.textNotes || []).reduce((n, x) => n + (x.links?.length || 0), 0);
+}
+
+// L7: the `label:: ((uid))` writes a plan makes (at most one per link).
+export function planLinks(plan) {
+  const under = (plan.highlights || []).reduce((n, h) => n + (h.notes || []).reduce((k, x) => k + (x.links?.length || 0), 0), 0);
+  return under + (plan.textNotes || []).reduce((n, x) => n + (x.links?.length || 0), 0) + (plan.attrs || []).reduce((n, a) => n + a.links.length, 0);
 }
 
 // Drops the least structural parts until the plan fits the cap: raw ink first (it only shadows marks written
@@ -577,8 +693,8 @@ function dropInk(plan) {
       grew = true;
     });
   }
+  const keys = new Set([...drop].map((i) => plan.ink[i].key));
   for (const i of [...drop].sort((a, b) => b - a)) plan.ink.splice(i, 1);
-  const keys = new Set();
   for (let i = plan.notes.length - 1; i >= 0; i -= 1) {
     if (!gone.has(plan.notes[i].markId)) continue;
     keys.add(plan.notes[i].key);
@@ -606,6 +722,15 @@ function dropFrom(list, pick, later, ids = null) {
 
 // What Apply would add, for the dialog: { pen, highlights, notes, arrows, total }.
 export function planCounts(plan) {
+  if (plan?.kind === "text") {
+    // MN-13: a bar a note stands beside (made for it) is the note's place, not a mark of its own.
+    const of = (k) => (plan.spans || []).filter((sp) => sp.kind === k && !sp.beside).length;
+    const highlights = of("highlight");
+    const underlines = of("underline");
+    const bars = of("bar");
+    const notes = (plan.marginNotes || []).length;
+    return { pen: 0, highlights, underlines, bars, notes, arrows: 0, other: 0, total: highlights + underlines + bars + notes };
+  }
   // A mark split over several items (an item cap, or bands of two heights) counts once.
   const marksIn = (pick) => new Set((plan.ink || []).filter(pick).flatMap((g) => g.marks)).size;
   const ink = marksIn((g) => g.layer === INK_LAYER);
@@ -623,7 +748,7 @@ export function planCounts(plan) {
 // planPdfLift({ record, result, toggles, texts, existing, cap }): record { uid, box (mm), page: { pageIndex } }.
 // Returns { highlights: [{ markId, rects, colour, fp, notes }], penNotes: [{ marks, strokes: [[fx, fy]] page fractions,
 // color, fp }], textNotes: [{ markId, point: { fx, fy }, text, fp }], already, later, writes }.
-export function planPdfLift({ record, result, toggles = {}, texts = new Map(), existing = [], cap = LIFT_WRITE_CAP } = {}) {
+export function planPdfLift({ record, result, toggles = {}, texts = new Map(), existing = [], cap = LIFT_WRITE_CAP, links = new Map(), passThrough } = {}) {
   const plan = { highlights: [], penNotes: [], textNotes: [], ink: [], notes: [], edges: [], already: [], later: [], writes: 0 };
   const sheet = result?.sheet;
   const box = record?.box;
@@ -661,18 +786,35 @@ export function planPdfLift({ record, result, toggles = {}, texts = new Map(), e
     const rect = pageRect(mmBox(m.box, sheet));
     if (rect) plan.highlights.push({ markId: m.id, rects: [rect], colour: annotColorOf(m.color), fp: fpOf(m), notes: [], other: true });
   }
+  // L7: a typed note is a child of its first anchor's new highlight; each further anchor is `label:: ((uid))` under
+  // the note (a highlight made in this lift, or one an earlier lift made). The arrows and lines that tie it are those
+  // links, not pen notes. A note with nothing typed stays a pen note with its lines.
+  const markOf = new Map(marksOf(result).map((m) => [m.id, m]));
+  const targetOf = (id) => {
+    if (byId.has(id)) return { markId: id };
+    const a = markOf.get(id);
+    const uid = a && ["highlight", "underline", "sidebar"].includes(a.kind) ? liftedUid(known, fpOf(a)) : "";
+    return uid ? { uid } : null;
+  };
+  const linkBy = new Set();
   for (const m of marks) {
     if (m.kind !== "note" || !fresh(m)) continue;
     const text = String(texts.get(m.id) ?? "").trim();
-    const anchor = text && m.anchor ? byId.get(m.anchor) : null;
-    if (anchor) anchor.notes.push({ markId: m.id, text, fp: fpOf(m) });
-    else if (text) {
+    if (!text) { pens.push(m); continue; }
+    const list = noteLinks(m, links, passThrough);
+    for (const l of list) if (l.by) linkBy.add(l.by);
+    const linkFps = list.map((l) => markOf.get(l.by)).filter((a) => a && !isLifted(known, fpOf(a))).map(fpOf);
+    const tied = list.map((l) => ({ label: l.label, ...targetOf(l.mark) })).filter((l) => l.markId || l.uid);
+    const anchor = tied[0]?.markId ? byId.get(tied[0].markId) : null;
+    const rest = anchor ? tied.slice(1) : tied;
+    if (anchor) anchor.notes.push({ markId: m.id, text, fp: fpOf(m), links: rest, linkFps });
+    else {
       const c = sheetToPage(box, (m.box.x + m.box.w / 2) * sheet.w, (m.box.y + m.box.h / 2) * sheet.h);
-      plan.textNotes.push({ markId: m.id, point: { fx: clamp01(c.x), fy: clamp01(c.y) }, text, fp: fpOf(m) });
-    } else pens.push(m);
+      plan.textNotes.push({ markId: m.id, point: { fx: clamp01(c.x), fy: clamp01(c.y) }, text, fp: fpOf(m), links: rest, linkFps });
+    }
   }
   for (const m of marks) {
-    if (["highlight", "underline", "sidebar", "note"].includes(m.kind) || !fresh(m)) continue;
+    if (["highlight", "underline", "sidebar", "note"].includes(m.kind) || linkBy.has(m.id) || !fresh(m)) continue;
     pens.push(m);
   }
   // Pen marks near each other become one pen note; one that would pass a pen note's point cap (INK_POINTS_MAX)
@@ -745,12 +887,15 @@ export function positionOfRects(rects, page) {
 // height }, highlights: [{ rects, text, colour, fp, notes }], penNotes: [{ strokes, color, fps }], textNotes: [{ point,
 // text, fp }] }]. Returns { ok, ops, landing: [{ uid, fp }] } (landing: which block carries which fingerprint) or
 // { ok: false, reason }.
-export function pdfWriteOps({ tree, pageUid, authorTitle, dateTitle, pageAttrs, pages, generateUid, sheetUid = "" } = {}) {
+export function pdfWriteOps({ tree, pageUid, authorTitle, dateTitle, pageAttrs, pages, generateUid, sheetUid = "", passThrough } = {}) {
   const anchor = notesAnchorPlan(tree, { pageUid, authorTitle, dateTitle, generateUid });
   if (anchor.error) return { ok: false, reason: anchor.error };
   const hash = hashProps(tree, pageAttrs);
   const ops = [...anchor.ops];
   const landing = [];
+  const marks = new Map();
+  const tie = [];
+  const made = new Set();
   for (const entry of pages || []) {
     const page = entry.page;
     const highlight = (position, label, colour, child) => {
@@ -759,7 +904,8 @@ export function pdfWriteOps({ tree, pageUid, authorTitle, dateTitle, pageAttrs, 
       const props = highlightProps({ uid, text, position, hash });
       if (!validHighlightProps(props, uid)) return "";
       ops.push({ type: "create", parentUid: anchor.dateUid, uid, string: highlightString(text, annotColor(colour)), order: "last", props });
-      if (child) ops.push({ type: "create", parentUid: uid, uid: generateUid(), string: child.string, order: "last", ...(child.props ? { props: child.props } : {}) });
+      if (child) ops.push({ type: "create", parentUid: uid, uid: child.uid || generateUid(), string: child.string, order: "last", ...(child.props ? { props: child.props } : {}) });
+      made.add(uid);
       return uid;
     };
     for (const h of entry.highlights || []) {
@@ -767,11 +913,14 @@ export function pdfWriteOps({ tree, pageUid, authorTitle, dateTitle, pageAttrs, 
       if (!position) continue;
       const uid = highlight(position, h.text, h.colour);
       if (!uid) continue;
+      for (const id of Array.isArray(h.markIds) && h.markIds.length ? h.markIds : [h.markId]) if (id) marks.set(id, uid);
       for (const fp of Array.isArray(h.fps) && h.fps.length ? h.fps : [h.fp]) if (fp) landing.push({ uid, fp });
       for (const n of h.notes || []) {
         const child = generateUid();
         ops.push({ type: "create", parentUid: uid, uid: child, string: String(n.text).slice(0, 2000), order: "last" });
         landing.push({ uid: child, fp: n.fp });
+        for (const fp of n.linkFps || []) landing.push({ uid: child, fp });
+        if (n.links?.length) tie.push({ home: child, own: uid, links: n.links });
       }
     }
     for (const p of entry.penNotes || []) {
@@ -783,7 +932,7 @@ export function pdfWriteOps({ tree, pageUid, authorTitle, dateTitle, pageAttrs, 
       const color = annotColor(p.color);
       const ink = { v: 1, color, page: page.pageNumber, paths: inkPaths(strokes), ...(sheetUid ? { lift: { sheet: sheetUid } } : {}) };
       const count = strokes.length;
-      const uid = highlight(position, "Pen note", color, { string: `\u270e Ink \u00b7 ${count} stroke${count === 1 ? "" : "s"}`, props: { [INK_KEY]: ink } });
+      const uid = highlight(position, "Pen note", color, { string: inkMarkerString(count), props: { [INK_KEY]: ink } });
       if (uid) for (const fp of p.fps || []) landing.push({ uid, fp });
     }
     for (const n of entry.textNotes || []) {
@@ -795,12 +944,29 @@ export function pdfWriteOps({ tree, pageUid, authorTitle, dateTitle, pageAttrs, 
       const position = positionOfRects([{ x1: cx - hx, y1: cy - hy, x2: cx + hx, y2: cy + hy }], page);
       if (!position) continue;
       const color = annotColor(n.color || "yellow");
-      const uid = highlight(position, "Note", color, { string: n.text, props: { [NOTE_KEY]: { v: 1, color, page: page.pageNumber, x: r5(n.point.fx), y: r5(n.point.fy) } } });
-      if (uid) landing.push({ uid, fp: n.fp });
+      const child = generateUid();
+      const uid = highlight(position, "Note", color, { uid: child, string: n.text, props: { [NOTE_KEY]: { v: 1, color, page: page.pageNumber, x: r5(n.point.fx), y: r5(n.point.fy) } } });
+      if (!uid) continue;
+      landing.push({ uid, fp: n.fp });
+      for (const fp of n.linkFps || []) landing.push({ uid, fp });
+      if (n.links?.length) tie.push({ home: child, own: "", links: n.links });
     }
   }
   if (ops.length === anchor.ops.length) return { ok: false, reason: "nothing" };
-  return { ok: true, ops, landing };
+  // L7: the links of notes, last, so every highlight they name is made first. `needs`: the blocks of this lift a
+  // link names (writeLift skips the link when one of them was not written).
+  for (const t of tie) {
+    const list = [];
+    for (const l of t.links) {
+      const uid = l.uid || marks.get(l.markId) || "";
+      if (uid && uid !== t.own && !list.some((x) => x.uid === uid)) list.push({ label: l.label, uid });
+    }
+    for (const op of linkAttrOps({ links: list, home: t.home, generateUid, passThrough })) {
+      const needs = list.filter((l) => made.has(l.uid) && op.string.includes(`((${l.uid}))`)).map((l) => l.uid);
+      ops.push({ type: "create", ...op, ...(needs.length ? { needs } : {}) });
+    }
+  }
+  return { ok: true, ops, landing, marks: Object.fromEntries(marks) };
 }
 
 // The record's `lifted` entries for the blocks that landed: { k, b, uid } with b in sheet mm.
@@ -908,7 +1074,7 @@ export const textInRects = (items, view, rects) => (rects || []).map((r) => {
 // become one highlight before they are written: the core can split one band into a sliver and the band. Each rect of
 // a merged highlight is the union of the touching rects; the fingerprints and notes of both are kept.
 export function mergeBands(highlights, gap = 0) {
-  const list = (highlights || []).map((h) => ({ ...h, rects: (h.rects || []).map((r) => ({ ...r })), fps: h.fps || (h.fp ? [h.fp] : []), notes: [...(h.notes || [])] }));
+  const list = (highlights || []).map((h) => ({ ...h, rects: (h.rects || []).map((r) => ({ ...r })), fps: h.fps || (h.fp ? [h.fp] : []), markIds: h.markIds || (h.markId ? [h.markId] : []), notes: [...(h.notes || [])] }));
   const touch = (a, b) => Math.min(a.x2, b.x2) > Math.max(a.x1, b.x1) && Math.max(a.y1, b.y1) - Math.min(a.y2, b.y2) <= gap;
   const meets = (a, b) => !a.other && !b.other && a.colour === b.colour && (a.pdfUid || "") === (b.pdfUid || "") && (a.page ?? 0) === (b.page ?? 0)
     && a.rects.some((r) => b.rects.some((q) => touch(r, q)));
@@ -928,7 +1094,7 @@ export function mergeBands(highlights, gap = 0) {
           rects[k] = { x1: Math.min(r.x1, q.x1), y1: Math.min(r.y1, q.y1), x2: Math.max(r.x2, q.x2), y2: Math.max(r.y2, q.y2) };
         }
         rects.sort((p, q) => p.y1 - q.y1 || p.x1 - q.x1);
-        list[i] = { ...a, rects, fps: [...a.fps, ...b.fps], notes: [...a.notes, ...b.notes] };
+        list[i] = { ...a, rects, fps: [...a.fps, ...b.fps], markIds: [...a.markIds, ...b.markIds], notes: [...a.notes, ...b.notes] };
         list.splice(j, 1);
         merged = true;
       }
@@ -1070,4 +1236,390 @@ export function noteCropBox(result, mark, pad = 2) {
   const x = Math.floor(Math.min(...xs));
   const y = Math.floor(Math.min(...ys));
   return { x, y, w: Math.ceil(Math.max(...xs)) - x, h: Math.ceil(Math.max(...ys)) - y };
+}
+
+// ---- text sheets (MN-13) ----
+// A printed text sheet (print-text.js) knows every line's characters, so its marks land on the text itself: a web
+// article gets highlight rows as the web reader keeps them, an EPUB chapter the EPUB highlight rows, a Roam page
+// ^^highlights^^ in the block strings. A handwritten note becomes a margin note: a child block of what it is about,
+// holding its ink, with one `label:: ((uid))` link (the margin-notes core's planLink) per further passage. Marks in a
+// block whose text changed since printing are never guessed: they go to a "place by hand" list.
+
+const TEXT_RANGED = { highlight: "highlight", underline: "underline", sidebar: "bar" };
+// The mark kind a web or EPUB highlight row keeps ("" is a plain highlight).
+const ROW_MARK = { highlight: "", underline: "underline", bar: "bar" };
+export const textInkString = inkMarkerString;
+
+// A lifted colour as one of the web and EPUB readers' five.
+export function readerColorOf(color) {
+  if (EPUB_COLORS.includes(color)) return color;
+  const c = annotColorOf(color);
+  if (c === "red") return "pink";
+  return EPUB_COLORS.includes(c) ? c : "yellow";
+}
+
+const blockTextsOf = (source) => {
+  const out = new Map();
+  const list = source?.blocks instanceof Map ? [...source.blocks.entries()].map(([id, b]) => ({ id, ...(typeof b === "string" ? { text: b } : b) })) : source?.blocks || [];
+  for (const b of list) if (b && b.id !== null && b.id !== undefined) out.set(String(b.id), String(b.text ?? ""));
+  return out;
+};
+
+// A note's ink as a pen note keeps it (pdf-annotate): paths in sheet fractions (0..INK_SPACE), its box, the sheet size.
+function textNoteInk(strokes, m, S, sheetUid) {
+  const pts = strokes.map((st) => st.points.filter((p) => finite(p?.x) && finite(p?.y)).map((p) => [clamp01(p.x / S.w), clamp01(p.y / S.h)]));
+  const clean = cleanStrokes(pts);
+  if (!clean.length) return null;
+  const box = strokesBox(clean);
+  const color = strokes[0]?.color || m.color || "";
+  return { count: clean.length, props: { v: 1, color: /^#[0-9a-f]{6}$/i.test(color) ? color : "#202020", sheet: { w: r1(S.w), h: r1(S.h) }, ...(box ? { box } : {}), paths: inkPaths(clean), ...(sheetUid ? { lift: { sheet: sheetUid } } : {}) } };
+}
+
+// planTextLift({ record, result, toggles, texts, existing, cap, links, passThrough, source, changed, measure }):
+// record: a `kind: "text"` sheet record (its map); source: what the sheet printed, as it is now ({ kind: "web" | "epub"
+// | "page", blocks: [{ id, text }], strings (page: Map uid -> block string), resolve (page: uid -> string) });
+// changed: the block ids whose text no longer hashes to what printed (textOriginalSvg). Returns
+//   { kind: "text", source, spans: [{ markId, kind: "highlight" | "underline" | "bar", color, ranges, fp, beside? }],
+//     updates: [{ uid, string, marks }] (page: the block strings with the new ^^spans^^),
+//     marginNotes: [{ markId, text, fp, linkFps, home, links: [{ label, markId | uid | block, quote? }], ink, inkFp? }],
+//     byHand: [{ markId, kind, ranges, reason, label? }], keptInk: [{ markId, kind, ranges }], words: Map(mark -> first
+//     words), already, later, writes }.
+// home: { markId } a span of this lift, { uid } a row an earlier lift made, { block } a Roam block.
+export function planTextLift({ record, result, toggles = {}, texts = new Map(), existing = [], cap = LIFT_WRITE_CAP, links = new Map(), passThrough, source = null, changed = [], measure = null } = {}) {
+  const plan = { kind: "text", source: "", spans: [], updates: [], marginNotes: [], byHand: [], keptInk: [], words: new Map(), highlights: [], penNotes: [], textNotes: [], ink: [], notes: [], edges: [], already: [], later: [], writes: 0 };
+  const sheet = textSheetOf(record);
+  const S = result?.sheet;
+  if (!sheet || !S || !(S.w > 0) || !(S.h > 0)) return plan;
+  const kind = source?.kind || record?.source?.kind || "";
+  plan.source = kind;
+  plan.sheetSize = { w: S.w, h: S.h };
+  const blockTexts = blockTextsOf(source);
+  const gone = new Set((changed || []).map(String));
+  for (const b of sheet.blocks) if (b.id !== null && !blockTexts.has(b.id)) gone.add(b.id);
+  const opts = { texts: (id) => (gone.has(id) ? null : blockTexts.get(id) ?? null), measure: typeof measure === "function" ? measure : null, size: Number(record?.layout?.size) || 0 };
+  const known = cleanFingerprints(existing);
+  const on = (k) => toggles[toggleOf(k)] !== false;
+  const all = marksOf(result);
+  const markOf = new Map(all.map((m) => [m.id, m]));
+  const marks = all.filter((m) => on(m.kind));
+  const fpOf = (m) => markFingerprint(m, S);
+  const fresh = (m) => {
+    if (isLifted(known, fpOf(m))) { plan.already.push(m.id); return false; }
+    return true;
+  };
+  const touchesGone = (ranges) => ranges.some((r) => gone.has(r.block));
+  const isAttr = kind === "page" ? attrBlockTest(source, passThrough) : () => false;
+  const wordsOf = (ranges) => firstWords(ranges.map((r) => rangeText(opts.texts, r)).join(" "));
+  const hls = result.highlights || [];
+
+  // Highlights, underlines and bars: the printed words under them.
+  const ranged = new Map();
+  for (const m of marks) {
+    const k = TEXT_RANGED[m.kind];
+    if (!k) continue;
+    const ranges = markRanges(sheet, m, result, opts);
+    if (!ranges.length || !fresh(m)) continue;
+    ranged.set(m.id, { kind: k, ranges });
+    if (touchesGone(ranges)) { plan.byHand.push({ markId: m.id, kind: k, ranges, reason: "changed" }); continue; }
+    plan.words.set(m.id, wordsOf(ranges));
+    // A Roam block has no bar: a bar alone is kept as ink (the photo), and a note tied to it still finds its lines.
+    if (kind === "page" && k === "bar") { plan.keptInk.push({ markId: m.id, kind: k, ranges }); continue; }
+    const color = m.kind === "highlight" ? hls[m.highlights?.[0]]?.color || m.color || "yellow" : m.color || "";
+    plan.spans.push({ markId: m.id, kind: k, color, ranges, fp: fpOf(m) });
+  }
+  const spanOf = (id) => plan.spans.find((sp) => sp.markId === id) || null;
+  const pageQuote = (ranges) => {
+    const r = ranges[0];
+    const string = source?.strings?.get?.(r.block);
+    if (typeof string !== "string") return "";
+    const src = sourceRange(string, r.start, r.end, { resolve: source?.resolve || null });
+    return src ? shownQuote(string, src.start, src.end) : "";
+  };
+
+  // Margin notes.
+  const linkBy = new Set();
+  for (const m of marks) {
+    if (m.kind !== "note" || !fresh(m)) continue;
+    const text = String(texts.get(m.id) ?? "").trim();
+    const list = noteLinks(m, links, passThrough).filter((l) => l.via !== "near");
+    for (const l of list) if (l.by) linkBy.add(l.by);
+    const linkFps = list.map((l) => markOf.get(l.by)).filter((a) => a && !isLifted(known, fpOf(a))).map(fpOf);
+    const targets = [];
+    for (const l of list) {
+      const got = ranged.get(l.mark);
+      const a = markOf.get(l.mark);
+      if (got && touchesGone(got.ranges)) { plan.byHand.push({ markId: m.id, kind: "link", ranges: got.ranges, reason: "changed", label: l.label }); continue; }
+      if (spanOf(l.mark)) { targets.push({ label: l.label, mark: l.mark, markId: l.mark, ranges: spanOf(l.mark).ranges }); continue; }
+      const ranges = got?.ranges || (a && TEXT_RANGED[a.kind] ? markRanges(sheet, a, result, opts) : []);
+      if (kind === "page" && ranges.length && !touchesGone(ranges)) { targets.push({ label: l.label, mark: l.mark, block: ranges[0].block, ranges }); continue; }
+      const uid = a && TEXT_RANGED[a.kind] ? liftedUid(known, fpOf(a)) : "";
+      if (uid) targets.push({ label: l.label, mark: l.mark, uid, ranges });
+    }
+    let home = targets[0] || null;
+    let rest = targets.slice(1);
+    if (!home) {
+      // Nothing ties it: the lines beside it in its column.
+      const ranges = linesBesideNote(sheet, mmOf(m.box, S));
+      if (ranges.length && touchesGone(ranges)) { plan.byHand.push({ markId: m.id, kind: "note", ranges, reason: "changed" }); continue; }
+      const meets = (sp) => sp.ranges.some((r) => ranges.some((q) => q.block === r.block && q.start < r.end && r.start < q.end));
+      const hit = ranges.length ? plan.spans.find(meets) : null;
+      if (hit) home = { label: "", markId: hit.markId, ranges: hit.ranges };
+      else if (ranges.length && kind === "page") home = { label: "", block: ranges[0].block, ranges };
+      else if (ranges.length && (kind === "web" || kind === "epub")) {
+        // A web or EPUB note hangs under a highlight row: a bar over the lines it stands beside.
+        const span = { markId: `${m.id}:beside`, kind: "bar", color: "", ranges, fp: null, beside: true };
+        plan.spans.push(span);
+        plan.words.set(span.markId, wordsOf(ranges));
+        home = { label: "", markId: span.markId, ranges };
+      }
+      rest = [];
+    }
+    if (!home) { plan.keptInk.push({ markId: m.id, kind: "note", ranges: [] }); continue; }
+    // On a Roam page a note is a child of the block it is about; a further passage is a span link (its words as quote).
+    if (kind === "page") {
+      home = { label: "", block: home.ranges[0].block, ranges: home.ranges };
+      if (isAttr(home.block)) { plan.byHand.push({ markId: m.id, kind: "note", ranges: home.ranges, reason: "attribute" }); continue; }
+      rest = rest.map((t) => ({ label: t.label, block: t.ranges[0].block, quote: pageQuote(t.ranges) || null, ranges: t.ranges }));
+      // PF-4: a further passage in the note's own block is a span link too (its quote names the words); one the
+      // margin-notes core cannot plan goes by hand, so the dialog never counts a link that is not written.
+      rest = rest.filter((t) => {
+        const fine = (t.block !== home.block || t.quote) && planLink({ uid: "", string: "", children: [] }, { target: t.block, quote: t.quote, newUid: () => "" }).ok;
+        if (!fine) plan.byHand.push({ markId: m.id, kind: "link", ranges: t.ranges, reason: "link", label: t.label });
+        return fine;
+      });
+    }
+    const strokes = (m.strokes || []).map((i) => result.strokes?.[i]).filter((st) => st?.points?.length);
+    plan.marginNotes.push({ markId: m.id, text, fp: fpOf(m), linkFps, home, links: rest, strokes, firstMark: targets[0]?.mark || "" });
+  }
+  // Arrows that tie a note are its links; every other pen mark stays ink (the kept photo): text has no place for it.
+  for (const m of marks) {
+    if (TEXT_RANGED[m.kind] || m.kind === "note" || linkBy.has(m.id)) continue;
+    if (!fresh(m)) continue;
+    plan.keptInk.push({ markId: m.id, kind: m.kind, ranges: [] });
+  }
+
+  if (kind === "page") pageUpdates(plan, source, isAttr);
+  trimTextPlan(plan, cap, source, isAttr);
+  return plan;
+}
+
+// A page block a lift never wraps or hangs a note under: an attribute (any `name::` head, with or without a tail, so
+// quote:: and BT_attr* too), or a value of one (a child of a bare attribute or of a pass-through such as roam/meta::).
+// source.parents: Map uid -> parent uid.
+function attrBlockTest(source, passThrough) {
+  const pass = passTest(passThrough || []);
+  const strings = source?.strings;
+  return (uid) => {
+    const s = strings?.get?.(uid);
+    if (typeof s === "string" && parseAttr(s)) return true;
+    const p = source?.parents?.get?.(uid);
+    const up = p ? parseAttr(strings?.get?.(p)) : null;
+    return Boolean(up && (!up.tail.trim() || pass(up.name)));
+  };
+}
+
+// A task macro at the start of a block: a highlight starts after it and the space that follows, so it stays first.
+const TASK_HEAD_RE = /^\{\{(?:\[\[)?(?:TODO|DONE)(?:\]\])?\}\} ?/;
+
+// Page sources: each block's new string with every span of this lift wrapped. A span whose words cannot be wrapped
+// (inside code, across markup) goes by hand; one whose words are all highlighted already was lifted before.
+function pageUpdates(plan, source, isAttr = () => false) {
+  const strings = source?.strings;
+  const resolve = source?.resolve || null;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const byBlock = new Map();
+    const bad = new Map();
+    for (const sp of plan.spans) {
+      for (const r of sp.ranges) {
+        if (isAttr(r.block)) { bad.set(sp.markId, "attribute"); continue; }
+        const string = strings?.get?.(r.block);
+        let src = typeof string === "string" ? sourceRange(string, r.start, r.end, { resolve }) : null;
+        if (!src) { bad.set(sp.markId, "no-text"); continue; }
+        const task = TASK_HEAD_RE.exec(string);
+        if (task && src.start < task[0].length) {
+          if (src.end <= task[0].length) { bad.set(sp.markId, "task-only"); continue; }
+          src = { start: task[0].length, end: src.end };
+        }
+        if (!byBlock.has(r.block)) byBlock.set(r.block, []);
+        byBlock.get(r.block).push({ markId: sp.markId, ...src });
+      }
+    }
+    const updates = [];
+    const doneBy = new Map();
+    for (const [uid, list] of byBlock) {
+      const string = strings.get(uid);
+      const res = wrapRanges(string, list);
+      for (const f of res.failed) bad.set(list[f.index].markId, f.reason);
+      for (const i of res.done) doneBy.set(list[i].markId, true);
+      if (res.string !== string) updates.push({ uid, string: res.string, marks: [...new Set(list.filter((_, i) => res.done.includes(i)).map((x) => x.markId))] });
+    }
+    if (!bad.size) {
+      plan.updates = updates;
+      // Spans that changed no string were there already (the printed bands, marked again).
+      const changedMarks = new Set(updates.flatMap((u) => u.marks));
+      plan.spans = plan.spans.filter((sp) => {
+        if (changedMarks.has(sp.markId)) return true;
+        plan.already.push(sp.markId);
+        return false;
+      });
+      return;
+    }
+    plan.spans = plan.spans.filter((sp) => {
+      if (!bad.has(sp.markId)) return true;
+      plan.byHand.push({ markId: sp.markId, kind: sp.kind, ranges: sp.ranges, reason: bad.get(sp.markId) });
+      return false;
+    });
+  }
+  plan.updates = [];
+}
+
+// Writes of a text plan: a block update or a highlight row per span (and the Highlights row when missing), a note and
+// its ink block per margin note, one link block (or a value added to one) per further passage.
+export function textPlanWrites(plan) {
+  const rows = plan.source === "page" ? (plan.updates || []).length : (plan.spans || []).length + ((plan.spans || []).length ? 1 : 0);
+  return rows + (plan.marginNotes || []).reduce((n, x) => n + 2 + (x.links?.length || 0), 0);
+}
+
+function trimTextPlan(plan, cap, source, isAttr) {
+  plan.writes = textPlanWrites(plan);
+  while (plan.writes > cap && plan.marginNotes.length) {
+    const gone = plan.marginNotes.pop();
+    plan.later.push(gone.markId);
+    plan.spans = plan.spans.filter((sp) => sp.markId !== `${gone.markId}:beside`);
+    plan.writes = textPlanWrites(plan);
+  }
+  while (plan.writes > cap && plan.spans.length) {
+    const gone = plan.spans.pop();
+    if (!gone.beside) plan.later.push(gone.markId);
+    // The block strings are built again without it.
+    if (plan.source === "page") pageUpdates(plan, source, isAttr);
+    plan.writes = textPlanWrites(plan);
+  }
+  plan.later = [...new Set(plan.later)];
+}
+
+// The ops of a text plan, for session.writeLift: { ok, ops: [{ type: "create", parentUid, uid, string, order, props?,
+// needs? } | { type: "update", uid, string }], landing: [{ uid, fp }], rows: { markId: uid } } or { ok: false, reason }.
+// source: { kind, cardUid / highlightsUid / paragraphs (web), epubUid / chapter / href / chapterTitle / containerUid /
+// starts / chapterText (EPUB) } and the block texts (blocks). Pure: generateUid makes every uid.
+export function textWriteOps({ plan, source, generateUid, sheetUid = "", passThrough } = {}) {
+  if (!plan || plan.kind !== "text" || typeof generateUid !== "function") return { ok: false, reason: "nothing" };
+  const kind = plan.source;
+  const ops = [];
+  const landing = [];
+  const rows = new Map();
+  const blockTexts = blockTextsOf(source);
+  if (kind === "page") {
+    for (const u of plan.updates || []) {
+      // expect: the string the plan read; writeLift skips the update when the block reads otherwise at Apply.
+      const expect = source?.strings?.get?.(u.uid);
+      ops.push({ type: "update", uid: u.uid, string: u.string, ...(typeof expect === "string" ? { expect } : {}) });
+      for (const id of u.marks) {
+        const sp = (plan.spans || []).find((x) => x.markId === id);
+        if (sp?.fp) landing.push({ uid: u.uid, fp: sp.fp });
+      }
+    }
+  } else if (kind === "web") {
+    const cardUid = source?.cardUid || "";
+    if (!cardUid && plan.spans.length) return { ok: false, reason: "no-card" };
+    let header = source?.highlightsUid || "";
+    const paragraphs = Array.isArray(source?.paragraphs) ? source.paragraphs : null;
+    for (const sp of plan.spans || []) {
+      if (!header) {
+        header = generateUid();
+        ops.push({ type: "create", parentUid: cardUid, uid: header, string: HIGHLIGHTS_HEADER, order: "last" });
+      }
+      for (const run of textRuns(sp.ranges, blockTexts)) {
+        const para = Number(String(run[0].block).replace(/^p/, ""));
+        const quote = run.map((r) => (blockTexts.get(r.block) || "").slice(r.start, r.end)).join(" ").replace(/\s+/g, " ").trim();
+        if (!quote) continue;
+        const offset = (blockTexts.get(run[0].block) || "").slice(0, run[0].start).replace(/\s+/g, " ").length;
+        const made = planWebHighlight({ cardUid, quote, color: readerColorOf(sp.color), mark: ROW_MARK[sp.kind], paragraphs, at: Number.isInteger(para) ? { para, offset } : null, highlightsUid: header, generateUid });
+        const op = made.ops.find((o) => o.uid === made.highlightUid);
+        if (!op) continue;
+        ops.push({ type: "create", parentUid: op.parentUid, uid: op.uid, string: op.string, order: "last", props: op.props });
+        if (!rows.has(sp.markId)) rows.set(sp.markId, op.uid);
+        if (sp.fp) landing.push({ uid: op.uid, fp: sp.fp });
+      }
+    }
+  } else if (kind === "epub") {
+    const epubUid = source?.epubUid || "";
+    if (!epubUid && plan.spans.length) return { ok: false, reason: "no-book" };
+    let container = source?.containerUid || "";
+    const starts = source?.starts instanceof Map ? source.starts : new Map();
+    for (const sp of plan.spans || []) {
+      for (const run of textRuns(sp.ranges, blockTexts)) {
+        const first = run[0];
+        const last = run[run.length - 1];
+        const a = (starts.get(first.block) ?? 0) + first.start;
+        const b = (starts.get(last.block) ?? 0) + last.end;
+        const quote = typeof source?.chapterText === "string" && source.chapterText.length >= b
+          ? source.chapterText.slice(a, b)
+          : run.map((r) => (blockTexts.get(r.block) || "").slice(r.start, r.end)).join(" ");
+        const made = planEpubHighlightWrite({ epubUid, chapterIndex: source.chapter, chapterTitle: source.chapterTitle || "", href: source.href || "", quote, offset: a, length: b - a, color: readerColorOf(sp.color), mark: ROW_MARK[sp.kind], containerUid: container });
+        if (!made) continue;
+        if (!container) {
+          container = generateUid();
+          ops.push({ type: "create", parentUid: made.container.parentUid, uid: container, string: made.container.string, order: "last" });
+        }
+        const uid = generateUid();
+        ops.push({ type: "create", parentUid: container, uid, string: made.block.string, order: "last", props: made.block.props });
+        if (!rows.has(sp.markId)) rows.set(sp.markId, uid);
+        if (sp.fp) landing.push({ uid, fp: sp.fp });
+      }
+    }
+  }
+  const made = new Set(ops.filter((o) => o.type === "create").map((o) => o.uid));
+  for (const n of plan.marginNotes || []) {
+    const parentUid = n.home.block || n.home.uid || rows.get(n.home.markId) || "";
+    if (!parentUid) continue;
+    const noteUid = generateUid();
+    const needs = made.has(parentUid) ? [parentUid] : [];
+    ops.push({ type: "create", parentUid, uid: noteUid, string: String(n.text || "").slice(0, 2000), order: "last", ...(needs.length ? { needs } : {}) });
+    landing.push({ uid: noteUid, fp: n.fp });
+    for (const fp of n.linkFps || []) landing.push({ uid: noteUid, fp });
+    let tree = { uid: noteUid, string: String(n.text || ""), children: [] };
+    const ink = textNoteInk(n.strokes || [], n, plan.sheetSize || { w: 1, h: 1 }, sheetUid);
+    if (ink) {
+      const inkUid = generateUid();
+      ops.push({ type: "create", parentUid: noteUid, uid: inkUid, string: textInkString(ink.count), order: "last", props: { [INK_KEY]: ink.props } });
+      tree = { ...tree, children: [{ uid: inkUid, string: textInkString(ink.count), order: 0, children: [] }] };
+    }
+    for (const l of n.links || []) {
+      const target = l.block || l.uid || rows.get(l.markId) || "";
+      if (!target || target === noteUid || (target === parentUid && !l.quote)) continue;
+      let got = planLink(tree, { target, label: l.label || DEFAULT_LABEL, quote: l.quote || null, newUid: generateUid, passThrough: passThrough || [] });
+      if (!got.ok && got.reason !== "bad-target" && got.reason !== "self") got = planLink(tree, { target, label: DEFAULT_LABEL, quote: l.quote || null, newUid: generateUid, passThrough: passThrough || [] });
+      if (!got.ok) continue;
+      tree = applyNoteOps(tree, got.ops);
+      const linkNeeds = made.has(target) ? [target] : [];
+      for (const op of got.ops) {
+        if (op.op === "create") ops.push({ type: "create", parentUid: op.parent, uid: op.uid, string: op.string, order: "last", ...(linkNeeds.length ? { needs: linkNeeds } : {}) });
+        else if (op.op === "update") {
+          const mine = ops.find((o) => o.type === "create" && o.uid === op.uid);
+          if (mine) {
+            mine.string = op.string;
+            if (linkNeeds.length) mine.needs = [...new Set([...(mine.needs || []), ...linkNeeds])];
+          }
+        }
+      }
+    }
+  }
+  if (!ops.length) return { ok: false, reason: "nothing" };
+  return { ok: true, ops, landing, rows: Object.fromEntries(rows) };
+}
+
+// The ranges of a span as runs that read on from one block to the next (a range running to the end of its block and
+// the next starting its block): each run becomes one highlight row.
+function textRuns(ranges, blockTexts) {
+  const out = [];
+  for (const r of ranges || []) {
+    const last = out[out.length - 1];
+    const prev = last ? last[last.length - 1] : null;
+    const prevText = prev ? blockTexts.get(prev.block) || "" : "";
+    const nextText = blockTexts.get(r.block) || "";
+    if (prev && prev.block !== r.block && !prevText.slice(prev.end).trim() && !nextText.slice(0, r.start).trim()) last.push(r);
+    else out.push([r]);
+  }
+  return out;
 }

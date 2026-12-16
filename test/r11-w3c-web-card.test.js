@@ -80,11 +80,11 @@ test("paragraphs are bounded: ~600 chars each, at most 40 blocks, repeats and bo
   const long = `${"Sentence number one is here. ".repeat(60)}`;
   const parts = splitParagraph(long, 600);
   assert.ok(parts.length >= 2 && parts.every((p) => p.length <= 600), parts.map((p) => p.length).join(","));
-  const many = Array.from({ length: 90 }, (_, i) => ({ text: `Paragraph ${i} has enough words in it to be counted as text.` }));
+  const many = Array.from({ length: 290 }, (_, i) => ({ text: `Paragraph ${i} has enough words in it to be counted as text.` }));
   assert.equal(boundParagraphs(many).length, READABLE_CAP);
   assert.deepEqual(boundParagraphs([{ text: "Subscribe" }, { text: "Same words, enough of them here to count." }, { text: "same words, enough of them here to count." }]), ["Same words, enough of them here to count."]);
-  const html = `<article>${Array.from({ length: 70 }, (_, i) => `<p>Paragraph ${i} of the article has enough words to be kept.</p>`).join("")}</article>`;
-  assert.equal(extractReadableHtml(html, "https://x.com/", { DOMParser: null }).paragraphs.length, 40);
+  const html = `<article>${Array.from({ length: 270 }, (_, i) => `<p>Paragraph ${i} of the article has enough words to be kept.</p>`).join("")}</article>`;
+  assert.equal(extractReadableHtml(html, "https://x.com/", { DOMParser: null }).paragraphs.length, READABLE_CAP);
 });
 
 test("roamSafe keeps article text from becoming refs, macros, attributes or tags", () => {
@@ -246,9 +246,9 @@ test("planReadableWrite keeps a title the user wrote, replaces an earlier fetch,
   assert.ok(!custom.ops.some((op) => op.op === "update"), "never clobbers a user title");
   const again = planReadableWrite({ cardUid: "c", cardString: "[T](https://example.com/a)", existingUid: "old", paragraphs: ["p"] });
   assert.deepEqual(again.ops[0], { op: "delete", uid: "old" });
-  const big = planReadableWrite({ cardUid: "c", cardString: "https://example.com/a", title: "T", url: "https://example.com/a", imageUrl: "https://example.com/i.png", existingUid: "old", paragraphs: Array.from({ length: 80 }, (_, i) => `p${i}`) });
+  const big = planReadableWrite({ cardUid: "c", cardString: "https://example.com/a", title: "T", url: "https://example.com/a", imageUrl: "https://example.com/i.png", existingUid: "old", paragraphs: Array.from({ length: 280 }, (_, i) => `p${i}`) });
   assert.equal(big.count, READABLE_CAP);
-  assert.ok(big.ops.length <= 45, `${big.ops.length} writes`);
+  assert.ok(big.ops.length <= READABLE_CAP + 5, `${big.ops.length} writes`);
   const capped = planReadableWrite({ cardUid: "c", paragraphs: ["a", "b", "c"], cap: 2 });
   assert.equal(capped.count, 2);
   assert.deepEqual(planReadableWrite({ paragraphs: ["a"] }).ops, []);

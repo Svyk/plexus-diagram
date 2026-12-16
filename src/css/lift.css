@@ -1,5 +1,9 @@
 /* Poster P4: the Lift a photo dialog. The photo shows at half opacity with the lifted marks drawn over it. */
 .pxd-lift-dialog .pxd-lift-dialog__card { max-width: min(760px, 94%); max-height: 92%; overflow: auto; }
+/* The card is a flex column with a capped height: its parts keep their own height and the card scrolls (they shrank
+   and the note rows ran into each other). A part with the hidden attribute stays hidden under a display rule. */
+.pxd-lift-dialog .pxd-lift-dialog__card > * { flex: none; }
+.pxd-lift-dialog .pxd-lift-dialog__card [hidden] { display: none; }
 .pxd-lift-dialog__head { margin: 0 0 6px; font-weight: 600; color: var(--pxd-text, #1f2937); }
 .pxd-lift-dialog__sheet { margin: 0 0 6px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
 .pxd-lift-dialog__pick { display: flex; align-items: center; gap: 6px; margin: 0 0 6px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
@@ -13,10 +17,41 @@
 .pxd-lift-dialog__corner { fill: var(--pxd-accent, #2563eb); fill-opacity: 0.35; stroke: var(--pxd-accent, #2563eb); stroke-width: 2; vector-effect: non-scaling-stroke; cursor: grab; }
 .pxd-lift-dialog__controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 6px; font-size: 12px; color: var(--pxd-text, #1f2937); }
 .pxd-lift-dialog__toggle, .pxd-lift-dialog__strength { display: flex; align-items: center; gap: 4px; }
-.pxd-lift-dialog__notes { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px; }
-.pxd-lift-dialog__note { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
-.pxd-lift-dialog__note .pxd-input { flex: 1; min-width: 0; }
+.pxd-lift-dialog__strength { flex: none; white-space: nowrap; }
+.pxd-lift-dialog__notes { display: flex; flex-direction: column; gap: 6px; margin: 0 0 6px; }
+.pxd-lift-dialog__note { display: flex; align-items: center; gap: 6px; min-height: 28px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-lift-dialog .pxd-lift-dialog__note .pxd-input { flex: 1; min-width: 0; }
+.pxd-lift-dialog__note-name { flex: none; white-space: nowrap; }
+.pxd-lift-dialog__links { display: flex; flex-direction: column; gap: 4px; margin: 4px 0 0 18px; }
+.pxd-lift-dialog__link { display: flex; align-items: center; gap: 6px; min-height: 26px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-lift-dialog__link-on { flex: none; margin: 0; }
+.pxd-lift-dialog__link-words { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pxd-text, #1f2937); }
+.pxd-lift-dialog .pxd-lift-dialog__link .pxd-lift-dialog__link-label { flex: none; width: 140px; min-width: 0; }
+.pxd-lift-dialog__link-bad { flex: none; color: var(--pxd-danger, #b91c1c); }
+.pxd-lift-dialog__link--off .pxd-lift-dialog__link-words { text-decoration: line-through; opacity: 0.6; }
+.pxd-lift-dialog__link--bad .pxd-lift-dialog__link-label { border-color: var(--pxd-danger, #b91c1c); }
 .pxd-lift-dialog__counts { margin: 0 0 4px; font-size: 12px; color: var(--pxd-text, #1f2937); }
 .pxd-lift-dialog__status { min-height: 1.4em; margin: 0 0 8px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
 .pxd-lift-dialog__status--error { color: var(--pxd-danger, #b91c1c); }
 .pxd-lift-dialog--busy .pxd-lift-dialog__stage { opacity: 0.7; }
+/* MN-13: a printed text sheet rebuilt from the text today, with what the lift adds drawn on it; marks to place by hand. */
+.pxd-lift-dialog__preview { position: relative; height: 40vh; margin: 0 0 8px; border: 1px solid var(--pxd-border, #d1d5db); border-radius: 6px; background: var(--pxd-surface, #ffffff); }
+.pxd-lift-dialog__preview-sheet { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.pxd-lift-dialog__preview-marks { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.pxd-lift-dialog__pv-band { fill: var(--pxd-epub-mark-yellow, #fde68a); fill-opacity: 0.75; }
+.pxd-lift-dialog__pv-band--underline, .pxd-lift-dialog__pv-band--bar { fill: var(--pxd-line-yellow, #b45309); fill-opacity: 1; }
+.pxd-lift-dialog__pv--green { fill: var(--pxd-epub-mark-green, #bbf7d0); }
+.pxd-lift-dialog__pv--blue { fill: var(--pxd-epub-mark-blue, #bfdbfe); }
+.pxd-lift-dialog__pv--pink { fill: var(--pxd-epub-mark-pink, #fbcfe8); }
+.pxd-lift-dialog__pv--purple { fill: var(--pxd-epub-mark-purple, #ddd6fe); }
+.pxd-lift-dialog__pv-band--underline.pxd-lift-dialog__pv--green, .pxd-lift-dialog__pv-band--bar.pxd-lift-dialog__pv--green { fill: var(--pxd-line-green, #15803d); }
+.pxd-lift-dialog__pv-band--underline.pxd-lift-dialog__pv--blue, .pxd-lift-dialog__pv-band--bar.pxd-lift-dialog__pv--blue { fill: var(--pxd-line-blue, #1d4ed8); }
+.pxd-lift-dialog__pv-band--underline.pxd-lift-dialog__pv--pink, .pxd-lift-dialog__pv-band--bar.pxd-lift-dialog__pv--pink { fill: var(--pxd-line-pink, #be185d); }
+.pxd-lift-dialog__pv-band--underline.pxd-lift-dialog__pv--purple, .pxd-lift-dialog__pv-band--bar.pxd-lift-dialog__pv--purple { fill: var(--pxd-line-purple, #6d28d9); }
+/* PF-5: the preview sheet is always white paper, so its ink is a fixed dark colour in either theme. */
+.pxd-lift-dialog .pxd-lift-dialog__pv-ink { fill: none; stroke: #1f2937; stroke-width: 0.35; stroke-linecap: round; stroke-linejoin: round; }
+.pxd-lift-dialog__byhand { display: flex; flex-direction: column; gap: 4px; margin: 0 0 6px; font-size: 12px; color: var(--pxd-muted, #5f6b7c); }
+.pxd-lift-dialog__byhand-head { margin: 0; font-weight: 600; color: var(--pxd-text, #1f2937); }
+.pxd-lift-dialog__byhand-row { display: flex; align-items: center; gap: 6px; min-height: 26px; }
+.pxd-lift-dialog__byhand-kind { flex: none; color: var(--pxd-text, #1f2937); }
+.pxd-lift-dialog__byhand-words { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

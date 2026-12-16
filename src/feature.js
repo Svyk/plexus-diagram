@@ -67,6 +67,7 @@ import { chromeObstacles } from "./view/avoid.js";
 import { holeRect, previewImageBox, setCameraFromView } from "./view/region-hover-geom.js";
 import { drawViewMap, minimapSvg, viewMapModel } from "./view/minimap-svg.js";
 import { boundsOf, buildBoard, worldRects } from "./model/board.js";
+import { pngNow } from "./model/board-thumb.js";
 import { createHelperClient } from "./host/parse-helper-client.js";
 import { closeDiagramDb } from "./host/diagram-db.js";
 import { clearSharedEncThumbs } from "./host/enc-thumbs.js";
@@ -78,6 +79,7 @@ import { bindPieceSheets, pieceLoadAll, pieceLog, piecePreloadCss } from "./piec
 import { createPdfTables } from "./host/pdf-tables.js";
 import { PDF_TABLES_CAPABILITIES } from "./model/pdf-capabilities.js";
 import { createAiTools, installAiMeta, installAiTools } from "./model/ai-tools.js";
+import { createThumbnailCache } from "./model/boards-index.js";
 import { boardBounds, createPublicApi, emitPublicEvent, fitThumbSize, installPublicApi, thumbStroke, uninstallPublicApi } from "./model/public-api.js";
 import { motionAllowed, motionProfile, resolveMotion } from "./view/motion.js";
 import { createShowStash, pickCameraMount, resolveRegionTarget } from "./view/region-open.js";
@@ -110,6 +112,7 @@ import { createAtlasShell, FORCED_FULLSCREEN_MS } from "./atlas-shell.js";
 import { staleBoardKeys } from "./model/board-delete.js";
 import { applyJump, createBoardHistory, jumpDest, jumpPlan } from "./model/board-history.js";
 import { createSurfaceRoute, surfaceEntryOf } from "./model/surface-route.js";
+import { createNavGuard, routeOfHash } from "./model/nav-guard.js";
 import { BOARD_PULL, boardFromMemory, boardFromPull, LINK_DRAG_PX, LINK_HOVER_MS, LINK_PULSE_CLASS, LINK_PULSE_MS, linkOf, linkPlan, plainPrimary } from "./model/board-link.js";
 import { createBoardWarm, warmPrefetch } from "./board-warm.js";
 import { createPacer, planConvertAll, planConvertOne } from "./model/convert-all.js";
@@ -485,6 +488,9 @@ export async function installPlexusDiagram({
   });
   // The open surface: { kind: "own" | "flip", rec, hash, box, anchor, under, before }. null when closed.
   let surface = null;
+  // NAV-1: the route guard (model/nav-guard.js, made at install) and the end of a leave to the route on screen.
+  let navGuard = null;
+  let navLeaveUntil = 0;
   // A restore waits for Roam's article (a reload); null once tried.
   let surfaceRestore = null;
   let surfaceRestoreUntil = 0;
@@ -632,6 +638,12 @@ export async function installPlexusDiagram({
   const boardChips = createBoardChips({ doc, cache: cardCache });
   const pageUidByTitle = new Map();
   const previewBoards = new Map(); // board uid -> built board for the chip hover popover; dropped when that board changes
+  // API-C: finished thumbnails by board, width and border colour, checked by the board's stamp. At most 32.
+  const thumbs = createThumbnailCache({
+    stamp: (uid) => host.boardStamp?.(uid) ?? null,
+    draw: (uid, maxWidth) => drawThumbnail(uid, maxWidth),
+    stroke: () => borderStroke(),
+  });
   let publicEmit = () => {};
   const pageTarget = (title) => {
     if (pageUidByTitle.has(title)) return pageUidByTitle.get(title);
@@ -1201,6 +1213,7 @@ export async function installPlexusDiagram({
     } catch (error) {
       console.warn("[plexus-diagram] setFullscreen failed", error);
     }
+    navGuardSync();
   }
 
   // One pull of :block/parents per board. A miss is not cached: the block may not be loaded yet,
@@ -4647,6 +4660,7 @@ export async function installPlexusDiagram({
     const target = pxdTarget(hashFromUrl(event?.newURL));
     if (target?.cardUid && showStash.peek(target.cardUid)) applyShowAll();
     onNavigate();
+    navGuardSync();
   }
 
   // Atlas section 5 step 10: an Atlas open or close on the same hash is not a navigation.
@@ -4656,6 +4670,8 @@ export async function installPlexusDiagram({
     const surfaceTook = surfacePopstate(event);
     const atlasTook = atlasShell?.popstate(event) === true;
     const boardTook = boardPopstate(event);
+    navLeaveLanded(event);
+    navGuardSync();
     if (surfaceTook || atlasTook || boardTook) return;
     // An in-place entry from before a reload, on the same hash: not a navigation (a zoomed board the user took out of
     // full screen stays that way).
@@ -5413,6 +5429,14 @@ export async function installPlexusDiagram({
       img.onload = () => {
         const w = Math.max(1, Math.round(width));
         const h = Math.max(1, Math.round(height));
+        try {
+          const now = doc.createElement("canvas");
+          now.width = w;
+          now.height = h;
+          now.getContext("2d").drawImage(img, 0, 0, w, h);
+          const blob = pngNow(now, view.atob?.bind(view));
+          if (blob) { finish(blob); return; }
+        } catch { /* the waiting encoders below */ }
         const Off = view.OffscreenCanvas;
         if (typeof Off === "function") {
           try {
@@ -5444,10 +5468,16 @@ export async function installPlexusDiagram({
     });
   }
 
+  // API-C: a finished thumbnail per board, width and border colour, kept while the board's page stamp is unchanged.
   function thumbnailBoard(boardUid, opts = {}) {
     const maxWidth = Number.isFinite(opts?.maxWidth) && opts.maxWidth > 0 ? opts.maxWidth : 160;
+    return thumbs.get(boardUid, maxWidth);
+  }
+
+  function drawThumbnail(boardUid, maxWidth) {
     let pulled = null;
-    try { pulled = host.pullBoard?.(boardUid, { prime: false }); } catch { pulled = null; }
+    // API-D: the layout read first (items and section members); the whole board only when it cannot answer.
+    try { pulled = host.pullBoardLayout?.(boardUid) || host.pullBoard?.(boardUid, { prime: false }); } catch { pulled = null; }
     const board = pulled ? buildBoard(pulled) : null;
     if (!board || !doc) return Promise.resolve(null);
     const rects = worldRects(board);
@@ -5663,6 +5693,7 @@ export async function installPlexusDiagram({
       rec.forward = [];
       surfaceRoute.open(uidsOf(trail));
     }
+    navGuardSync();
     if (currentUid(rec) !== uid) visit(rec, trail, { fromHistory: true });
     if (focus) focusWhenLive(rec, focus);
     return opened();
@@ -5691,6 +5722,7 @@ export async function installPlexusDiagram({
       try { s.box?.remove(); } catch { /* gone */ }
     }
     for (const r of s.under || []) wakeUnder(r);
+    navGuardSync();
     return true;
   }
   function parkUnder(list) {
@@ -5719,6 +5751,12 @@ export async function installPlexusDiagram({
     const hit = surfaceRoute.popstate(event);
     if (hit.kind === "closed") return true;
     if (hit.kind === "surface") {
+      // NAV-1: a leave to the route on screen goes back past every surface entry it lands on.
+      if (navLeaving()) {
+        if (surface) closeSurface({ history: true });
+        else surfaceRoute.close();
+        return true;
+      }
       if (Date.now() < surfaceQuietUntil) return true;
       const uid = hit.uids[hit.uids.length - 1];
       // Back across a route: Roam has not drawn the page yet. A board that lives on that page mounts there in a moment;
@@ -5754,6 +5792,49 @@ export async function installPlexusDiagram({
     if (!surface) return;
     surfaceQuietUntil = Date.now() + 1500;
     closeSurface({ history: false });
+  }
+  // ---- NAV-1: the route on screen asked for again leaves the views over it (model/nav-guard.js) ------------------
+  // A board full screen over a page (not on its own zoomed route, where full screen is the page itself).
+  function pageCover(rec) {
+    if (!rec?.fullscreen || rec.surface || rec.underSurface || isSecondaryMount(rec) || mounts.get(rec.native) !== rec) return false;
+    const on = routeOfHash(hashNow())?.uid || null;
+    if (!on) return true;
+    let shown = null;
+    try { shown = currentUid(rec); } catch { shown = null; }
+    return on !== rec.uid && on !== shown;
+  }
+  // A Plexus view covers the main window, or one of our history entries sits on top of its route.
+  function navCovering() {
+    if (stopped || !active()) return false;
+    if (surface || surfaceRoute.here()) return true;
+    if (atlasShell && (atlasShell.isOpen() || atlasShell.entryOnScreen())) return true;
+    for (const rec of mounts.values()) if (pageCover(rec)) return true;
+    return false;
+  }
+  const navLeaving = () => navLeaveUntil > Date.now();
+  // The close Back makes, for every view at once: boards full screen over the page go inline, the surface and the map
+  // close through their route models (back by their depth), and each landing on another entry of theirs goes back
+  // again (surfacePopstate, atlas-route dismiss) until the route's own entry is on screen.
+  function leaveToRoute() {
+    navLeaveUntil = Date.now() + 1500;
+    for (const rec of [...mounts.values()]) if (pageCover(rec)) setFullscreen(rec, false);
+    try { atlasShell?.dismiss(true); } catch { /* shell */ }
+    if (surface) closeSurface({ history: true });
+    else if (surfaceRoute.here()) surfaceRoute.close();
+    navGuardSync();
+  }
+  // A landing that is no longer ours ends the leave.
+  function navLeaveLanded(event) {
+    if (!navLeaveUntil) return;
+    const state = event?.state;
+    const ours = surfaceEntryOf(state) || (state && typeof state === "object" && state.pxdAtlas != null);
+    if (ours && navLeaving()) return;
+    navLeaveUntil = 0;
+    try { atlasShell?.dismiss(false); } catch { /* shell */ }
+  }
+  function navGuardSync() {
+    if (!navGuard) return;
+    try { navGuard.sync(navCovering()); } catch { /* guard */ }
   }
   // ---- R7 F1: Roam links to a board open on the surface ---------------------------------------------------------
   // A plain click on a block alias or a Roam URL to an enhanced board (main window or right sidebar), or on a link in a
@@ -6100,6 +6181,8 @@ export async function installPlexusDiagram({
       listBoards: (...args) => host.listBoards?.(...args),
       q: (...args) => host.q?.(...args),
       pullBoard: (uid) => host.pullBoard?.(uid),
+      targetRefs: (uid) => host.targetRefs?.(uid) ?? null,
+      boardPageUids: () => host.boardPageUids?.() ?? null,
     },
     version: badge,
     withSession,
@@ -6114,6 +6197,7 @@ export async function installPlexusDiagram({
   });
   publicEmit = (type, detail) => emitPublicEvent(publicApi, type, detail);
   installPublicApi(publicApi, { win });
+  lifecycle.add(() => { thumbs.clear(); host.dropBoardsIndex?.(); });
   lifecycle.add(installAiTools(extensionAPI, createAiTools({
     listBoards: () => host.listBoards?.() ?? [],
     pullBoard: (uid) => host.pullBoard?.(uid),
@@ -6261,6 +6345,7 @@ export async function installPlexusDiagram({
     // R6 F1b S2: an open from the map, the finder or the switcher shows on the surface; false takes Roam's route.
     openBoard: (uid) => openSurface(uid),
     beforeLeave: () => leaveSurface(),
+    onOpenChange: () => navGuardSync(),
     warmBoard: (uid) => warmOpen(uid),
     createBoard: createAtlasBoard,
     renameBoard: renameAtlasBoard,
@@ -6548,6 +6633,18 @@ export async function installPlexusDiagram({
     lifecycle.add(() => { try { statusApiSeen?.removeEventListener?.("statuses", refreshStatuses); } catch { /* gone */ } });
     followStatusApi();
     bindExternalNav();
+    // NAV-1: added after bindExternalNav, so unload takes our guard off first and that wrap finds itself on top again.
+    navGuard = createNavGuard({
+      win,
+      doc,
+      mainWindow: () => host.api?.ui?.mainWindow ?? null,
+      hash: hashNow,
+      covering: navCovering,
+      leave: leaveToRoute,
+      titleUid: (title) => host.pageUid?.(title) || null,
+    });
+    lifecycle.add(() => { navGuard?.dispose(); navGuard = null; });
+    navGuardSync();
     lifecycle.add(installRoamStack(doc));
     lifecycle.add(() => syncBoardClass(doc, false));
     lifecycle.add(() => { try { doc.body?.classList?.remove?.("pxd-has-fullscreen"); } catch { /* gone */ } clearBodyState(doc.body); });

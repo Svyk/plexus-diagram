@@ -1,0 +1,92 @@
+/* MN-9. Margin notes beside reflowing text (web reader, EPUB pane). The kit draws the notes (kit.css, .mgn-root);
+   these rules only make room for its column and style our own pieces: the tag that names a note's highlight when
+   the note sits inline, and the "Further down" group. Every rule matches only nodes Plexus made. */
+
+.pxd-root .pxd-mgn-host {
+  --pxd-mgn-col-w: 220px;
+}
+
+/* A wide pane: the text gives up its right side to the note column, which the kit puts there. */
+.pxd-root .pxd-mgn-host--cols {
+  padding-right: calc(var(--pxd-mgn-col-w) + 16px);
+}
+
+.pxd-root .pxd-mgn-tag {
+  display: none;
+}
+
+.pxd-root .mgn-inline .pxd-mgn-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin: 0 0 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-muted, inherit);
+  font: inherit;
+  font-size: 11px;
+  line-height: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pxd-root .mgn-inline .pxd-mgn-tag::before {
+  content: "";
+  flex: 0 0 auto;
+  width: 3px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--pxd-hl-line, var(--pxd-accent));
+}
+
+.pxd-root .mgn-inline .pxd-mgn-tag:hover,
+.pxd-root .mgn-inline .pxd-mgn-tag:focus-visible {
+  color: var(--pxd-text, inherit);
+}
+
+.pxd-root .pxd-mgn-further {
+  margin: 12px 0 4px;
+  padding: 6px 0 0;
+  border-top: 1px solid var(--pxd-border, #d0d7de);
+  font-size: 12px;
+}
+
+.pxd-root .pxd-mgn-host--cols > .pxd-mgn-further {
+  width: var(--pxd-mgn-col-w);
+  margin-right: calc(-1 * var(--pxd-mgn-col-w) - 16px);
+  margin-left: auto;
+}
+
+.pxd-root .pxd-mgn-further__title {
+  margin: 0 0 4px;
+  color: var(--pxd-muted, inherit);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-mgn-further__row {
+  display: block;
+  width: 100%;
+  overflow: hidden;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--pxd-text, inherit);
+  font: inherit;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-mgn-further__row:hover,
+.pxd-root .pxd-mgn-further__row:focus-visible {
+  background: var(--pxd-chrome-bg, transparent);
+}
+
+.pxd-root .pxd-mgn-further__more {
+  padding: 2px 4px;
+  color: var(--pxd-muted, inherit);
+}

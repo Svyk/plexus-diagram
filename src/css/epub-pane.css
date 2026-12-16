@@ -10,6 +10,11 @@
   --pxd-epub-mark-purple: #ddd6fe;
   --pxd-epub-mark-fg: #111827;
   --pxd-epub-flash: #f59e0b;
+  --pxd-line-yellow: #b45309;
+  --pxd-line-green: #15803d;
+  --pxd-line-blue: #1d4ed8;
+  --pxd-line-pink: #be185d;
+  --pxd-line-purple: #6d28d9;
 }
 
 .bp3-dark .pxd-root,
@@ -24,7 +29,19 @@ body.roam-body.dark .pxd-root,
   --pxd-epub-mark-purple: rgba(167, 139, 250, .34);
   --pxd-epub-mark-fg: inherit;
   --pxd-epub-flash: #fbbf24;
+  --pxd-line-yellow: #facc15;
+  --pxd-line-green: #4ade80;
+  --pxd-line-blue: #60a5fa;
+  --pxd-line-pink: #f472b6;
+  --pxd-line-purple: #a78bfa;
 }
+
+/* The line colour of a highlight drawn as an underline or a margin bar, in both readers. */
+.pxd-root .pxd-hl--yellow { --pxd-hl-line: var(--pxd-line-yellow); }
+.pxd-root .pxd-hl--green { --pxd-hl-line: var(--pxd-line-green); }
+.pxd-root .pxd-hl--blue { --pxd-hl-line: var(--pxd-line-blue); }
+.pxd-root .pxd-hl--pink { --pxd-hl-line: var(--pxd-line-pink); }
+.pxd-root .pxd-hl--purple { --pxd-hl-line: var(--pxd-line-purple); }
 
 .pxd-read.pxd-epub {
   outline: none;
@@ -226,6 +243,34 @@ body.roam-body.dark .pxd-root,
 .pxd-epub .pxd-epub__mark--blue { background: var(--pxd-epub-mark-blue); }
 .pxd-epub .pxd-epub__mark--pink { background: var(--pxd-epub-mark-pink); }
 .pxd-epub .pxd-epub__mark--purple { background: var(--pxd-epub-mark-purple); }
+
+.pxd-epub .pxd-epub__mark--underline,
+.pxd-epub .pxd-epub__mark--bar {
+  background: transparent;
+  color: inherit;
+}
+
+.pxd-epub .pxd-epub__mark--underline {
+  text-decoration: underline 2px var(--pxd-hl-line);
+  text-underline-offset: 3px;
+}
+
+.pxd-epub .pxd-epub__flow {
+  position: relative;
+}
+
+.pxd-epub .pxd-epub__edge {
+  position: absolute;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--pxd-hl-line);
+  cursor: pointer;
+}
+
+.pxd-epub .pxd-epub__hlkind {
+  font-size: 11px;
+  opacity: .7;
+}
 
 .pxd-epub .pxd-epub__mark--flash {
   box-shadow: 0 0 0 3px var(--pxd-epub-flash);

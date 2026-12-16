@@ -12,8 +12,8 @@
 // Roam's keys.
 
 import {
-  ANNOT_COLORS, ANNOT_HEX, INK_KEY, INK_SPACE, NOTE_KEY, annotColor, childMarker, pdfAnnotationsOnPage, recordOf,
-  rectFractions, safeInkPath, walkHighlights,
+  ANNOT_COLORS, ANNOT_HEX, INK_KEY, INK_SPACE, NOTE_KEY, annotColor, childMarker, inkMarkerString, pdfAnnotationsOnPage,
+  recordOf, rectFractions, safeInkPath, walkHighlights,
 } from "./pdf-annot-read.js";
 import { plainKeys } from "./schema.js";
 
@@ -350,7 +350,7 @@ export function planPdfPenNote(args = {}) {
   const ink = { v: 1, color, page: Number(args.page?.pageNumber) || 0, paths };
   if (args.excalidraw) ink.elements = inkElements(strokes, { color, width: args.page?.width, height: args.page?.height });
   const count = strokes.length;
-  const childString = String(args.text ?? "").trim() || `✎ Ink · ${count} stroke${count === 1 ? "" : "s"}`;
+  const childString = String(args.text ?? "").trim() || inkMarkerString(count);
   const plan = basePlan(args, { box, label: args.label || PEN_LABEL, child: { string: childString, props: { [INK_KEY]: ink } } });
   if (plan.ok) {
     plan.paths = paths;

@@ -2,10 +2,15 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { missingExports, missingSettings, missingShortcuts } from "../tools/doc-check.mjs";
+import { missingExports, missingSettings, missingShortcuts, moduleExports } from "../tools/doc-check.mjs";
 
 test("every listed module export is in the 3.0 API doc", () => {
   assert.deepEqual(missingExports(), []);
+});
+
+test("the export check skips copied code under src/vendor/", () => {
+  assert.deepEqual(moduleExports(["src/vendor/margin/core/index.js", "src/vendor/margin/kit/index.js"]), []);
+  assert.deepEqual(missingExports("", moduleExports(["src/vendor/margin/core/index.js"])), []);
 });
 
 test("every shortcut row is in the README Shortcuts table", () => {

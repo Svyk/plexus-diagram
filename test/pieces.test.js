@@ -77,3 +77,10 @@ test("a class an eager rule also names stays eager, so lazy order cannot change 
   assert.equal(eager, ".a .pxd-look{top:0}.pxd-dark .pxd-card,.pxd-dark .pxd-look{top:1px}");
   assert.equal(lazy.read, ".pxd-read{top:2px}");
 });
+
+test("MN-3: margin kit rules (.mgn-*) go with the piece that spells them", () => {
+  const css = ".mgn-root.mgn-light{top:0}.mgn-root .mgn-note{left:0}.mgn-gone{top:1px}.pxd-card .mgn-root{top:2px}";
+  const { eager, lazy } = splitCss(css, '"pxd-card"', { read: '"mgn-root mgn-light mgn-note"' });
+  assert.equal(lazy.read, ".mgn-root.mgn-light{top:0}.mgn-root .mgn-note{left:0}.pxd-card .mgn-root{top:2px}");
+  assert.equal(eager, ".mgn-gone{top:1px}");
+});

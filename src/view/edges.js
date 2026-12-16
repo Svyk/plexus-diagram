@@ -7,6 +7,7 @@ import { createBucketHost } from "./buckets.js";
 import { shownEdgeLabel } from "../model/arrow-home.js";
 import { edgeAnchor, edgeAnchorLookup, routedEdge } from "../model/board.js";
 import { edgeMayTarget, regionInnerEnd } from "../model/endpoints.js";
+import { linkIntoMark } from "../model/mark-ends.js";
 import { arrowHeadPath, arrowSize, blockAnchor, blockInner, center, edgePath, rowEndPath, screenPx, sidePoint } from "../model/geometry.js";
 import { routeAround } from "../model/section6.js";
 import { PALETTE, hexColor } from "../model/schema.js";
@@ -86,6 +87,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
   const settleTimers = new Set();
   let hoverUid = null;
   const measures = new Map(); // BA-3: edge uid → { from?, to? } row measurements, only for edges with block ends
+  const linkMeasures = new Map(); // Margin notes BE: link key → { to } for derived links that end on a mark
   const listeners = [];
 
   const mk = (tag, cls, parent) => {
@@ -866,7 +868,8 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       rec.label.style.display = "none";
       return;
     }
-    const geomKey = `${a.x},${a.y},${a.w},${a.h}|${b.x},${b.y},${b.w},${b.h}`;
+    const lm = link.toBlock ? linkMeasures.get(link.key) : null;
+    const geomKey = `${a.x},${a.y},${a.w},${a.h}|${b.x},${b.y},${b.w},${b.h}${lm ? `|${lm.sig}` : ""}`;
     if (rec.hidden === false && rec.gCls === gCls && rec.lCls === lCls && rec.text === text && rec.geomKey === geomKey && rec.geo) {
       if (rec.headKey === headKey) return;
       rec.headKey = headKey;
@@ -878,7 +881,11 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     if (rec.text !== text) { rec.label.textContent = text; rec.text = text; }
     if (rec.hidden !== false) { rec.g.removeAttribute("display"); rec.label.style.display = ""; rec.hidden = false; }
     if (rec.geomKey !== geomKey || !rec.geo) {
-      const geo = edgePath({ a, b, route: "curve" });
+      // Margin notes BE: a link into a mark enters the clipping on the side facing its source and stops on the mark.
+      const hit = lm ? endOn(lm.to, b, a) : null;
+      const geo = hit?.region && hit.inner
+        ? linkIntoMark(edgePath({ a, b, route: "curve", toSide: hit.side, toPoint: hit.point }), hit.inner)
+        : edgePath({ a, b, route: "curve" });
       rec.geo = geo;
       rec.geomKey = geomKey;
       rec.hit.setAttribute("d", geo.d);
@@ -1584,7 +1591,15 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
       const next = String(el.textContent || "").replace(/\s+/g, " ").trim();
       const changed = commit && next !== previous.trim();
       el.textContent = changed ? next : shown;
-      if (changed) commitTo(next);
+      if (changed) {
+        // LIVE-B: a save the board refuses (a graph arrow's label that cannot name an attribute) writes nothing, so no
+        // repaint comes: put the shown label back unless the pill has moved on.
+        void Promise.resolve(commitTo(next)).then((res) => {
+          if (!res?.refused || editingLabel?.uid === uid || el.textContent !== next) return;
+          el.textContent = shown;
+          if (!shown && !el.classList.contains("pxd-label--why")) el.classList.add("pxd-label--empty");
+        }, () => {});
+      }
       if (!el.textContent && !el.classList.contains("pxd-label--why")) el.classList.add("pxd-label--empty");
       else {
         // The pill settles back into the label with a short ease (CSS; none under reduced motion).
@@ -1639,6 +1654,26 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     // Start with the whole text selected so typing replaces it (Heptabase/Roam rename behavior).
     try { const d = el.ownerDocument; const r = d.createRange(); r.selectNodeContents(el); const s = d.getSelection(); s.removeAllRanges(); s.addRange(r); } catch { /* no selection API */ }
     return true;
+  };
+
+  // Margin notes BE: replace the mark measurements of derived links (key → { to }). A changed link is placed again at
+  // once from the last pass. Returns the keys that changed.
+  const setLinkMeasures = (next) => {
+    const changed = new Set();
+    const sigOf = (m) => JSON.stringify(m ?? null);
+    for (const key of linkMeasures.keys()) if (!next.has(key)) changed.add(key);
+    for (const [key, m] of next) if (linkMeasures.get(key)?.sig !== sigOf(m)) changed.add(key);
+    if (!changed.size) return changed;
+    linkMeasures.clear();
+    for (const [key, m] of next) linkMeasures.set(key, { ...m, sig: sigOf(m) });
+    const rects = lastPass?.rects;
+    if (rects) {
+      for (const key of changed) {
+        const rec = linkEls.get(key);
+        if (rec?.link && !rec.parked) placeLink(rec.link, rec, rects, zoomCache, linkPinned(key));
+      }
+    }
+    return changed;
   };
 
   // BA-3: replace the row measurements. Returns the edge uids whose block-end geometry changed.
@@ -1768,6 +1803,7 @@ export function createEdgeLayer({ doc = globalThis.document, svg, labelsLayer, o
     setFocus,
     setSearch,
     setMeasures,
+    setLinkMeasures,
     editLabel,
     setSuggest: (lines) => paintSuggest(doc, svg, lines),
     setLaneHidden(uids) {

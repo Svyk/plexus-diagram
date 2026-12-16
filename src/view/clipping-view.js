@@ -12,6 +12,7 @@ import {
 } from "../model/clipping.js";
 import { ANNOT_HEX, pdfAnnotationsOnPage } from "../model/pdf-annot-read.js";
 import { clipAnnotations, clipViewBox, inkStrokeWidth } from "../model/clipping-ink.js";
+import { markAt as markUnder, markIndexOf } from "../model/mark-ends.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -31,12 +32,15 @@ export function createClippings({
   onReshape = null,
   onHighlight = null,
   onResult = null,
+  onMarks = null,
 } = {}) {
   const win = doc?.defaultView || globalThis;
   const budget = () => bg || sharedBgBudget();
   const docs = createDocCache({ cap: 4 });
   const images = new Map(); // key -> { canvas, pageSize }
   const clips = new Set();
+  const byFace = new WeakMap(); // face element -> clip, for the arrow-end hit test
+  const shown = new Map(); // card uid -> highlight uids its clipping last painted; kept when the face unmounts
   const pages = new Map(); // page title -> { pageUid, shapes, off, clips }
   const queue = [];
   let running = 0;
@@ -129,9 +133,12 @@ export function createClippings({
     if (clip.dead) return;
     paintAnnots(clip);
     const list = paintList(clip.page?.shapes, clip.spec.page, clip.spec.frac);
+    clip.list = list;
+    shown.set(clip.cardUid, list.map((b) => b.uid));
     const key = paintKey(list);
     if (key === clip.markKey) return;
     clip.markKey = key;
+    if (onMarks) { try { onMarks(clip.cardUid); } catch { /* host */ } }
     stats.paints += 1;
     clip.marks.replaceChildren();
     for (const box of list) {
@@ -551,7 +558,7 @@ export function createClippings({
     markBtn.hidden = true;
     const clip = {
       cardUid, pinUid, spec, face, canvas, marks, annots, text, ghost, note, textBtn, markBtn,
-      page: null, markKey: "", annotKey: "", waiting: false, tries: 0, timer: 0, step: 0, shown: false, queued: false, dead: false, textOn: false, picked: null, pageSize: null, drag: null,
+      page: null, list: null, markKey: "", annotKey: "", waiting: false, tries: 0, timer: 0, step: 0, shown: false, queued: false, dead: false, textOn: false, picked: null, pageSize: null, drag: null,
     };
     for (const edge of EDGES) {
       const handle = el("div", `pxd-clip__handle pxd-clip__handle--${edge}`, face);
@@ -588,6 +595,7 @@ export function createClippings({
       try { onOpen?.(clip.pinUid, event, clip.cardUid); } catch { /* host */ }
     });
     clips.add(clip);
+    byFace.set(face, clip);
     const IO = win.IntersectionObserver;
     let observer = null;
     if (typeof IO === "function") {
@@ -616,8 +624,25 @@ export function createClippings({
     };
   }
 
+  // Margin notes BE: the highlight under a client point on a face (the marks take no pointer events), or "".
+  function markAt(face, clientX, clientY) {
+    const clip = face ? byFace.get(face) : null;
+    if (!clip || clip.dead || !clip.list?.length) return "";
+    let r = null;
+    try { r = face.getBoundingClientRect?.(); } catch { r = null; }
+    if (!r || !(r.width > 0) || !(r.height > 0)) return "";
+    return markUnder(clip.list, (Number(clientX) - r.left) / r.width, (Number(clientY) - r.top) / r.height);
+  }
+  // highlight uid -> [clipping card uids] for every clipping that has painted its highlights, also one whose face has
+  // unmounted since (a card scrolled out of a big board keeps its links). Reads nothing.
+  function markIndex() {
+    return markIndexOf([...shown].map(([cardUid, uids]) => ({ cardUid, uids })));
+  }
+
   return {
     supports,
+    markAt,
+    markIndex,
     renderImage,
     pageCount,
     pageText,
@@ -634,6 +659,7 @@ export function createClippings({
       queue.length = 0;
       for (const clip of [...clips]) { clip.dead = true; clip.drag?.(); stopWait(clip); leavePage(clip); }
       clips.clear();
+      shown.clear();
       images.clear();
       docs.clear();
     },

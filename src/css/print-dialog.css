@@ -1,5 +1,9 @@
 /* Poster P3: the print dialog and the hidden print frame. The sheets themselves are paper, so they stay white. */
 .pxd-print-dialog .pxd-print-dialog__card { max-width: min(720px, 92%); max-height: 90%; overflow: auto; }
+/* The card is a flex column with a capped height: its parts keep their own height (the preview
+   shrank the field row and covered the To sheet box); only the preview, which scrolls itself, gives way. */
+.pxd-print-dialog .pxd-print-dialog__card > * { flex: none; }
+.pxd-print-dialog .pxd-print-dialog__card > .pxd-print-dialog__preview { flex: 0 1 auto; min-height: 160px; }
 .pxd-print-dialog__head { margin: 0 0 8px; font-weight: 600; color: var(--pxd-text, #1f2937); }
 .pxd-print-dialog__fields { display: flex; flex-wrap: wrap; gap: 8px; }
 .pxd-print-dialog__field { display: flex; flex-direction: column; gap: 2px; font-size: 11px; color: var(--pxd-muted, #5f6b7c); }

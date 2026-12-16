@@ -1,0 +1,25 @@
+{
+  "source": "roam-margin-notes",
+  "commit": "64f11c7d44a3d2aa8d6fc13885010104bfcdab3c",
+  "date": "2026-12-16",
+  "files": {
+    "core/anchor.js": "5b71de9070f03f6f650f979e0f2f65baf522878163067375db85b73177279226",
+    "core/attr.js": "b827504eeb45d2cb761b919fb7789357e73439c94e09ecb0a8453e412658b85b",
+    "core/index.js": "3948fba4ad6a529762b4c12da95afd78a28535663b9aa8f3cacdb5aac94263c4",
+    "core/labels.js": "c7bf7704990ca971cbf98db005725e0ad14092a1a95b7ab6433b49e1cbb7ecf9",
+    "core/links.js": "bdc6a26adafa5b846df8204c9e1ba67be889669da8e37505cd6ad85d6042722d",
+    "core/model.js": "2fab7d4373f16692ef7deb2d12267c9d2f5cdda11d0ba9fe41cf42349cf0046d",
+    "core/plan.js": "239300f54d1b5966cd0722b346a2017201885df552f067994885b1df1ac33a41",
+    "core/spans.js": "88326eabbf875d10f9acf395587517441dcfd4fe7a6acefb7502251ef5efdeec",
+    "kit/chips.js": "27c0fd3c0911dfc2a62f61c95cad0a94c0a7dbf61aee96fc31172a345bc8541c",
+    "kit/column.js": "3862dcb40628336b94303c59f3be0562435d668ea108ee69518b7cfef1f4b23e",
+    "kit/connectors.js": "120a28ab6a2cea901a02988e6c1fcc51e2821e0b0d42294598ae05094d28d405",
+    "kit/dom.js": "2e6f8fe6f245ed27decfa628b46d40185f38dfcf2469bf6298ce2877a737db22",
+    "kit/index.js": "cc14b369d6bfd9b4a0f018637001f78fb7301fbbc69f13ad7f9f385b3d7e2f5a",
+    "kit/kit.css": "6aee1db2530dc55716274243c4518e1d5e256bb3298479866da883752b6cecb5",
+    "kit/label-editor.js": "d67ae17edaa6947374bfc7041f114d380f1b208e40557a9d712a9f4ec1e10eeb",
+    "kit/layout.js": "53d938ccb605477583c3d566521910a9a3aff7b0231fe43bc21865dcea72220d",
+    "kit/pick.js": "7c255142b27a92a87de0f13b5a88a1e337662ad97fdb9e271fffbb58d84bce68",
+    "kit/theme.js": "7a2d03ca9c731ea831cf48e377cf209ef08ff4f22bcaaf815bb989d1f50ec100"
+  }
+}

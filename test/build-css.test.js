@@ -61,3 +61,27 @@ test("linked references toggle out-ranks Blueprint's .bp3-dark button colour", a
   assert.match(css, /(^|\n)\.pxd-root \.pxd-refs__toggle \{[^}]*color: inherit;/);
   assert.doesNotMatch(css, /(^|\n)\.pxd-refs__toggle \{/);
 });
+
+test("readCss appends the copied margin kit stylesheet last, once", async () => {
+  const dir = await fixture({
+    "src/extension.css": "base{}",
+    "src/css/a.css": "a{}",
+    "src/vendor/margin/kit/kit.css": ".mgn-root{}",
+  });
+  try {
+    assert.equal(await readCss(dir), "base{}\na{}\n.mgn-root{}");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("the built extension.css carries the margin kit stylesheet once", async () => {
+  const css = await readFile(resolve(import.meta.dirname, "../extension.css"), "utf8");
+  assert.equal(css.split(".mgn-root.mgn-light").length - 1, 1);
+});
+
+test("PF-5: lift preview ink is a fixed dark colour on the white sheet, never a theme colour", async () => {
+  const css = await readFile(resolve(import.meta.dirname, "../extension.css"), "utf8");
+  const rules = css.match(/[^{}]*\.pxd-lift-dialog__pv-ink[^{]*\{[^}]*\}/g) || [];
+  assert.equal(rules.length, 1);
+  assert.match(rules[0], /^\s*\.pxd-lift-dialog \.pxd-lift-dialog__pv-ink\s*\{[^}]*stroke:\s*#1f2937\s*;/);
+  assert.doesNotMatch(rules[0], /var\(/);
+});

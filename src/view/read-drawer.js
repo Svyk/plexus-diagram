@@ -54,6 +54,8 @@ export function createReadDrawer({
   onLocate,
   onPlace,
   onNote,
+  // MN-3: a click on a row's margin line (row.margin from the reader's margin).
+  onMarginNote,
   onAsk,
   onHover,
   storage,
@@ -337,6 +339,13 @@ export function createReadDrawer({
     } else if (row.snippet) {
       el("div", "pxd-read-drawer__snip", node).textContent = String(row.snippet);
     }
+    if (row.margin && typeof row.margin === "object") {
+      const line = el("button", "pxd-read-drawer__mgn", node);
+      const count = Number(row.margin.links) || 0;
+      line.setAttribute("aria-label", `Margin note, ${count} ${count === 1 ? "link" : "links"}`);
+      el("span", "pxd-read-drawer__mgntext", line).textContent = String(row.margin.line || "");
+      el("span", "pxd-read-drawer__mgncount", line).textContent = String(count);
+    }
     const meta = el("div", "pxd-read-drawer__meta", node);
     if (typeof row.page === "number") el("span", "pxd-read-drawer__pg", meta).textContent = `p. ${row.page}`;
     if (row.placed === true) meta.append(boardMark());
@@ -435,6 +444,7 @@ export function createReadDrawer({
       event.stopPropagation?.();
       selectedUid = row.uid;
       paintSelected();
+      if (closest(".pxd-read-drawer__mgn")) { call(typeof onMarginNote === "function" ? onMarginNote : onNote, row); return; }
       if (closest(".pxd-read-drawer__note")) { call(onNote, row); return; }
       if (closest(".pxd-read-drawer__place")) { call(onPlace, row); return; }
       if (closest(".pxd-read-drawer__ask")) { call(onAsk, row, { basket: event.shiftKey === true }); return; }

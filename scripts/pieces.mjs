@@ -54,6 +54,9 @@ export const PIECES = {
   "print": [
     "src/view/print-dialog.js"
   ],
+  "chute": [
+    "src/view/chute-view.js"
+  ],
   "lift": [
     "src/model/lift/index.js",
     "src/model/lift/homography.js",
@@ -63,6 +66,8 @@ export const PIECES = {
     "src/model/lift/separate.js",
     "src/model/lift/vectorize.js",
     "src/model/print-sheet.js",
+    "src/model/print-text.js",
+    "src/model/lift-text.js",
     "src/model/lift-apply.js",
     "src/host/lift-photo.js",
     "src/view/lift-dialog.js"
@@ -86,7 +91,8 @@ export const PIECES = {
     "src/host/web-fetch.js",
     "src/view/web-pane.js",
     "src/view/video-pane.js",
-    "src/model/video.js"
+    "src/model/video.js",
+    "src/margin/"
   ],
   "ai": [
     "src/view/ask-ai.js",
@@ -110,6 +116,9 @@ export const PIECES = {
     "src/view/lane-bar.js",
     "src/model/mindmap.js",
     "src/model/kanban.js"
+  ],
+  "thumb": [
+    "src/model/board-thumb.js"
   ],
   "io": [
     "src/model/json-canvas.js",
@@ -398,7 +407,8 @@ function encodePiece(text) {
   return Buffer.from(deflateSync(strToU8(text), { level: 9 })).toString("base64");
 }
 
-const CLASS_TOKEN = /\.(pxd-[\w-]+)/g;
+// pxd- classes, and the copied margin kit's mgn- classes (MN-3: the kit loads with the reader, so its rules can too).
+const CLASS_TOKEN = /\.((?:pxd|mgn)-[\w-]+)/g;
 
 // True when `code` can spell the class, literally or as a prefix glued to a value.
 function spells(code, token) {

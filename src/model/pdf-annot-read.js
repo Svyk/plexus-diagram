@@ -7,6 +7,13 @@ export const ANNOT_COLORS = ["yellow", "red", "green", "blue", "purple"];
 export const ANNOT_HEX = { yellow: "#e0a800", red: "#d9363e", green: "#29a35a", blue: "#2f6fde", purple: "#8a4fd6" };
 export const INK_KEY = "plexus-ink";
 export const NOTE_KEY = "plexus-note";
+// The text of the block that holds lifted or drawn ink until the user types over it. One rule for every writer
+// (the PDF pen, the PDF lift, the text-sheet lift) and for Remove ink, which deletes only a block still saying it.
+export const inkMarkerString = (n) => `\u270e Ink \u00b7 ${n} stroke${n === 1 ? "" : "s"}`;
+export function isInkMarker(s) {
+  const m = typeof s === "string" ? /^\u270e Ink \u00b7 (\d+) stroke/.exec(s) : null;
+  return Boolean(m) && s === inkMarkerString(Number(m[1]));
+}
 // Ink is stored in page space: 0..INK_SPACE on both axes, so it redraws at any zoom.
 export const INK_SPACE = 1000;
 

@@ -38,8 +38,9 @@ import {
 } from "./model/board.js";
 import { isTableRow, readOnlyTarget } from "./model/table.js";
 import { bandIndexAt, bandRect, laneRow, laneRows, laneValueOf, laneView, planLaneDrop, shownBands, snapIntoBand } from "./model/attr-lanes.js";
-import { assertionsOf, attrWatchUids, entityKey, entityRefOf, isPassThrough, planAddValue, refTokens, valueKey as attrValueKey } from "./model/attr-model.js";
+import { assertionsOf, attrWatchUids, checkLinkLabel, entityKey, entityRefOf, isPassThrough, LINK_QUOTE_ATTR, planAddValue, refTokens, valueKey as attrValueKey } from "./model/attr-model.js";
 import { readWhy, whyPlan } from "./model/why.js";
+import { checkLinkLabel as checkLiftLinkLabel, linkAttrOps } from "./model/lift-links.js";
 import { isInlinePdfCard, pageCardString } from "./model/pdf-page.js";
 import { isOldTableCard } from "./model/table-captions.js";
 import { hasQueryMacro, planQueryFolds } from "./model/query-fold.js";
@@ -64,6 +65,7 @@ import {
   boardString,
   dailyPageTitle,
   edgeString,
+  edgeQuote,
   mergePropsForWrite,
   normalizeEdge,
   normalizeItemLayout,
@@ -94,6 +96,10 @@ import { isShape, shapeDefaultSize } from "./model/shapes.js";
 import { MIND_PAD, mindLayout, mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
+import { markIndexKey, wantsGraphLink } from "./model/mark-ends.js";
+import { spanWantsGraphLink } from "./model/span-ends.js";
+import { readLinks as coreReadLinks } from "./vendor/margin/core/links.js";
+import { applyOps as coreApplyOps, findNode as coreFindNode, planLink as corePlanLink, planRelabel as corePlanRelabel, planSetQuote as corePlanSetQuote, planUnlink as corePlanUnlink } from "./vendor/margin/core/plan.js";
 import { CARD_REFS_MAX, cardRefLinks, cardRefsOn, mergeLinks, treeLinks } from "./model/card-refs.js";
 import { isQueryString } from "./model/query.js";
 import { boardRefSource, readFollow, sourceKey, withFollow } from "./model/follow.js";
@@ -106,6 +112,7 @@ import { notedSpeedFlags } from "./settings.js";
 import { executeImport, planImport, readNative, readV06Entry } from "./host/migrate.js";
 import { CHILD_GROW_H, kidsHeightPlan, rememberUnfoldedSize } from "./model/card-children.js";
 import { embedRefUid } from "./model/shortcut.js";
+import { chuteInfo, chuteSize, chuteString, chuteTargetOk, resolveChutes } from "./model/chute.js";
 
 const UID = ":block/uid";
 const STR = ":block/string";
@@ -116,7 +123,7 @@ const OPEN = ":block/open";
 
 const LINK_MODES = ["off", "attributes", "all"];
 const ITEM_KEYS = ["type", "x", "y", "w", "h", "color", "collapsed", "fontSize", "pinned", "locked", "focus", "min", "kids", "fixedH", "fit", "keepOrder", "look", "axis", "attr", "bands", "textColor", "align", "fill", "border", "titleSize", "titleColor", "titleFill", "areaFill", "shape", "borderWidth", "borderStyle", "landmark", "glyph", "size", "mind", "shortcut", "ink"];
-const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via"];
+const EDGE_KEYS = ["type", "from", "to", "fromSide", "toSide", "dir", "route", "dash", "weight", "color", "fromBlock", "toBlock", "via", "graphFrom", "graphTo", "toQuote"];
 const MAX_PARENT_STRINGS = 200;
 // A held big board whose resume Roam refused (rate limit while rebuilding an expired hold) tries again after this.
 export const RESUME_RETRY_MS = 1000;
@@ -1550,15 +1557,18 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     const sections = preorder.filter((u) => items.get(u).type === "section");
     const rest = preorder.filter((u) => items.get(u).type !== "section");
     sections.sort((a, b) => items.get(a).depth - items.get(b).depth);
+    const order = [...sections, ...rest];
     board = {
       ...top,
       items,
       roots: rootItems.map((item) => item.uid),
-      order: [...sections, ...rest],
+      order,
       containerUid,
       containerIndex,
       childCount: boardKids.length,
       edges,
+      // DC: a chute built alone, or a retitled target, reads its target again.
+      chutes: resolveChutes(items, order),
     };
     return true;
   }
@@ -1833,6 +1843,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   let visibleLinks = [];
   let covered = new Set();
   let linkFingerprint = "";
+  // Margin notes BE: highlight uid -> [clipping card uids], from what the board's clipping view has read (setLinkMarks).
+  let linkMarks = new Map();
+  let linkMarksKey = "";
   let linkRefs = linkRefKey(board);
   const initialMode = typeof settings?.get === "function" ? settings.get("graph-links") : settings?.["graph-links"];
   let linkMode = LINK_MODES.includes(initialMode) ? initialMode : "all";
@@ -3753,6 +3766,120 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     if (changed || force) emit("links", { links: visibleLinks, coveredEdges: covered });
   }
 
+  // ---- Margin notes BE: graph links written with an arrow (Svy's decision D3) ----
+  const DEFAULT_LINK_LABEL = "about";
+  // Margin notes BFA: the graph link an arrow writes is planned by the shared core (src/vendor/margin/core/plan.js), so
+  // the Diagram writes what roam-margin-notes and Roam Plexus write for the same note, and refuses where they refuse.
+  // The note is the source block's own children only (never blocks reached through a proxy elsewhere, whatever the
+  // Advanced settings say). A block whose children were not read is marked `unread`; a plan that would delete it, or
+  // anything above it, is refused, since the core cannot know what it would take with it.
+  const normQuote = (q) => String(q ?? "").replace(/\s+/g, " ").trim();
+  function graphNote(srcBlock) {
+    let kids = null;
+    if (typeof host.ownAttrKidsMany === "function") {
+      try { kids = host.ownAttrKidsMany([{ uid: srcBlock }])?.get(entityKey({ uid: srcBlock })) ?? null; } catch { kids = null; }
+    } else kids = readAttrKids({ uid: srcBlock });
+    if (!Array.isArray(kids)) return null;
+    const conv = (k) => {
+      const list = kidList(k);
+      const n = { uid: kidUid(k), string: kidStr(k), order: k?.order ?? k?.[":block/order"], children: list ? list.map(conv) : [] };
+      if (!list && Number(k?.kids) > 0) n.unread = true;
+      return n;
+    };
+    return { uid: srcBlock, string: "", children: kids.map(conv) };
+  }
+  const hasUnread = (n) => Boolean(n?.unread) || (n?.children || []).some(hasUnread);
+  // The note after core ops, one op at a time; null when an op deletes a block whose children were not all read.
+  function afterCoreOps(note, ops) {
+    let cur = note;
+    for (const op of ops) {
+      if (op.op === "delete") {
+        const hit = coreFindNode(cur, op.uid);
+        if (!hit || hasUnread(hit.node)) return null;
+      }
+      try { cur = coreApplyOps(cur, [op]); } catch { return null; }
+    }
+    return cur;
+  }
+  // Core ops as txn ops. A block outside the board changes in Roam only; the board model is not touched.
+  const runCoreOps = (t, ops) => {
+    for (const op of ops || []) {
+      if (op.op === "update") t.string(op.uid, op.string);
+      else if (op.op === "delete") t.del(op.uid);
+      else if (op.op === "create") t.create({ parent: op.parent, uid: op.uid, order: op.order ?? "last", string: op.string });
+    }
+  };
+  const newLinkUid = () => host.generateUid();
+  const coreFail = (reason) => ({ ok: false, reason: reason === "bad-target" || reason === "self" || reason === "no-note" || reason === "no-uid" ? "unresolved" : reason });
+  // The note's link `name -> target` narrowed by quote ("" for a whole-block link), or { reason } when it is not there:
+  // "unread" when a block that may hold it was not read in full, else "not-found".
+  function graphLinkOf(note, name, target, quote) {
+    const want = normQuote(quote);
+    const links = coreReadLinks(note, { passThrough: passNames() ?? [] });
+    const link = links.find((l) => l.label === name && l.target === target && normQuote(l.quote) === want);
+    if (link) return { link };
+    const unread = links.some((l) => l.label === name && l.target === target && coreFindNode(note, l.attrUid)?.node?.unread);
+    return { reason: unread ? "unread" : "not-found" };
+  }
+  // The ops that make `label:: ((target))` under srcBlock; with `quote` the contract's span link. `note` chains on a
+  // tree planned earlier in the same step. { ok, ops, exists, name, note } or { ok: false, reason }.
+  function planGraphLink({ srcBlock, target, label, quote = "", note = null }) {
+    const passThrough = passNames();
+    const chk = checkLinkLabel(label || DEFAULT_LINK_LABEL, { passThrough });
+    if (!chk.ok) return { ok: false, reason: chk.reason };
+    if (!srcBlock || !target || srcBlock === target) return { ok: false, reason: "unresolved" };
+    const tree = note || graphNote(srcBlock);
+    if (!tree) return { ok: false, reason: "unresolved" };
+    // A span link the note may already hold, in a block whose quote:: child was not read: refused, not written twice.
+    if (quote && graphLinkOf(tree, chk.label, target, quote).reason === "unread") return { ok: false, reason: "unread" };
+    const plan = corePlanLink(tree, { target, label: chk.label, quote: quote || null, newUid: newLinkUid, passThrough: passThrough ?? [] });
+    if (!plan.ok) return coreFail(plan.reason);
+    return { ok: true, ops: plan.ops, exists: plan.ops.length === 0, name: chk.label, note: coreApplyOps(tree, plan.ops) };
+  }
+  // The ops that take one link `name:: ((target))` (with `quote`: the span link that names those words) off srcBlock, as
+  // the core's planUnlink: one reference goes; the block only when nothing but quote:: children is left under it.
+  // { ok, ops, note } or { ok: false, reason } ("not-found", "sub-content", "unread", "unresolved").
+  function planGraphUnlink({ srcBlock, target, name, quote = "", note = null }) {
+    const tree = note || graphNote(srcBlock);
+    if (!tree) return { ok: false, reason: "unresolved" };
+    const at = graphLinkOf(tree, name, target, quote);
+    if (!at.link) return { ok: false, reason: at.reason };
+    const plan = corePlanUnlink(tree, at.link);
+    if (!plan.ok) return coreFail(plan.reason);
+    const after = afterCoreOps(tree, plan.ops);
+    return after ? { ok: true, ops: plan.ops, note: after } : { ok: false, reason: "unread" };
+  }
+  // Relabel (the core's planRelabel) or a new quote for the same block (planSetQuote): one link, in place where the core
+  // keeps it in place. `how` is { label } or { quote }. Same results as planGraphUnlink.
+  function planGraphChange({ srcBlock, target, name, quote = "", note = null }, how) {
+    const tree = note || graphNote(srcBlock);
+    if (!tree) return { ok: false, reason: "unresolved" };
+    const at = graphLinkOf(tree, name, target, quote);
+    if (!at.link) return { ok: false, reason: at.reason };
+    const passThrough = passNames() ?? [];
+    const plan = "label" in how
+      ? corePlanRelabel(tree, at.link, how.label, { newUid: newLinkUid, passThrough })
+      : corePlanSetQuote(tree, at.link, how.quote || null, { newUid: newLinkUid, passThrough });
+    if (!plan.ok) return coreFail(plan.reason);
+    const after = afterCoreOps(tree, plan.ops);
+    return after ? { ok: true, ops: plan.ops, note: after } : { ok: false, reason: "unread" };
+  }
+  // Plain words for a graph change the core refused. `what` starts the sentence ("Not removed from the graph").
+  function graphRefusal(reason, what) {
+    if (reason === "sub-content") return `${what}: taking this link off would turn the reference under it into a new link.`;
+    if (reason === "unread" || reason === "unresolved") return `${what}: the blocks under this link could not be read.`;
+    return "";
+  }
+  // Where an arrow's graph link lives: the source card's block (its row end first) and the target block (its row end,
+  // or the card's block). Only cards whose target is a block.
+  function graphEnds(from, to, fromBlock, toBlock) {
+    const src = board.items.get(from);
+    const dst = board.items.get(to);
+    const srcBlock = fromBlock || (src?.type === "card" && src.target?.kind === "block" ? src.target.uid : "");
+    const target = toBlock || (dst?.type === "card" && dst.target?.kind === "block" ? dst.target.uid : "");
+    return srcBlock && target && srcBlock !== target ? { srcBlock, target } : null;
+  }
+
   // Card eids by item, the board eid, and the distinct ref eids, or null when there is nothing to link.
   function linkInputs() {
     if (!board) return null;
@@ -3767,6 +3894,8 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     };
     const boardEid = resolveOnce({ uid });
     const eidToItems = new Map();
+    // Margin notes BE-4: block uid per card eid, so a span link (a row with a quote) lands on the words of that block.
+    const eidToBlock = new Map();
     for (const item of board.items.values()) {
       if (item.type !== "card") continue;
       const t = item.target;
@@ -3775,10 +3904,21 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (eid == null || eid === boardEid) continue;
       if (!eidToItems.has(eid)) eidToItems.set(eid, []);
       eidToItems.get(eid).push(item.uid);
+      if (t.kind === "block" && t.uid) eidToBlock.set(eid, t.uid);
     }
-    const eids = [...eidToItems.keys()];
+    // A highlight on the board only as a mark inside a clipping is a link target too (it is never a source). One with
+    // its own card is that card's.
+    const eidToMarks = new Map();
+    for (const [hl, cards] of linkMarks) {
+      const ends = cards.filter((c) => board.items.has(c)).map((c) => ({ item: c, block: hl }));
+      if (!ends.length) continue;
+      const eid = resolveOnce({ uid: hl });
+      if (eid == null || eid === boardEid || eidToItems.has(eid)) continue;
+      eidToMarks.set(eid, ends);
+    }
+    const eids = [...eidToItems.keys(), ...eidToMarks.keys()];
     if (!eids.length || boardEid == null) return null;
-    return { boardEid, eidToItems, eids, eidSet: new Set(eids) };
+    return { boardEid, eidToItems, eidToMarks, eidToBlock, eids, eidSet: new Set(eids) };
   }
   function linkRows(inputs, targets) {
     if (typeof host.linkRows === "function") return host.linkRows(inputs.boardEid, inputs.eidSet, targets) || [];
@@ -3807,7 +3947,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (ps != null) parentStrings.set(su, ps);
       }
     }
-    allLinks = reduceLinks(rows, { eidToItems: inputs.eidToItems, parentStrings });
+    allLinks = reduceLinks(rows, { eidToItems: inputs.eidToItems, eidToMarks: inputs.eidToMarks, eidToBlock: inputs.eidToBlock, parentStrings });
   }
   let linkTimer = null;
   let linkIdleId = null;
@@ -4191,8 +4331,12 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     linkStats() { return { keyReads: linkKeyReads, refreshes: linkRefreshes, jobKept: linkJobKept }; },
     echoSkips() { return echoSkips; },
 
-    commitMove(uids, dx, dy) {
-      if (!board || (!dx && !dy)) return Promise.resolve();
+    // DC: `opts.at` (Map uid -> world top-left) places each card on its own; `opts.into` makes every card a member of
+    // that section, wherever it lands (a drop chute). Still one transaction, one undo step.
+    commitMove(uids, dx, dy, opts = null) {
+      const each = opts?.at instanceof Map ? opts.at : null;
+      const into = typeof opts?.into === "string" && board?.items.get(opts.into)?.type === "section" ? opts.into : null;
+      if (!board || (!dx && !dy && !each)) return Promise.resolve();
       for (const id of uids || []) autoSizePending.delete(id);
       const { remember, track, custom, wrap } = dragUndo();
       const touched = [];
@@ -4208,9 +4352,17 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         const moved = new Map(rects);
         for (const id of top) {
           const r = rects.get(id);
-          moved.set(id, { ...r, x: r.x + dx, y: r.y + dy });
+          const p = each?.get(id);
+          moved.set(id, p ? { ...r, x: p.x, y: p.y } : { ...r, x: r.x + dx, y: r.y + dy });
         }
         const plan = new Map(membershipPlan(board, top, moved).map((p) => [p.uid, p]));
+        if (into) {
+          for (const id of top) {
+            const m = moved.get(id);
+            const rel = toRelative(board, into, { x: m.x, y: m.y }, moved);
+            plan.set(id, { uid: id, fromParent: board.items.get(id).parentUid, toParent: into, x: round1(rel.x), y: round1(rel.y) });
+          }
+        }
         // PXD-11: bands as the user saw them, before any write; a card in a bound lane is kept inside its band.
         const drops = planLaneDrops(top, plan, moved);
         const parents = [];
@@ -4227,7 +4379,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             t.move(id, p.toParent, "last");
             t.props(id, itemPlexus(id, { x: at(p.x, s?.dx), y: at(p.y, s?.dy), ...sizePatch }));
           } else {
-            t.props(id, itemPlexus(id, { x: at(item.x + dx, s?.dx), y: at(item.y + dy, s?.dy), ...sizePatch }));
+            const r = rects.get(id);
+            const m = moved.get(id);
+            const ex = each?.has(id) && r ? m.x - r.x : dx;
+            const ey = each?.has(id) && r ? m.y - r.y : dy;
+            t.props(id, itemPlexus(id, { x: at(item.x + ex, s?.dx), y: at(item.y + ey, s?.dy), ...sizePatch }));
           }
         }
         // PXD-11 value writes; their inverses go to track.undo for the custom undo of a big drag.
@@ -4600,7 +4756,13 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     // order: one whose parent failed is skipped. landing: [{ uid, fp }]: the external blocks that carry a fingerprint;
     // the record's `lifted` gets only those that landed. photo: { file } to upload and keep under the record, or
     // { url } of a picture already in the graph. Returns { ok, landed: [uid], keys: { key: uid }, failed }.
-    writeLift({ sheetUid, items = [], edges = [], external = [], landing = [], photo = null, photoKeys = [], dateTitle = "" } = {}) {
+    // L7: an edge may carry `label` (its connection text); an external create may carry `needs: [uid]`, blocks of this
+    // write it refers to (it is skipped when one of them failed); attrs: [{ key, links: [{ label, uid }] }] are
+    // `label:: ((uid))` blocks under a new card (key), made last through the attribute model. MN-13: an external op
+    // { type: "update", uid, string, expect } rewrites a block string (it counts as landed when it worked). PF-2: only
+    // over `expect`, the string the plan read: a block that reads otherwise now, or that Roam has open in its editor,
+    // is skipped and returned in `stale`; an update without `expect` is refused (counted as failed).
+    writeLift({ sheetUid, items = [], edges = [], external = [], landing = [], attrs = [], photo = null, photoKeys = [], dateTitle = "" } = {}) {
       if (!board || destroyed || gone) return Promise.resolve({ ok: false, reason: "gone" });
       if (!sheetUid) return Promise.resolve({ ok: false, reason: "empty" });
       return runParsed(async () => {
@@ -4632,18 +4794,44 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
               }
             }
             const props = serializeEdge({ from, to, dir: "one" });
-            await host.createBlock({ parentUid: box, order: "last", string: edgeStringFor(from, to, "one", "", undefined, undefined), props: { plexus: { ...props, ...(edge.lift ? { lift: edge.lift } : {}) } } });
+            const label = checkLiftLinkLabel(edge.label ?? "", passNames());
+            await host.createBlock({ parentUid: box, order: "last", string: edgeStringFor(from, to, "one", label.ok ? label.label : "", undefined, undefined), props: { plexus: { ...props, ...(edge.lift ? { lift: edge.lift } : {}) } } });
           } catch { failed += 1; }
         }
         const dead = new Set();
+        const stale = [];
+        const updates = external.filter((op) => op.type === "update" && typeof op.expect === "string");
+        let now = new Map();
+        try { now = updates.length ? host.blockStrings(updates.map((op) => op.uid), { fresh: true }) : now; } catch { now = new Map(); }
+        let editing = "";
+        try { editing = updates.length ? host.focusedBlockUid?.() || "" : ""; } catch { editing = ""; }
         for (const op of external) {
-          if (dead.has(op.parentUid)) { dead.add(op.uid); continue; }
+          // MN-13: a text lift also rewrites block strings (^^highlights^^ on a Roam page).
+          if (op.type === "update") {
+            if (typeof op.expect !== "string") { failed += 1; continue; }
+            if (now.get(op.uid) !== op.expect || op.uid === editing) { stale.push(op.uid); continue; }
+            try {
+              await host.updateString(op.uid, op.string);
+              landed.add(op.uid);
+            } catch { failed += 1; }
+            continue;
+          }
+          if (dead.has(op.parentUid) || (Array.isArray(op.needs) && op.needs.some((n) => dead.has(n)))) { dead.add(op.uid); continue; }
           try {
             await host.createBlock({ parentUid: op.parentUid, order: op.order ?? "last", uid: op.uid, string: op.string, ...(op.props ? { props: op.props } : {}) });
             landed.add(op.uid);
           } catch {
             dead.add(op.uid);
             failed += 1;
+          }
+        }
+        for (const a of attrs) {
+          const home = keys.get(a.key);
+          if (!home) continue;
+          const pass = passNames();
+          const list = (a.links || []).filter((l) => l?.uid && !dead.has(l.uid) && checkLiftLinkLabel(l.label, pass).ok);
+          for (const op of linkAttrOps({ links: list, home, generateUid: () => host.generateUid(), passThrough: pass })) {
+            try { await host.createBlock({ parentUid: op.parentUid, order: "last", uid: op.uid, string: op.string }); } catch { failed += 1; }
           }
         }
         // The record: what earlier lifts listed and still exists, plus what landed now (never a failed write).
@@ -4672,7 +4860,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           } catch { failed += 1; photoUid = ""; }
         }
         repull();
-        return { ok: true, landed: [...landed], keys: Object.fromEntries(keys), failed, photoUid };
+        return { ok: true, landed: [...landed], keys: Object.fromEntries(keys), failed, photoUid, stale };
       });
     },
 
@@ -4982,6 +5170,25 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         }
         if (isShape(shape)) layout.shape = shape;
         const id = t.create({ parent, string, plexus: serializeItemLayout(layout) });
+        applyFit(t, [id]);
+        return id;
+      });
+    },
+
+    // DC: a drop chute for `target` (a section, or a nested whiteboard card) centred on `point`: one text block holding
+    // ((target)) with plexus.chute. Never inside its own target. One write, one undo step. Resolves the new uid or null.
+    createChute({ target, point } = {}) {
+      const item = board?.items.get(target);
+      if (!chuteTargetOk(item)) return Promise.resolve(null);
+      const p = point && Number.isFinite(point.x) && Number.isFinite(point.y) ? point : { x: 0, y: 0 };
+      const size = chuteSize(chuteInfo(board.items, target).title);
+      return txn((t) => {
+        const x = p.x - size.w / 2;
+        const y = p.y - size.h / 2;
+        const parent = containerAt(board, p, { exclude: new Set([target]), rects });
+        const rel = toRelative(board, parent, { x, y }, rects);
+        const plexus = { ...serializeItemLayout({ type: "text", x: rel.x, y: rel.y, w: size.w, h: size.h, fixedH: true }), chute: true };
+        const id = t.create({ parent, string: chuteString(target), plexus });
         applyFit(t, [id]);
         return id;
       });
@@ -6612,7 +6819,11 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       }, undo.custom)).then((res) => ({ made: Array.isArray(res) ? res : [], existing }));
     },
 
-    addEdge({ from, to, fromSide, toSide, label = "", dir = "one", fromBlock, toBlock, dash, color, weight } = {}) {
+    // graphLink (Margin notes BE, D3): the view says `to` is a highlight (a highlight card, or a mark in a clipping).
+    // The same undo step also writes `label:: ((highlight))` under the source block (label "about" when empty);
+    // toQuote makes it a span link. The edge keeps graphFrom/graphTo so a later relabel moves the value.
+    addEdge({ from, to, fromSide, toSide, label = "", dir = "one", fromBlock, toBlock, dash, color, weight, graphLink = false, toQuote = "" } = {}) {
+      let wrote = null;
       return txn((t) => {
         if (!from || !to || from === to) return null;
         const fromItem = board.items.has(from);
@@ -6625,11 +6836,27 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (!toItem && !(toEdge && edgeMayTarget(toEdge, board.edges))) return null;
         if (fromEdge) fromBlock = undefined;
         if (toEdge) toBlock = undefined;
-        const props = serializeEdge({ from, to, dir, fromSide, toSide, fromBlock, toBlock, dash, color, weight });
-        const existing = [...board.edges.values()].find((e) => e.from === from && e.to === to && (e.fromBlock ?? "") === (props.fromBlock ?? "") && (e.toBlock ?? "") === (props.toBlock ?? ""));
+        let props = serializeEdge({ from, to, dir, fromSide, toSide, fromBlock, toBlock, dash, color, weight, toQuote: toBlock ? toQuote : "" });
+        const existing = [...board.edges.values()].find((e) => e.from === from && e.to === to && (e.fromBlock ?? "") === (props.fromBlock ?? "") && (e.toBlock ?? "") === (props.toBlock ?? "") && (e.toQuote ?? "") === (props.toQuote ?? ""));
         if (existing && existing.dir === dir) return existing.uid;
+        if (graphLink && !fromEdge && !toEdge) {
+          const ends = graphEnds(from, to, props.fromBlock, props.toBlock);
+          const plan = ends ? planGraphLink({ ...ends, label, quote: props.toQuote || "" }) : null;
+          if (plan?.ok) {
+            runCoreOps(t, plan.ops);
+            props = serializeEdge({ ...props, graphFrom: ends.srcBlock, graphTo: ends.target });
+            wrote = ends.srcBlock;
+          } else if (plan?.reason === "unread") {
+            emit("toast", { message: graphRefusal(plan.reason, "Not written to the graph") });
+          } else if (plan && plan.reason !== "unresolved") {
+            emit("toast", { message: `Not written to the graph: "${String(label).trim()}" cannot name an attribute.` });
+          }
+        }
         const container = ensureContainer(t);
         return t.create({ parent: container, order: "last", string: edgeStringFor(from, to, dir, label, props.fromBlock, props.toBlock), plexus: props });
+      }).then((res) => {
+        if (wrote) { try { host.forgetAttrKids?.({ uid: wrote }); } catch { /* memo only */ } }
+        return res;
       });
     },
 
@@ -6844,10 +7071,39 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     commitWhy(id, { label, why } = {}) {
+      let wrote = null;
+      let refused = false;
       return txn((t) => {
         const edge = board.edges.get(id);
         if (!edge) return;
         const plan = whyPlan({ label, why, prevLabel: edge.label || "", prevWhy: edge.why || "" });
+        // LIVE-B: the label editor saves here. A graph-link arrow's new label moves its value, as updateEdge does, in
+        // this undo step; a label that cannot name the attribute changes nothing.
+        const named = plan.find((step) => step.op === "label");
+        if (named && edge.graphFrom && edge.graphTo) {
+          const passThrough = passNames();
+          const was = checkLinkLabel(edge.label || DEFAULT_LINK_LABEL, { passThrough });
+          const now = checkLinkLabel(named.label || DEFAULT_LINK_LABEL, { passThrough });
+          if (!now.ok) {
+            emit("toast", { message: `"${String(named.label).trim()}" cannot name the graph link; the label stays.` });
+            refused = true;
+            return;
+          }
+          const old = { srcBlock: edge.graphFrom, target: edge.graphTo, name: was.ok ? was.label : String(edge.label || DEFAULT_LINK_LABEL).trim(), quote: edge.toQuote || "" };
+          if (now.label !== old.name) {
+            let re = planGraphChange(old, { label: now.label });
+            if (!re.ok && re.reason !== "not-found") {
+              emit("toast", { message: graphRefusal(re.reason, "Not renamed in the graph") || `"${String(named.label).trim()}" cannot name the graph link; the label stays.` });
+              refused = true;
+              return;
+            }
+            if (!re.ok && was.ok) re = planGraphLink({ srcBlock: old.srcBlock, target: old.target, label: now.label, quote: old.quote });
+            if (re?.ok) {
+              runCoreOps(t, re.ops);
+              wrote = old.srcBlock;
+            }
+          }
+        }
         for (const step of plan) {
           // Fix R4 (live L2): only the label changes; both ends stay exactly as stored.
           if (step.op === "label") t.string(id, relabelEdgeString(edge.string, step.label) ?? edgeStringFor(edge.from, edge.to, edge.dir, step.label, edge.fromBlock, edge.toBlock));
@@ -6860,6 +7116,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
             else t.del(edge.whyUid);
           }
         }
+      }).then((res) => {
+        if (wrote) { try { host.forgetAttrKids?.({ uid: wrote }); } catch { /* memo only */ } }
+        // LIVE-B: a refused label tells the editor, which puts the stored label back on the pill.
+        return refused ? { ok: false, refused: true } : res;
       });
     },
 
@@ -6965,6 +7225,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     },
 
     updateEdge(id, patch = {}) {
+      const wrote = new Set();
       return txn((t) => {
         const edge = board.edges.get(id);
         if (!edge) return;
@@ -6982,6 +7243,92 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (!board.items.has(nextFrom) && !fromEdge) return;
           if (!board.items.has(nextTo) && !toEdge) return;
         }
+        const passThrough = passNames();
+        const was = checkLinkLabel(edge.label || DEFAULT_LINK_LABEL, { passThrough });
+        const now = label !== undefined ? checkLinkLabel(label || DEFAULT_LINK_LABEL, { passThrough }) : was;
+        const graphEdge = Boolean(edge.graphFrom && edge.graphTo);
+        // Margin notes BE: an arrow that wrote its graph link moves the value to the new label's attribute. A label that
+        // cannot name an attribute (quote, ::, BT_attr…) is refused: nothing changes.
+        if (label !== undefined && graphEdge && !now.ok) {
+          emit("toast", { message: `"${String(label).trim()}" cannot name the graph link; the label stays.` });
+          return;
+        }
+        // Margin notes BE-4: words only on a block; an end that stays on the same block keeps its words.
+        const nFromBlock = "fromBlock" in rest ? rest.fromBlock : edge.fromBlock;
+        const nBlock = "toBlock" in rest ? rest.toBlock : edge.toBlock;
+        let nQuote = edge.toQuote || "";
+        let endSame = true;
+        if ("to" in rest || "toBlock" in rest || "toQuote" in rest) {
+          endSame = nextTo === edge.to && (nBlock ?? "") === (edge.toBlock ?? "");
+          nQuote = "toQuote" in rest ? edgeQuote(rest.toQuote) : endSame ? edge.toQuote || "" : "";
+          if (!nBlock) nQuote = "";
+          rest.toQuote = nQuote;
+        }
+        const endMoved = ["from", "fromBlock", "to", "toBlock", "toQuote"].some((k) => k in rest);
+        if (graphEdge) {
+          // Margin notes BFA (review must-fix 1 and 3): the arrow and the graph say the same thing afterwards. A new label
+          // is the core's relabel; other words of the same block are the core's new quote; other ends take the link off
+          // the old ones and write it on the new ones in this undo step, or leave a plain board arrow when the new ends
+          // cannot hold it. When the graph refuses to take the old link off, nothing changes.
+          const old = { srcBlock: edge.graphFrom, target: edge.graphTo, name: was.ok ? was.label : String(edge.label || DEFAULT_LINK_LABEL).trim(), quote: edge.toQuote || "" };
+          const ends = endMoved ? graphEnds(nextFrom, nextTo, nFromBlock, nBlock) : { srcBlock: edge.graphFrom, target: edge.graphTo };
+          const sameEnds = Boolean(ends) && ends.srcBlock === edge.graphFrom && ends.target === edge.graphTo;
+          const requoted = normQuote(nQuote) !== normQuote(edge.toQuote);
+          const relabeled = label !== undefined && now.label !== old.name;
+          const toItem = board.items.get(nextTo);
+          const wantNew = Boolean(ends) && (nQuote
+            ? spanWantsGraphLink({ toQuote: nQuote, toBlock: nBlock }, toItem)
+            : wantsGraphLink({ to: nextTo, toBlock: nBlock }, toItem, linkMarks));
+          const refuse = (reason, what) => {
+            emit("toast", { message: graphRefusal(reason, what) || `"${String(label ?? edge.label ?? "").trim()}" cannot name the graph link; the label stays.` });
+          };
+          if (sameEnds && (!requoted || wantNew)) {
+            let plan = requoted ? planGraphChange(old, { quote: nQuote }) : null;
+            if (plan && !plan.ok && plan.reason !== "not-found") { refuse(plan.reason, "The arrow did not move"); return; }
+            if (relabeled) {
+              const at = plan?.ok ? { ...old, quote: nQuote, note: plan.note } : old;
+              const re = planGraphChange(at, { label: now.label });
+              if (!re.ok && re.reason !== "not-found") { refuse(re.reason, "Not renamed in the graph"); return; }
+              if (re.ok) plan = plan?.ok ? { ok: true, ops: [...plan.ops, ...re.ops] } : re;
+              else if (!plan?.ok && was.ok) {
+                // The link is no longer in the graph: written again under the new label (BE).
+                const on = planGraphLink({ ...ends, label: now.label, quote: nQuote });
+                plan = on.ok ? on : null;
+              }
+            }
+            if (plan?.ok) {
+              runCoreOps(t, plan.ops);
+              wrote.add(edge.graphFrom);
+            }
+          } else {
+            const off = planGraphUnlink(old);
+            if (!off.ok && off.reason !== "not-found") { refuse(off.reason, "The arrow did not move"); return; }
+            let ops = off.ok ? off.ops : [];
+            let held = null;
+            if (wantNew) {
+              const on = planGraphLink({ ...ends, label: now.label, quote: nQuote, note: off.ok && ends.srcBlock === old.srcBlock ? off.note : null });
+              if (on.ok) {
+                ops = [...ops, ...on.ops];
+                held = ends;
+              }
+            }
+            runCoreOps(t, ops);
+            wrote.add(old.srcBlock);
+            if (held) wrote.add(held.srcBlock);
+            rest.graphFrom = held ? held.srcBlock : undefined;
+            rest.graphTo = held ? held.target : undefined;
+          }
+        } else if (nQuote && !(endSame && nQuote === (edge.toQuote || "")) && now.ok && spanWantsGraphLink({ toQuote: nQuote, toBlock: nBlock }, board.items.get(nextTo))) {
+          // Margin notes BE-4: a plain arrow moved onto highlighted words writes the span link.
+          const ends = graphEnds(nextFrom, nextTo, nFromBlock, nBlock);
+          const on = ends ? planGraphLink({ ...ends, label: now.label, quote: nQuote }) : null;
+          if (on?.ok) {
+            runCoreOps(t, on.ops);
+            rest.graphFrom = ends.srcBlock;
+            rest.graphTo = ends.target;
+            wrote.add(ends.srcBlock);
+          }
+        }
         const next = edgePlexus(id, rest);
         t.props(id, next);
         const dir = rest.dir ?? edge.dir;
@@ -6994,10 +7341,60 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           const kept = endsKept ? relabelEdgeString(edge.string, nextLabel) : null;
           t.string(id, kept ?? edgeStringFor(nextFrom, nextTo, dir, nextLabel, merged.fromBlock, merged.toBlock));
         }
+      }).then((res) => {
+        for (const w of wrote) { try { host.forgetAttrKids?.({ uid: w }); } catch { /* memo only */ } }
+        return res;
+      });
+    },
+
+    // Margin notes BE: a derived link's menu "Remove link from graph". Takes the link's label off the source card's
+    // block for the target (the mark's highlight, or the target card's block), in one undo step. A link with several
+    // labels loses all of them. { ok, removed } or { ok: false, reason }.
+    removeGraphLink(given) {
+      const link = given?.key ? visibleLinks.find((l) => l.key === given.key) || given : given;
+      if (!link || !board) return Promise.resolve({ ok: false, reason: "unresolved" });
+      const ends = graphEnds(link.from, link.to, "", link.toBlock || "");
+      if (!ends) return Promise.resolve({ ok: false, reason: "unresolved" });
+      const names = (link.labels || []).filter((n) => n && n !== "mentions");
+      if (!names.length) return Promise.resolve({ ok: false, reason: "not-attribute" });
+      // Margin notes BFA: each label through the core's planUnlink, chained on one tree. A refusal (the reference under
+      // it would become a link, or children that were not read) removes nothing at all, and says why.
+      let note = null;
+      let refused = "";
+      const ops = [];
+      for (const name of names) {
+        const off = planGraphUnlink({ ...ends, name, quote: link.toQuote || "", note });
+        if (off.ok) {
+          ops.push(off.ops);
+          note = off.note;
+        } else if (off.reason !== "not-found") {
+          refused = off.reason;
+          break;
+        }
+      }
+      if (refused) {
+        emit("toast", { message: graphRefusal(refused, "Nothing was removed from the graph") });
+        return Promise.resolve({ ok: false, reason: refused });
+      }
+      if (!ops.length) return Promise.resolve({ ok: false, reason: "not-found" });
+      return txn((t) => {
+        for (const list of ops) runCoreOps(t, list);
+      }).then(() => {
+        try { host.forgetAttrKids?.({ uid: ends.srcBlock }); } catch { /* memo only */ }
+        refreshLinks({ edit: true });
+        return { ok: true, removed: ops.length };
       });
     },
 
     flipEdge(id) {
+      // Margin notes BE-4: an arrow that ends on words is a span link in the graph, and a span cannot be a start. Turning
+      // it round would leave board and graph disagreeing, so it is refused.
+      // Margin notes BFA: so is an arrow whose graph link ends on a whole highlight; graph links run note to highlight.
+      const flip = board?.edges.get(id);
+      if (flip?.toQuote || (flip?.graphFrom && flip?.graphTo)) {
+        emit("toast", { message: flip.toQuote ? "An arrow that ends on highlighted words cannot be reversed." : "An arrow that is a link in the graph cannot be reversed." });
+        return Promise.resolve(null);
+      }
       return txn((t) => {
         const edge = board.edges.get(id);
         if (!edge) return;
@@ -7066,7 +7463,9 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (!link) return Promise.resolve(null);
       const first = link?.labels?.[0];
       const label = first && first !== "mentions" ? first : "";
-      return session.addEdge({ from: link.from, to: link.to, label, dir: "one" });
+      // Margin notes BE-4: a span link pins onto its words and takes over the graph link (relabel moves it).
+      const span = link.toBlock && link.toQuote ? { toQuote: link.toQuote, graphLink: link.kind === "attr" } : {};
+      return session.addEdge({ from: link.from, to: link.to, label, dir: "one", ...(link.toBlock ? { toBlock: link.toBlock } : {}), ...span });
     },
 
     // Up to PIN_BATCH faint links as connections in one undo step. Links a connection already covers are skipped.
@@ -7085,7 +7484,16 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           if (!board.items.has(link.from) || !board.items.has(link.to)) continue;
           const first = link.labels?.[0];
           const label = first && first !== "mentions" ? first : "";
-          const props = serializeEdge({ from: link.from, to: link.to, dir: "one" });
+          let props = serializeEdge({ from: link.from, to: link.to, dir: "one", toBlock: link.toBlock, toQuote: link.toQuote });
+          // Margin notes BFA (as pinLink): a span link pinned in a batch takes over its graph link, so a rename moves it.
+          if (link.toBlock && link.toQuote && link.kind === "attr") {
+            const ends = graphEnds(link.from, link.to, "", props.toBlock || "");
+            const plan = ends ? planGraphLink({ ...ends, label, quote: props.toQuote || "" }) : null;
+            if (plan?.ok) {
+              runCoreOps(t, plan.ops);
+              props = serializeEdge({ ...props, graphFrom: ends.srcBlock, graphTo: ends.target });
+            }
+          }
           container ??= ensureContainer(t);
           made.push(t.create({ parent: container, order: "last", string: edgeStringFor(link.from, link.to, "one", label, props.fromBlock, props.toBlock), plexus: props }));
         }
@@ -7108,6 +7516,19 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       });
     },
 
+    // Margin notes BE: highlight uid -> [clipping card uids] for the clippings the view has read. A derived link whose
+    // target is such a highlight lands on its mark. Reads only the eids of highlights that are new (linkDelta).
+    setLinkMarks(index) {
+      if (destroyed) return false;
+      const next = index instanceof Map ? index : new Map();
+      const key = markIndexKey(next);
+      if (key === linkMarksKey) return false;
+      linkMarksKey = key;
+      linkMarks = new Map(next);
+      if (linkMode !== "off" && board) refreshLinks({ edit: true });
+      return true;
+    },
+
     // The tray's child -> parent map of the followed outline. Only a tree pointer uses it.
     setFollowParents(map) {
       if (destroyed || !followPointer()?.tree) return;
@@ -7121,8 +7542,14 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       const label = String(edge.label ?? "").trim();
       if (!label) return { ok: false, reason: "empty-label" };
       if (label.includes("::")) return { ok: false, reason: "invalid-label" };
-      if (/^BT_attr/i.test(label)) return { ok: false, reason: "reserved-label" };
+      if (/^BT_attr/i.test(label) || label.toLowerCase() === LINK_QUOTE_ATTR) return { ok: false, reason: "reserved-label" };
       if (label.length > 60) return { ok: false, reason: "too-long" };
+      // Margin notes BFA: the label rules of a graph link (checkLinkLabel) hold here too.
+      const chk = checkLinkLabel(label, { passThrough: passNames() });
+      if (!chk.ok) {
+        const reason = chk.reason === "empty" ? "empty-label" : chk.reason === "too-long" ? "too-long" : chk.reason === "reserved" || chk.reason === "pass-through" ? "reserved-label" : "invalid-label";
+        return { ok: false, reason };
+      }
       const src = board.items.get(edge.from);
       const dst = board.items.get(edge.to);
       if (!src || !dst) return { ok: false, reason: "unresolved" };

@@ -16,6 +16,8 @@ export const ATLAS_MAX_DEPTH = 32;
 export const BACK_GUARD_MS = 400;
 // A close that lands on another Atlas entry (the depth had drifted) goes back again at most this many times.
 export const DRIFT_TRIES = 4;
+// NAV-1: how long a dismiss keeps going back past Atlas entries it lands on.
+export const DISMISS_MS = 1500;
 
 const stateToken = (state) => (state && typeof state === "object" ? state[ATLAS_STATE_KEY] ?? null : null);
 const levelOf = (state) => (state && typeof state === "object" && typeof state.level === "string" && state.level ? state.level : null);
@@ -55,6 +57,7 @@ export function createAtlasRoute({
   let lastHash = hash();
   let lastTile = null;
   let disposed = false;
+  let dismissUntil = 0; // NAV-1: dismiss() is going back past every Atlas entry until then
 
   const show = (opts) => { showing = true; showEffect(opts); };
   const hide = (opts) => { showing = false; hideEffect(opts); };
@@ -170,6 +173,15 @@ export function createAtlasRoute({
     }
   }
 
+  // NAV-1: the route on screen was asked for again (model/nav-guard.js). The Atlas closes as close() does, and while
+  // the dismiss lasts every landing on one of its entries (one under a surface entry too) goes back past it instead of
+  // showing the Atlas. dismiss(false) ends it.
+  function dismiss(on = true) {
+    if (!on) { dismissUntil = 0; return; }
+    dismissUntil = now() + DISMISS_MS;
+    close();
+  }
+
   // Step 3. `skipNavigate` is step 10: the event only opened or closed the Atlas on the same hash.
   function popstate(event) {
     const h = hash();
@@ -187,6 +199,14 @@ export function createAtlasRoute({
     const wasShowing = typeof isShowing === "function" ? Boolean(isShowing()) : showing;
     const state = event?.state;
     const tok = stateToken(state);
+    if (tok === token && dismissUntil && now() < dismissUntil) {
+      driftTries = 0;
+      cancelCover();
+      lastTile = null;
+      hide({});
+      goBack(depthOf(state));
+      return { action: "hide", skipNavigate: sameHash };
+    }
     if (ours && again) {
       // Our close's back landed after a new open: the Atlas stays and gets its entry back, so one Back closes it.
       driftTries = 0;
@@ -294,6 +314,7 @@ export function createAtlasRoute({
     level,
     depth,
     close,
+    dismiss,
     popstate,
     hashchange,
     openTile,

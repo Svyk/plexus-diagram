@@ -2,7 +2,7 @@
 // API: createFakeRoam(opts) -> fake. See the header of each section.
 
 import { HOME_PULL, REFS_PULL } from "../../src/model/arrow-home.js";
-import { ATLAS_LIST_PULL, ATLAS_ROW_PULL } from "../../src/host/roam.js";
+import { ATLAS_LIST_PULL, ATLAS_ROW_PULL, BOARDS_CHECK_PULL, BOARDS_ROW_PULL, TARGET_REFS_PULL } from "../../src/host/roam.js";
 import { MOVE_READ_PULL } from "../../src/model/atlas-actions.js";
 import { PIN_REFS_PULL } from "../../src/model/clipping.js";
 
@@ -368,12 +368,82 @@ export function createFakeRoam({ echoDelay = 5, writeDelay = 0, echoMode = "fres
     return refs.length ? { ":db/id": 1, ":block/_refs": refs } : null;
   }
 
+  // API-C: the boards index check rows (a diagram block with its page's stamp) and what refers to a target.
+  // A block refers to a page by [[Title]] and to a block by ((uid)); a bare {{diagram}} refers to nothing.
+  function pageOf(uid) {
+    const chain = topUid(uid);
+    return pages.get(chain[chain.length - 1]) ?? null;
+  }
+  function boardsRow(uid) {
+    const b = blocks.get(uid);
+    if (!b) return null;
+    const p = pageOf(uid);
+    const row = { ":block/uid": b.uid, ":block/string": b.string, ":edit/time": b.editTime };
+    if (p) row[":block/page"] = { ":block/uid": p.uid, ":node/title": p.title, ":page/edit-time": p.editTime ?? 0, ":page/edit-nonce": p.nonce ?? 0 };
+    return row;
+  }
+  fake.refersTo = (string, uid) => {
+    const p = pages.get(uid);
+    return String(string ?? "").includes(p ? `[[${p.title}]]` : `((${uid}))`);
+  };
+  function boardsPull(pattern, entity) {
+    const { key, value } = parseEntity(entity);
+    if (pattern === BOARDS_ROW_PULL) return key === ":block/uid" ? boardsRow(value) : null;
+    if (pattern === BOARDS_CHECK_PULL) {
+      if (key !== ":node/title" || value !== "diagram" || fake.atlasRefs === false) return null;
+      const refs = [];
+      for (const b of blocks.values()) if (/\[\[diagram\]\]/.test(b.string)) refs.push(boardsRow(b.uid));
+      return refs.length ? { ":block/_refs": refs } : null;
+    }
+    const uid = key === ":block/uid" ? value : null;
+    if (!uid || (!blocks.has(uid) && !pages.has(uid))) return null;
+    const refs = [];
+    for (const b of blocks.values()) {
+      if (!fake.refersTo(b.string, uid)) continue;
+      const p = pageOf(b.uid);
+      refs.push({ ":block/uid": b.uid, ...(p ? { ":block/page": { ":block/uid": p.uid, ":page/edit-time": p.editTime ?? 0, ":page/edit-nonce": p.nonce ?? 0 } } : {}) });
+    }
+    return refs.length ? { ":block/uid": uid, ":block/_refs": refs } : { ":block/uid": uid };
+  }
+  // API-C: the whole-graph datalog reads the boards list and boardsWith ran, answered from the fake's blocks.
+  fake.boardQueries = () => {
+    const re = (pat) => new RegExp(pat);
+    fake.onQuery(/:find \?u \?s \?pt \?pu :in \$ \?pat/, (q, pat) => {
+      const rows = [];
+      for (const b of blocks.values()) {
+        if (!re(pat).test(b.string)) continue;
+        const p = pageOf(b.uid);
+        if (p) rows.push([b.uid, b.string, p.title, p.uid]);
+      }
+      return rows;
+    });
+    fake.onQuery(/:find \?board \?page \?card :in \$ \?uid \?pat/, (q, target, pat) => {
+      const rows = [];
+      const seen = new Set();
+      for (const b of blocks.values()) {
+        if (!fake.refersTo(b.string, target)) continue;
+        for (const up of topUid(b.uid).slice(1)) {
+          const d = blocks.get(up);
+          if (!d || !re(pat).test(d.string)) continue;
+          const page = pageOf(d.uid);
+          const key = `${d.uid}|${b.uid}`;
+          if (!page || seen.has(key)) continue;
+          seen.add(key);
+          rows.push([d.uid, page.uid, b.uid]);
+        }
+      }
+      return rows;
+    });
+  };
+
   function pull(pattern, entity) {
     if (fake.pullLog) fake.pullLog.push({ pattern: String(pattern), entity });
+    if (pattern === BOARDS_CHECK_PULL || pattern === BOARDS_ROW_PULL || pattern === TARGET_REFS_PULL) return boardsPull(pattern, entity);
     if (pattern === ATLAS_ROW_PULL || pattern === ATLAS_LIST_PULL) return atlasPull(pattern, entity);
     let out = pullUncapped(pattern, entity);
-    const childLimits = [...String(pattern).matchAll(/\(limit :block\/children (\d+)\)/g)].map((m) => Number(m[1]));
-    if (out && childLimits.length) capChildren(out, childLimits);
+    // A nil limit holds its level open, so a number after it caps the level it names.
+    const childLimits = [...String(pattern).matchAll(/\(limit :block\/children (\d+|nil)\)/g)].map((m) => (m[1] === "nil" ? Infinity : Number(m[1])));
+    if (out && childLimits.some(Number.isFinite)) capChildren(out, childLimits);
     else if (out && !String(pattern).includes("(limit :block/children nil)")) capChildren(out);
     if (out && stamps && /:edit\/time|:page\/edit-/.test(String(pattern)) && !String(pattern).includes(":block/_refs")) {
       let vec = null;

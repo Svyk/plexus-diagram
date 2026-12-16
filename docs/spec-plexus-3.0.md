@@ -99,7 +99,9 @@ Palette names are `gray` `red` `orange` `yellow` `green` `teal` `blue` `indigo` 
 | `dash` | `solid` `dashed` `animated` | `solid` |
 | `weight` | `1` `2` `3` `4` | `1` |
 | `color` | Palette name or `#rrggbb` | None |
-| `fromBlock` `toBlock` | Block uid, 1 to 36 of `[A-Za-z0-9_-]` | Omitted. Set when the arrow ends on a block inside a page card |
+| `fromBlock` `toBlock` | Block uid, 1 to 36 of `[A-Za-z0-9_-]` | Omitted. Set when the arrow ends on a block inside a page card, or on a highlight inside a clipping |
+| `toQuote` | The highlighted words the arrow ends on: one line, whitespace runs as one space, 1 to 500 characters | Omitted. Kept only with `toBlock`. See `spec-plexus-marginalia.md` |
+| `graphFrom` `graphTo` | Block uids of the graph link (`label:: ((uid))`) this arrow wrote | Omitted. Always stored as a pair. See `spec-plexus-marginalia.md` |
 | `via` | Up to 8 points `{x, y}`, each to 0.1 | Omitted when empty |
 
 A write omits a side, dir, route, dash, or weight that still equals that default.

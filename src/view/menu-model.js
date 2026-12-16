@@ -429,6 +429,7 @@ export function buildMenu(kind, ctx = {}) {
         ...(c.isImage || c.isHighlight ? [make("ask-ai", "Ask AI…", { icon: "ask-ai" }), make("add-to-ask", "Add to question")] : []),
         ...(c.officeFile ? [make("convert-office", "Convert to cards")] : []),
         ...(c.isWeb ? [make("web-read", "Read & highlight"), make("web-fetch", c.webFetched ? "Refresh readable text" : "Fetch readable text")] : []),
+        ...(c.printText ? [make("print-text", "Print for markup…")] : []),
         sep(),
         make("copy", "Copy", { hint: "Cmd C" }),
         make("copy-png", "Copy selection as PNG"),
@@ -525,6 +526,7 @@ export function buildMenu(kind, ctx = {}) {
         c.itemLocked ? make("unlock-item", "Unlock") : make("lock-item", "Lock"),
         make("present-section", "Present this section"),
         make("section-to-board", "Turn into sub-board", { disabled: empty }),
+        make("make-chute", "Make a drop chute"),
         make("layout-dates", "Lay out by date"),
         make("date-source", "Date source", {
           children: [
@@ -559,6 +561,18 @@ export function buildMenu(kind, ctx = {}) {
       ];
 
     case "text":
+      // DC: a drop chute is a pill, not text: it jumps, moves and goes away.
+      if (c.chute) {
+        return [
+          make("chute-jump", c.chute.ok ? `Go to ${c.chute.title}` : "Go to section", { disabled: !c.chute.ok }),
+          make("duplicate", "Duplicate", { hint: "Cmd D" }),
+          pinItem(Boolean(c.pinned)),
+          c.itemLocked ? make("unlock-item", "Unlock") : make("lock-item", "Lock"),
+          make("copy", "Copy", { hint: "Cmd C" }),
+          sep(),
+          make("delete", "Remove chute", { hint: "Del", danger: true }),
+        ];
+      }
       return [
         ...(c.canInkDrawing ? [make("ink-to-drawing", "Open in Excalidraw")] : []),
         make("edit", "Edit", { hint: "Enter" }),

@@ -292,8 +292,10 @@ export function createInteractions({ actions, settings } = {}) {
   const end = () => {
     const moved = Boolean(state.gesture?.moved);
     const ghosted = Boolean(state.gesture?.rowDrop);
+    const chuted = Boolean(state.gesture?.chute);
     state.gesture = null;
     if (ghosted) call("rowDropGhost", null);
+    if (chuted) call("chuteDragOver", null);
     call("showMarquee", null);
     call("showLasso", null);
     call("showRegionPen", null);
@@ -349,9 +351,9 @@ export function createInteractions({ actions, settings } = {}) {
     return bt && bt.uid === uid ? bt : null;
   };
   // An arrow already ending on this row of this card, if any (a re-drop on the same spot selects it).
-  const sameEdge = (b, from, to, fromBlock, toBlock) => {
+  const sameEdge = (b, from, to, fromBlock, toBlock, toQuote = "") => {
     for (const e of b.edges.values()) {
-      if (e.from === from && e.to === to && (e.fromBlock ?? "") === (fromBlock ?? "") && (e.toBlock ?? "") === (toBlock ?? "")) return e;
+      if (e.from === from && e.to === to && (e.fromBlock ?? "") === (fromBlock ?? "") && (e.toBlock ?? "") === (toBlock ?? "") && (e.toQuote ?? "") === (toQuote ?? "")) return e;
     }
     return null;
   };
@@ -437,11 +439,13 @@ export function createInteractions({ actions, settings } = {}) {
     const r = rects();
     switch (t.kind) {
       case "port":
+        // DC: a drop chute takes no arrows.
+        if (b?.items.get(t.uid)?.chute) return;
         // v3.50: a row dot connects from its block; a card zoomed in on a child connects from that child.
         if (t.uid) beginConnect(t.uid, t.side || "right", ev.world, t.row || call("focusedBlockOf", t.uid) || undefined);
         return;
       case "grip": {
-        if (!t.uid || !r?.get(t.uid)) return;
+        if (!t.uid || !r?.get(t.uid) || b?.items.get(t.uid)?.chute) return;
         if (isLocked(t.uid)) { call("toast", { message: LOCKED_TOAST }); return; }
         if (isPinned(t.uid)) return;
         if (!state.selection.has(t.uid)) selectItems([t.uid]);
@@ -486,6 +490,7 @@ export function createInteractions({ actions, settings } = {}) {
       case "section-border": {
         if (!t.uid || !b?.items.has(t.uid)) return;
         if (state.tool === "connect") {
+          if (b.items.get(t.uid)?.chute) return;
           const pic = ev.alt && !t.row ? call("regionDrop", { from: null, client: ev.client }) : null;
           if (pic?.image && pic.to === t.uid && pic.imageRect && pointInside(ev.world, pic.imageRect)) {
             begin({ kind: "region-start", uid: t.uid, imageRect: pic.imageRect, start: clampToBox(ev.world, pic.imageRect) });
@@ -530,7 +535,7 @@ export function createInteractions({ actions, settings } = {}) {
         if (!state.selection.has(t.uid)) return;
         const lockedBlocked = !dup && (isBoardLocked(b) || [...state.selection].some((u) => isLocked(u)));
         const uids = lockedBlocked ? [] : movingSet(dup);
-        begin({ kind: "move", uids, dup, lockedBlocked, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", text: Boolean(t.text) && t.part !== "header" && !t.row, wasOnly, bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
+        begin({ kind: "move", uids, dup, lockedBlocked, multi, asRef: dup && Boolean(ev.shift), start: ev.screen, target: t.uid, deferred, pageHeader, pageRow: rowItem && t.part === "body" ? (t.row || "") : "", text: Boolean(t.text) && t.part !== "header" && !t.row, wasOnly, chuteTap: Boolean(b.items.get(t.uid)?.chute) && !multi && !dup, chuteRemove: t.part === "chute-remove", bounds: movingBounds(uids), others: setting("snap-guides", true) ? otherRects(uids) : [] });
         return;
       }
       default:
@@ -704,6 +709,23 @@ export function createInteractions({ actions, settings } = {}) {
         if (!g.exclude) {
           g.exclude = new Set(g.uids);
           for (const u of g.uids) for (const d of descendantsOf(b, u)) g.exclude.add(d);
+        }
+        // DC: a drop chute under the pointer (on the board or in the dock) wins over every other drop. A board with
+        // no chute does none of this.
+        if (b.chutes?.length) {
+          const chute = call("chuteAt", ev.world, ev.client || null, g.exclude) || null;
+          if (chute !== (g.chute ?? null)) {
+            g.chute = chute;
+            call("chuteDragOver", chute);
+          }
+          if (chute) {
+            if (g.drop || g.day) { g.drop = null; g.day = null; g.dayKey = null; call("onHover", null); }
+            if (g.rowDrop) { g.rowDrop = null; call("rowDropGhost", null); }
+            call("dropReveal", null);
+            call("clearBlockTarget");
+            if (g.hinted) { g.hinted = false; call("connectHint", null, ev.screen); }
+            return;
+          }
         }
         // An unfolded card is drawn taller than its rect; its drawn box keeps the hover on its lower rows.
         const open = call("revealedRects", r);
@@ -923,6 +945,10 @@ export function createInteractions({ actions, settings } = {}) {
         if (g.moved && g.lockedBlocked) break;
         if (g.moved && g.dup) {
           call("duplicateItems", g.uids, { dx: g.dx || 0, dy: g.dy || 0, asRef: Boolean(g.asRef) });
+        } else if (g.moved && g.chute) {
+          // DC: the held cards go back where they started; the chute moves them into its section in one step.
+          call("previewMove", g.uids, 0, 0);
+          call("sendToChute", g.chute, g.uids);
         } else if (g.moved && g.drop) {
           call("moveIntoBoard", g.uids, g.drop, g.dx || 0, g.dy || 0);
         } else if (g.moved && g.rowDrop && !ev.shift) {
@@ -937,7 +963,10 @@ export function createInteractions({ actions, settings } = {}) {
         } else if (g.deferred) {
           selectItems([g.target]);
         }
-        if (!g.moved && !g.dup && !ev.alt && g.pageHeader && !ev.meta && !ev.ctrl && g.target) {
+        if (!g.moved && g.chuteTap && !ev.shift && !ev.alt && !ev.meta && !ev.ctrl) {
+          // DC: a click on a chute goes to its section (or removes a broken one); it never edits.
+          call("chuteClick", g.target, { remove: Boolean(g.chuteRemove) });
+        } else if (!g.moved && !g.dup && !ev.alt && g.pageHeader && !ev.meta && !ev.ctrl && g.target) {
           // PG-2: click opens the page in the main window, Shift-click in the right sidebar.
           const sidebar = Boolean(ev.shift);
           const target = g.target;
@@ -992,12 +1021,15 @@ export function createInteractions({ actions, settings } = {}) {
         if (g.moved && edge && hit && hit.uid !== g.other) {
           const key = g.end === "from" ? "from" : "to";
           const blockKey = g.end === "from" ? "fromBlock" : "toBlock";
-          const nextBlock = bt?.row || undefined;
+          // Margin notes BE-4: a start dropped on words snaps to their row (or the card); an end keeps the words.
+          const nextBlock = (bt?.span && key === "from" ? bt.spanRow : bt?.row) || undefined;
+          const nextQuote = key === "to" && bt?.span ? bt.quote : "";
           const sameCard = hit.uid === edge[key];
-          if (!sameCard || (edge[blockKey] ?? "") !== (nextBlock ?? "")) {
+          if (!sameCard || (edge[blockKey] ?? "") !== (nextBlock ?? "") || (key === "to" && (edge.toQuote ?? "") !== nextQuote)) {
             const next = { from: edge.from, to: edge.to, fromBlock: edge.fromBlock, toBlock: edge.toBlock, [key]: hit.uid, [blockKey]: nextBlock };
-            if (!sameEdge(b, next.from, next.to, next.fromBlock, next.toBlock)) {
+            if (!sameEdge(b, next.from, next.to, next.fromBlock, next.toBlock, key === "to" ? nextQuote : edge.toQuote)) {
               const patch = { [blockKey]: nextBlock };
+              if (key === "to" && (nextQuote || edge.toQuote)) patch.toQuote = nextQuote;
               if (!sameCard) { patch[key] = hit.uid; patch[key === "from" ? "fromSide" : "toSide"] = nearestSide(hr.get(hit.uid), ev.world); }
               call("updateEdge", g.edge, patch);
             }
@@ -1081,16 +1113,18 @@ export function createInteractions({ actions, settings } = {}) {
         }
         const toUid = drop?.reuse ? drop.to : hit?.uid;
         const toBlock = drop?.reuse ? drop.toBlock : (bt?.row || undefined);
+        const toQuote = !drop?.reuse && bt?.span ? bt.quote || "" : "";
         if (toUid && toUid === g.from) {
           selectItems([g.from]);
         } else if (toUid) {
-          const existing = sameEdge(b, g.from, toUid, fromBlock, toBlock);
+          const existing = sameEdge(b, g.from, toUid, fromBlock, toBlock, toQuote);
           if (existing) {
             selectEdge(existing.uid);
           } else {
             const toSide = nearestSide(hr.get(toUid), ev.world);
             const payload = withFrom({ from: g.from, to: toUid, fromSide: g.fromSide, toSide });
             if (toBlock) payload.toBlock = toBlock;
+            if (toBlock && toQuote) payload.toQuote = toQuote;
             Promise.resolve(call("addEdge", payload))
               .then((uid) => { if (uid) selectEdge(uid); }).catch(() => {});
           }

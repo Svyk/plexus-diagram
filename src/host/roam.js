@@ -19,7 +19,7 @@ import {
 import { assembleMeta, createMetaCache, IMAGE_META_PULL, META_REFS, USER_NAME_QUERIES, userName, metaFilterHostActive, narrowByMeta, sortNeedsMeta, sortRows } from "../model/search-sort.js";
 import { splitNeighbors } from "../model/neighbors.js";
 import { linkedRefRows } from "../model/linked-cards.js";
-import { countCards, itemKind } from "../model/board-counts.js";
+import { boardListRow, BOARD_STRING_RE, BOARDS_RESCAN_MS, BOARDS_SYNC_RESCAN_MS, checkRowOf, checkSig, createBoardsIndex, targetRefsOf } from "../model/boards-index.js";
 import { coverModel, pdfMacroUrl, pdfPagePlan } from "../model/pdf.js";
 import { pageCardRef, pdfOfPageNode } from "../model/pdf-page.js";
 import { SEM_PULL, relatedQueryText, semanticCandidates } from "../model/semantic.js";
@@ -35,8 +35,10 @@ import { installCommentHost } from "./comments.js";
 import { SPLIT_WATCH_MIN, containerKind, createSplitWatch, treeSize } from "./split-watch.js";
 import { notedSpeedFlags } from "../settings.js";
 import { buildBoard } from "../model/board.js";
+import { readBoardLayout } from "../model/board-thumb.js";
 import { linksQuery, reduceLinks } from "../model/links.js";
 import { assertedRef, assertionsOf, attrOptions, displayValue, entityKey, parseAttr, PASS_THROUGH_FIXED, refSignature, refTokens, singleRefOf } from "../model/attr-model.js";
+import { quoteOf } from "../vendor/margin/core/links.js";
 import { createSlicedRead, SLICED_SLICE_MS } from "./sliced-read.js";
 import { createTreeDecoder, createTreeEncoder, packDerived, unpackDerived } from "./model-store.js";
 import { createPartSizer } from "../part-sizer.js";
@@ -86,6 +88,18 @@ const REF_BODY_WATCH = `[:db/id :block/uid :block/string :node/title :block/orde
  {(limit :block/_refs ${LINKED_REF_CAP + 2}) [:db/id]}
  ${NATIVE_PULL}
  {(limit :block/children nil) ${REF_CHILD}}]`;
+// MN-2: a margin source's child levels, uids only (no note text): highlights, their notes, and the notes' links
+// (LIVE-T2: with two levels an undone link was never heard, and the note kept a chip that no longer existed).
+const MARGIN_WATCH_PATTERN = "[:block/uid {(limit :block/children nil) [:block/uid {(limit :block/children nil) [:block/uid {(limit :block/children nil) [:block/uid]}]}]}]";
+function sameUidTree(a, b) {
+  if (a === b) return true;
+  if (!a || !b || a[":block/uid"] !== b[":block/uid"]) return false;
+  const ka = Array.isArray(a[":block/children"]) ? a[":block/children"] : [];
+  const kb = Array.isArray(b[":block/children"]) ? b[":block/children"] : [];
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i += 1) if (!sameUidTree(ka[i], kb[i])) return false;
+  return true;
+}
 const PAGE_WATCH_PATTERN = `[:block/uid :block/string :block/order :block/heading :block/open :block/props
  {(limit :block/_refs ${LINKED_REF_CAP + 2}) [:db/id]}
  {(limit :block/children nil) [:block/uid :block/string :block/order :block/heading :block/open :block/props
@@ -417,7 +431,17 @@ const SHOW_REF_QUERY = `[:find ?board ?page ?card ?s ?pt :in $ ?uid ?pat :where
 const SHOW_ANCESTORS_QUERY = `[:find ?a :in $ ?b :where [?x :block/uid ?b] [?x :block/parents ?p] [?p :block/uid ?a]]`;
 // R7 A2: strings and headings too, and one level more, so the list counts cards by the Delete dialog's rule
 // (model/board-counts.js): sections' members count, nested boards and sections do not.
-const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading]}]}]";
+export const BOARD_META_PATTERN = "[:block/props :edit/time {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading {(limit :block/children nil) [:block/uid :block/props :block/string :block/heading]}]}]";
+// API-C: the boards index check. Each diagram block's uid, string and edit time, with its page's uid, title and write
+// stamp (live: 2.5 ms for 136 refs on Readwisenotes); the same row for the few diagram blocks that do not ref the page.
+export const BOARDS_ROW_PULL = "[:block/uid :block/string :edit/time {:block/page [:block/uid :node/title :page/edit-time :page/edit-nonce]}]";
+export const BOARDS_CHECK_PULL = `[{(limit :block/_refs nil) ${BOARDS_ROW_PULL}}]`;
+// API-C: what refers to a boardsWith target, and the write stamp of each referrer's page (live: 0.1-2 ms).
+// API-D: what decides whether a diagram block is a board (plexus.v 2), read for many at once before the deep read.
+export const BOARD_PROPS_PULL = "[:block/uid :block/props]";
+export const TARGET_REFS_PULL = "[{(limit :block/_refs nil) [:block/uid {:block/page [:block/uid :page/edit-time :page/edit-nonce]}]}]";
+const BOARDS_LIST_QUERY = `[:find ?u ?s ?pt ?pu :in $ ?pat :where [?b :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)]
+ [?b :block/uid ?u] [?b :block/page ?p] [?p :node/title ?pt] [?p :block/uid ?pu]]`;
 // Atlas Read 1 (spec-plexus-atlas section 3): each diagram block with its exact chain of parents up to the page.
 // :block/_children comes back as a one-element array at every level; :block/parents is not used (Roam returns it in
 // entity-id order, not depth order). Live: 15 ms on Readwisenotes (134 diagrams), 2 ms on Svy.
@@ -519,6 +543,8 @@ function linkPairsByPull(pullMany, targets) {
 }
 const LINK_SRC_PATTERN = "[:db/id :block/uid :block/string {:block/page [:db/id]} {:block/parents [:db/id]} {:block/_children [:db/id :block/uid :block/string :node/title]}]";
 // R9: the grandparent and the level above it, only for link sources whose attribute entity sits above their parent.
+// Margin notes BE-4: the children of attribute blocks shaped like a span link (one block reference), for their quote::.
+const LINK_QUOTE_PATTERN = "[:db/id {(limit :block/children nil) [:block/string :block/order]}]";
 const LINK_UP_PATTERN = "[:db/id {:block/_children [:db/id :block/uid :block/string :node/title {:block/_children [:db/id :block/uid :block/string :node/title]}]}]";
 // R9 host.attrKids: an entity's children with a child count, then three levels under bare and pass-through ones.
 const ATTR_KIDS_L1 = "[:block/uid {(limit :block/children nil) [:block/uid :block/string :block/order {(limit :block/children nil) [:block/uid]}]}]";
@@ -621,6 +647,7 @@ function trimTree(node, depth, budget) {
       uid: c[":block/uid"],
       string: c[":block/string"] ?? "",
       ...(c[":block/open"] === false ? { open: false } : {}),
+      ...(budget.heading && c[":block/heading"] ? { heading: c[":block/heading"] } : {}),
       children: trimTree(c, depth - 1, budget),
     });
   }
@@ -1303,6 +1330,31 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   };
   const stats = { writes: 0, watches: 0, pageWatches: 0, renders: 0, items: {}, errors: 0 };
   const ownedFocusWindows = new Set();
+  // MN-2: margin listeners on a page's watchPage callbacks (title -> { watchers, fns }), and the margin's own
+  // light source watches (key -> { fns, off }).
+  const pageTaps = new Map();
+  const marginWatches = new Map();
+  const tapPageWatch = (name, cb) => {
+    let tap = pageTaps.get(name);
+    if (!tap) {
+      tap = { watchers: 0, fns: new Set() };
+      pageTaps.set(name, tap);
+    }
+    tap.watchers += 1;
+    const out = (...args) => {
+      const res = cb(...args);
+      for (const fn of [...tap.fns]) { try { fn(); } catch { /* margin */ } }
+      return res;
+    };
+    let tapped = true;
+    out.untap = () => {
+      if (!tapped) return;
+      tapped = false;
+      tap.watchers -= 1;
+      if (tap.watchers <= 0 && !tap.fns.size && pageTaps.get(name) === tap) pageTaps.delete(name);
+    };
+    return out;
+  };
   bindGuardStats(stats);
   const data = countReads(api.data, stats);
   // add/removePullWatch count toward Roam's 1,500/min limiter too: they spend the write pacer's budget, so a burst of
@@ -1365,6 +1417,100 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     if (undoLog.length > UNDO_LOG_MAX) undoLog.shift();
     const named = typeof chunk.label === "string" && chunk.label ? chunk.label : (chunk.kinds || []).join("+");
     stats.lastAction = { label: named, writes: chunk.n || 0 };
+  };
+  // API-C: the boards index (built on the first listBoards), the newest off-thread diagram scan, and the diagram
+  // blocks this host wrote, which the index checks by uid in case they do not ref the "diagram" page.
+  const clock = typeof now === "function" ? now : Date.now;
+  let boardsIndexRef = null;
+  let boardsIndexGen = 0;
+  let lastScan = null;
+  let scanRun = null;
+  // At most DIAGRAM_WRITES_MAX uids, oldest out; the index keeps its own copy once it has checked them.
+  const DIAGRAM_WRITES_MAX = 500;
+  const diagramWrites = new Set();
+  const noteDiagram = (uid) => {
+    if (typeof uid !== "string" || !uid) return;
+    diagramWrites.delete(uid);
+    diagramWrites.add(uid);
+    if (diagramWrites.size > DIAGRAM_WRITES_MAX) diagramWrites.delete(diagramWrites.values().next().value);
+    boardsIndexRef?.note(uid);
+  };
+  const noteDiagramWrite = (uid, string) => {
+    if (typeof string === "string" && BOARD_STRING_RE.test(string)) noteDiagram(uid);
+  };
+  // Roam's own graph name first (the hash names no graph on an offline route); no name, no stored list.
+  const bareKey = () => {
+    const name = graph ?? host.graphName();
+    return name ? `plexus-diagram:bare-diagrams:${name}` : null;
+  };
+  const canScanAsync = () => !host.graphEncrypted() && typeof api.data?.backend?.q === "function";
+  const meta = (cand) => {
+    let res;
+    try { res = pull(BOARD_META_PATTERN, eidKey(cand.uid)); } catch { return undefined; }
+    return boardListRow(cand, res);
+  };
+  const boardsIndex = () => {
+    if (boardsIndexRef) return boardsIndexRef;
+    boardsIndexGen += 1;
+    const checkRows = (res) => {
+      const out = [];
+      for (const node of pullRows(res) || []) {
+        const row = checkRowOf(node);
+        if (row) out.push(row);
+      }
+      return out;
+    };
+    boardsIndexRef = createBoardsIndex({
+      now: clock,
+      reads: {
+        refRows: () => {
+          let node = null;
+          try { node = rawPull(BOARDS_CHECK_PULL, [":node/title", "diagram"]); } catch { node = null; }
+          return node && typeof node === "object" ? checkRows(node[":block/_refs"]) : [];
+        },
+        rowsOf: (uids) => {
+          const entities = uids.map((uid) => eidKey(uid));
+          let res = null;
+          try {
+            res = typeof data.pull_many === "function"
+              ? data.pull_many(BOARDS_ROW_PULL, entities)
+              : entities.map((entity) => rawPull(BOARDS_ROW_PULL, entity));
+          } catch { return null; }
+          return checkRows(res);
+        },
+        meta,
+        // API-D: one props pull_many; the deep read only for blocks whose props make them boards (or that it missed).
+        metaMany: (cands) => {
+          if (typeof data.pull_many !== "function") return null;
+          const props = new Map();
+          for (const node of pullRows(data.pull_many(BOARD_PROPS_PULL, cands.map((c) => eidKey(c.uid)))) || []) {
+            if (typeof node?.[":block/uid"] === "string") props.set(node[":block/uid"], node[":block/props"]);
+          }
+          return cands.map((cand) => (props.has(cand.uid) && !boardListRow(cand, { ":block/props": props.get(cand.uid) }) ? null : meta(cand)));
+        },
+        scanNow: () => (host.q(BOARDS_LIST_QUERY, DIAGRAM_RE) || []).map((row) => (Array.isArray(row) ? row[0] : null)),
+        lastScan: () => lastScan,
+        // API-D: the stored list of diagram blocks that do not ref the "diagram" page, per graph (uids and scan time).
+        stored: () => {
+          const key = bareKey();
+          return key ? JSON.parse(storage?.getItem?.(key) || "null") : null;
+        },
+        store: (uids, at) => {
+          const key = bareKey();
+          if (!key) return;
+          if (uids) storage?.setItem?.(key, JSON.stringify({ at, uids }));
+          else storage?.removeItem?.(key);
+        },
+        later: (fn) => sharedBgBudget().idle(() => fn(), { label: "boards-bare" }),
+        canScanAsync: () => canScanAsync(),
+        scanAsync: () => {
+          if (!scanRun) scanRun = Promise.resolve(host.scanDiagramUids()).catch(() => []).finally(() => { scanRun = null; });
+          return scanRun;
+        },
+      },
+    });
+    for (const uid of diagramWrites) boardsIndexRef.note(uid);
+    return boardsIndexRef;
   };
   let structureEpoch = 0;
   const noteWrite = (kind) => {
@@ -1590,6 +1736,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     };
     const boardEid = resolveOnce({ uid });
     const eidToItems = new Map();
+    const eidToBlock = new Map();
     for (const item of board.items.values()) {
       if (item.type !== "card" || !item.target) continue;
       const t = item.target;
@@ -1598,6 +1745,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (eid == null || eid === boardEid) continue;
       if (!eidToItems.has(eid)) eidToItems.set(eid, []);
       eidToItems.get(eid).push(item.uid);
+      if (t.kind === "block" && t.uid) eidToBlock.set(eid, t.uid);
     }
     const eids = [...eidToItems.keys()];
     if (!eids.length || boardEid == null) return [];
@@ -1607,7 +1755,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     for (const row of rows) {
       if (row.length > 4 && row[4] != null) parentStrings.set(row[2], row[4]);
     }
-    try { return reduceLinks(rows, { eidToItems, parentStrings }); } catch { return []; }
+    try { return reduceLinks(rows, { eidToItems, eidToBlock, parentStrings }); } catch { return []; }
   }
   function recomputeDerived(uid, tree) {
     const badges = new Map();
@@ -1795,6 +1943,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     let boardEid = null;
     const resolved = new Map();
     const eidToItems = new Map();
+    const eidToBlock = new Map();
     let eids = null;
     let eidSet = null;
     let li = 0;
@@ -1986,6 +2135,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
             if (eid != null && eid !== boardEid) {
               if (!eidToItems.has(eid)) eidToItems.set(eid, []);
               eidToItems.get(eid).push(item.uid);
+              if (t.kind === "block" && t.uid) eidToBlock.set(eid, t.uid);
             }
           }
           n += 1;
@@ -2016,7 +2166,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         for (const row of rows) {
           if (row.length > 4 && row[4] != null) parentStrings.set(row[2], row[4]);
         }
-        try { links = reduceLinks(rows, { eidToItems, parentStrings }) || []; } catch { links = []; }
+        try { links = reduceLinks(rows, { eidToItems, eidToBlock, parentStrings }) || []; } catch { links = []; }
         phase = "done";
       }
       return true;
@@ -3228,6 +3378,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     // Per source: the tokens that can be attribute values, their eids, and the chain so far.
     const attrSrc = new Map();
     const needUp = new Map();
+    const quoteFor = [];
     for (const [, src] of pairs) {
       if (attrSrc.has(src)) continue;
       const n = info.get(src);
@@ -3258,8 +3409,9 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (!hit.size) continue;
       const chain = [{ uid: n[":block/uid"], string: ss, eid: src }];
       if (parent) chain.push(parent);
-      const rec = { tokens, hit, chain, result: undefined };
+      const rec = { tokens, hit, chain, result: undefined, quote: null };
       attrSrc.set(src, rec);
+      if (p && tokens.length === 1 && tokens[0].type === "block") quoteFor.push(src);
       // The walk starts above the attribute block: a value child needs its grandparent, and so does an attribute
       // block whose parent is pass-through.
       const walk = chain[at + 1];
@@ -3282,6 +3434,17 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           rec.chain.push(node);
           up = firstOf(up[":block/_children"]);
         }
+      }
+    }
+    // One pull for every source that can be a span link; none on a board whose links have no such block.
+    if (quoteFor.length) {
+      let got = null;
+      try { got = data.pull_many(LINK_QUOTE_PATTERN, quoteFor); } catch { got = null; }
+      for (const n of got || []) {
+        const rec = n?.[":db/id"] != null ? attrSrc.get(n[":db/id"]) : null;
+        const kids = n?.[":block/children"];
+        if (!rec || !Array.isArray(kids) || !kids.length) continue;
+        rec.quote = quoteOf({ children: kids.map((k) => ({ string: k?.[":block/string"], order: k?.[":block/order"] })) });
       }
     }
     const resultOf = (rec) => {
@@ -3324,7 +3487,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         const key = `${a}|${b}|${su}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        rows.push([a, b, su, ss, ps, labelFor(a)]);
+        const label = labelFor(a);
+        rows.push(label != null && rec?.quote ? [a, b, su, ss, ps, label, rec.quote] : [a, b, su, ss, ps, label]);
       }
     }
     return rows;
@@ -4381,7 +4545,9 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
           const n = { uid: k?.[":block/uid"] ?? null, string, order: k?.[":block/order"], kids: Array.isArray(ch) ? ch.length : 0 };
           if (n.kids > 0 && string.indexOf("::") !== -1) {
             const p = parseAttr(string);
-            if (p && (p.kind === "blank" || (pass || (pass = host.passThroughNames())).has(p.name))) deep.push(n);
+            // Margin notes BE-4: a span link (one block ref, its own attribute block) keeps its quote:: child.
+            const spanLink = p && p.kind === "refs" && p.tokens?.length === 1 && p.tokens[0].type === "block";
+            if (p && (p.kind === "blank" || spanLink || (pass || (pass = host.passThroughNames())).has(p.name))) deep.push(n);
           }
           return n;
         });
@@ -4438,10 +4604,11 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     // The whole outline of a page for a page card: every level, folded blocks flagged `open: false`.
-    pageOutline(title, limit = 400) {
+    // MN-12: { heading: true } keeps each block's :block/heading (print for markup sets headings from it).
+    pageOutline(title, limit = 400, { heading = false } = {}) {
       const res = pull(BOARD_PATTERN, [":node/title", title]);
       if (!res || !res[":block/uid"]) return { uid: null, exists: false, blocks: [] };
-      return { uid: res[":block/uid"], exists: true, blocks: trimTree(res, 64, { left: limit }) };
+      return { uid: res[":block/uid"], exists: true, blocks: trimTree(res, 64, { left: limit, heading }) };
     },
 
     // PXD-4: the outline a page card's preview paints before any card of that page mounted this session: the page as
@@ -4456,7 +4623,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     // A page already inside an open board shares that board's watch instead of adding another.
     watchPage(title, cb) {
       const name = String(title ?? "");
-      cb = guardCallback("watchPage", cb, { stats });
+      cb = tapPageWatch(name, guardCallback("watchPage", cb, { stats }));
       for (const boardUid of cache.pageBoardsOf(name)) {
         const slot = watchedBoards.get(boardUid);
         if (!slot || slot.n <= 0 || !slot.coversRefs) continue;
@@ -4472,6 +4639,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         return () => {
           if (!active) return;
           active = false;
+          cb.untap();
           set.delete(wrapped);
           if (set.size === 0) slot.pages.delete(name);
           stats.pageWatches--;
@@ -4490,8 +4658,70 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return () => {
         if (!active) return;
         active = false;
+        cb.untap();
         watchData.removePullWatch(PAGE_WATCH_PATTERN, entity, wrapped);
         stats.pageWatches--;
+      };
+    },
+
+    // MN-2: one pull_many for the margin read. ids are entity ids (numbers) or block uids. Returns an array aligned
+    // with ids (the node, null when it does not exist, undefined when that one read failed), or null when the read
+    // failed as a whole. A direct read of Roam's local db: it sees our own writes at once.
+    marginPull(pattern, ids) {
+      const list = Array.isArray(ids) ? ids : [];
+      if (typeof pattern !== "string" || !pattern || !list.length) return [];
+      const entities = list.map((id) => (typeof id === "number" ? id : eidKey(String(id))));
+      const one = (entity) => {
+        try {
+          const res = typeof data.pull === "function" ? data.pull(pattern, entity) : null;
+          return res && typeof res === "object" ? res : null;
+        } catch { return undefined; }
+      };
+      if (typeof data.pull_many === "function") {
+        try {
+          const res = data.pull_many(pattern, entities);
+          if (Array.isArray(res) && res.length === entities.length) return res.map((r) => (r && typeof r === "object" ? r : null));
+        } catch { /* one at a time below, so one bad entity does not hide the others */ }
+      }
+      const out = entities.map(one);
+      return out.every((r) => r === undefined) ? null : out;
+    },
+
+    // MN-2: tell cb when the children (three levels, uids only) of a margin source change. A page that already has a
+    // watchPage (the reader's own) is heard through that watch: no new pull watch. Otherwise one shared pull watch per
+    // source that pulls no note text. Returns off().
+    watchMarginSource({ uid = "", title = "" } = {}, cb) {
+      if (typeof cb !== "function") return () => {};
+      const name = typeof title === "string" ? title : "";
+      if (name && (pageTaps.get(name)?.watchers ?? 0) > 0) {
+        const tap = pageTaps.get(name);
+        tap.fns.add(cb);
+        return () => { tap.fns.delete(cb); };
+      }
+      const key = name ? `t:${name}` : `u:${uid}`;
+      if (!name && !uid) return () => {};
+      let slot = marginWatches.get(key);
+      if (!slot) {
+        const entity = name ? `[:node/title ${JSON.stringify(name)}]` : watchEntity(uid);
+        const fns = new Set();
+        const wrapped = guardCallback("watchMarginSource", (before, after) => {
+          if (sameUidTree(before, after)) return;
+          for (const fn of [...fns]) fn();
+        }, { stats });
+        watchData.addPullWatch(MARGIN_WATCH_PATTERN, entity, wrapped);
+        slot = { fns, off: () => watchData.removePullWatch(MARGIN_WATCH_PATTERN, entity, wrapped) };
+        marginWatches.set(key, slot);
+      }
+      slot.fns.add(cb);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        slot.fns.delete(cb);
+        if (slot.fns.size === 0 && marginWatches.get(key) === slot) {
+          marginWatches.delete(key);
+          try { slot.off(); } catch { /* already gone */ }
+        }
       };
     },
 
@@ -4792,6 +5022,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (hasPdfHighlight(block.props) || PDF_STRING_RE.test(string)) dropCoverIndex();
       await mutate(() => data.block.create({ location: { "parent-uid": parentUid, order }, block }));
       noteWrite("create");
+      noteDiagramWrite(id, string);
       return id;
     },
 
@@ -4920,6 +5151,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         return data.block.update({ block });
       });
       if (wrote) noteWrite("update");
+      if (wrote) noteDiagramWrite(uid, string);
       forgetUid(uid);
     },
 
@@ -4932,6 +5164,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       if (user && typeof user === "string") block["user-uid"] = user;
       await mutate(() => data.block.update({ block }));
       noteWrite("update");
+      if (plexus?.v === 2) noteDiagram(uid);
     },
 
     // A highlight's position only; every other prop on the block, and the rest of its record, stays.
@@ -4953,6 +5186,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       stats.writes++;
       await mutate(() => data.block.update({ block: { uid, props: merged } }));
       noteWrite("update");
+    },
+
+    // MN-14 Remove ink: one prop off a block; every other prop stays (Roam replaces props on update).
+    async dropProp(uid, key) {
+      forgetUid(uid);
+      const props = { ...plainKeys(host.pullProps(uid)) };
+      if (!(key in props)) return false;
+      delete props[key];
+      stats.writes++;
+      await mutate(() => data.block.update({ block: { uid, props } }));
+      noteWrite("update");
+      return true;
     },
 
     async moveBlock(uid, parentUid, order = "last", user) {
@@ -5140,6 +5385,10 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     resyncStaleFocus() { return resyncStaleFocus(api, ownedFocusWindows); },
     // L6-D1: on every Plexus edit exit. See endPlexusFocus.
     endPlexusFocus(opts) { return endPlexusFocus(api, ownedFocusWindows, opts); },
+    // PF-2: the uid of the block Roam has open in its editor, or "".
+    focusedBlockUid() {
+      try { return String(api?.ui?.getFocusedBlock?.()?.["block-uid"] || ""); } catch { return ""; }
+    },
 
     openInSidebar(uid, type = "block") {
       return api.ui.rightSidebar.addWindow({ window: { type, "block-uid": uid } });
@@ -5357,44 +5606,74 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
       return page.uid || host.pageUid(name);
     },
 
-    // Boards library: every enhanced (plexus.v === 2) board block in the graph. Read-only.
+    // Boards library: every enhanced (plexus.v === 2) board block in the graph. Read-only. API-C: served from the boards
+    // index, checked by one pull per call; listBoardsScan is the whole-graph read it replaces.
     listBoards({ limit = 200 } = {}) {
-      const rows = host.q(
-        `[:find ?u ?s ?pt ?pu :in $ ?pat :where [?b :block/string ?s] [(re-pattern ?pat) ?re] [(re-find ?re ?s)]
- [?b :block/uid ?u] [?b :block/page ?p] [?p :node/title ?pt] [?p :block/uid ?pu]]`,
-        DIAGRAM_RE,
-      ) || [];
+      return boardsIndex().list({ limit });
+    },
+
+    // The read listBoards replaced: the string of every block in the graph against DIAGRAM_RE, then one pull per board.
+    listBoardsScan({ limit = 200 } = {}) {
+      const rows = host.q(BOARDS_LIST_QUERY, DIAGRAM_RE) || [];
       const out = [];
       for (const [uid, string, pageTitle, pageUid] of rows) {
         let res;
         try { res = pull(BOARD_META_PATTERN, eidKey(uid)); } catch { continue; }
-        const props = res?.[":block/props"];
-        if (!props || typeof props !== "object" || plainKeys(props)?.plexus?.v !== 2) continue;
-        const kids = Array.isArray(res[":block/children"]) ? res[":block/children"] : [];
-        const count = kids.filter((k) => {
-          const kp = k?.[":block/props"];
-          const type = kp && typeof kp === "object" ? plainKeys(kp)?.plexus?.type : "";
-          return type !== "edges" && type !== "snapshots" && type !== "regions" && type !== "picture" && type !== "sheets";
-        }).length;
-        let boards = 0;
-        for (const k of kids) if (itemKind(k, null) === "board") boards += 1;
-        // Top-level children were pulled (none means none); their children's were not.
-        const top = new Set(kids);
-        const cards = countCards(kids, (k) => (Array.isArray(k?.[":block/children"]) ? k[":block/children"] : top.has(k) ? [] : null));
-        const edited = res[":edit/time"];
-        out.push({
-          uid,
-          title: parseBoardTitle(string) || "Untitled board",
-          pageTitle,
-          pageUid,
-          count,
-          cards,
-          boards,
-          edited: Number.isFinite(edited) ? edited : null,
-        });
+        const row = boardListRow({ uid, string, pageTitle, pageUid }, res);
+        if (row) out.push(row);
       }
       out.sort((a, b) => String(a.pageTitle).localeCompare(String(b.pageTitle)) || a.title.localeCompare(b.title));
       return out.slice(0, limit);
+    },
+
+    // API-C: page uids that hold an enhanced board (every board, no limit), from the same checked index.
+    boardPageUids() {
+      return boardsIndex().pages();
+    },
+
+    // API-C: what refers to a target: { sig, pages, boardsVersion } (see targetRefsOf), or null when the read failed.
+    targetRefs(uid) {
+      if (typeof uid !== "string" || !uid) return null;
+      let node = null;
+      try { node = rawPull(TARGET_REFS_PULL, eidKey(uid)); } catch { return null; }
+      const out = targetRefsOf(node);
+      // The boards index's version as of its last call (no read): a cached boardsWith answer goes when the board set moves.
+      out.boardsVersion = () => (boardsIndexRef ? `${boardsIndexGen}.${boardsIndexRef.version()}` : "");
+      // API-D item 6: and when it is older than the index's rescan period, so a miss lets the index scan again.
+      out.now = clock;
+      out.maxAge = canScanAsync() ? BOARDS_RESCAN_MS : BOARDS_SYNC_RESCAN_MS;
+      return out;
+    },
+
+    // API-C: one block's check row as a string (its string, edit time, page and page stamp), or null when it is gone.
+    // Every write under the board's page moves it.
+    boardStamp(uid) {
+      if (typeof uid !== "string" || !uid) return null;
+      let node = null;
+      try { node = rawPull(BOARDS_ROW_PULL, eidKey(uid)); } catch { return null; }
+      const row = checkRowOf(node);
+      return row ? checkSig(row) : null;
+    },
+
+    // API-D: a thumbnail's layout read (model/board-thumb.js), or null: then the caller reads the whole board.
+    pullBoardLayout(uid) {
+      return readBoardLayout(uid, {
+        pull: (pattern, id) => rawPull(pattern, eidKey(id)),
+        pullMany: typeof data.pull_many === "function" ? (pattern, ids) => pullRows(data.pull_many(pattern, ids.map(eidKey))) : null,
+      });
+    },
+
+    // API-C: unload drops the index; a later call builds a new one.
+    dropBoardsIndex() {
+      boardsIndexRef?.drop();
+      boardsIndexRef = null;
+      diagramWrites.clear();
+      lastScan = null;
+    },
+
+    // API-C: the newest off-thread diagram scan this host ran, { at, uids }, or null.
+    lastDiagramScan() {
+      return lastScan;
     },
 
     // Atlas Read 1: every block that refs the "diagram" page, raw, with its parent chain. [] when the page is missing.
@@ -5445,6 +5724,7 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     async scanDiagramUids() {
       const backend = api.data?.backend;
       if (host.graphEncrypted() || typeof backend?.q !== "function") return [];
+      const at = clock();
       let rows = null;
       try { rows = await backend.q(ATLAS_SCAN_QUERY, ATLAS_SCAN_RE); } catch { rows = null; }
       const out = new Set();
@@ -5452,6 +5732,8 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         const uid = Array.isArray(row) ? row[0] : row;
         if (typeof uid === "string" && uid) out.add(uid);
       }
+      // API-C: the boards index reads the newest scan; a failed scan leaves the previous one.
+      if (Array.isArray(rows) && (!lastScan || at > lastScan.at)) lastScan = { at, uids: [...out] };
       return [...out];
     },
 

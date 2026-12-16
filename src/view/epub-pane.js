@@ -12,7 +12,9 @@ import {
   writeEpubHighlight,
 } from "../model/epub.js";
 import { fillCardDrag } from "../model/read-drawer-model.js";
+import { KIND_LABEL, highlightAtPoint, layerRuns, layoutSignal, paintEdges, paintRuns, rectsOfHighlight, textOffset, watchSize } from "./mark-layout.js";
 import { isProxyableUrl } from "../host/image-index.js";
+import { MARGIN_PANE_EXTRA, createTextMargin } from "./text-margin.js";
 
 export const EPUB_FONT_KEY = "pxd-epub-font";
 const FONT_MIN = 12;
@@ -72,25 +74,9 @@ export function clampFont(n) {
   return Math.min(FONT_MAX, Math.max(FONT_MIN, v));
 }
 
-// Block-relative pieces of one block's text: plain runs and highlighted runs (first highlight wins an overlap).
+// Block-relative runs of one block's text; each lists the highlights over it (see layerRuns).
 export function blockRuns(block, marks) {
-  const s = block.start;
-  const e = block.end;
-  const cuts = (marks || [])
-    .filter((m) => m.end > s && m.start < e)
-    .map((m) => ({ ...m, start: Math.max(s, m.start) - s, end: Math.min(e, m.end) - s }))
-    .sort((a, b) => a.start - b.start);
-  const runs = [];
-  let at = 0;
-  for (const m of cuts) {
-    if (m.end <= at) continue;
-    const from = Math.max(at, m.start);
-    if (from > at) runs.push({ text: block.text.slice(at, from) });
-    runs.push({ text: block.text.slice(from, m.end), uid: m.uid, color: m.color });
-    at = m.end;
-  }
-  if (at < block.text.length) runs.push({ text: block.text.slice(at) });
-  return runs;
+  return layerRuns(block.text, (marks || []).map((m) => ({ ...m, start: m.start - block.start, end: m.end - block.start })));
 }
 
 export function createEpubPane({
@@ -103,7 +89,9 @@ export function createEpubPane({
   onClose = null,
   onPlace = null,
   onHighlightsChange = null,
+  onPrint = null,
   toast = null,
+  margin = null,
 } = {}) {
   const win = doc?.defaultView || globalThis;
   const el = (tag, cls, parent) => {
@@ -138,6 +126,9 @@ export function createEpubPane({
   hlBtn.setAttribute("aria-pressed", "false");
   el("span", "pxd-epub__hicon", hlBtn).textContent = "✎";
   const countNode = el("span", "pxd-epub__count", hlBtn);
+  // MN-12: print the open chapter for markup.
+  const printBtn = button("pxd-epub__print", head, "⎙", "Print for markup…", "epub.print");
+  printBtn.hidden = typeof onPrint !== "function";
   const closeBtn = button("pxd-epub__close", head, "✕", "Close", "epub.close");
   const tocDrawer = el("nav", "pxd-epub__toc", pane);
   tocDrawer.setAttribute("aria-label", "Contents");
@@ -164,7 +155,12 @@ export function createEpubPane({
   noteInput.setAttribute("placeholder", "Note (optional)");
   noteInput.setAttribute("aria-label", "Note");
   const markBtn = button("pxd-epub__mark-btn", bar, "Highlight", "Highlight", "epub.mark");
+  const underBtn = button("pxd-epub__underline", bar, "Underline", "Underline", "epub.underline");
+  const edgeBtn = button("pxd-epub__barmark", bar, "Bar", "Bar beside the lines", "epub.bar");
   const markPlaceBtn = button("pxd-epub__mark-place", bar, "Highlight & add to board", "Highlight and add to board", "epub.mark-place");
+  // MN-9: a highlight with a real margin note beside it (shown only when the margin is there).
+  const noteBtn = button("pxd-epub__notebtn", bar, "Note", "Highlight and open a margin note", "epub.note");
+  noteBtn.hidden = true;
 
   let openFlag = false;
   let disposed = false;
@@ -177,6 +173,8 @@ export function createEpubPane({
   let color = "yellow";
   let font = FONT_DEFAULT;
   let gen = 0;
+  let flow = null; // the chapter's text box; the bar marks sit in its margin
+  let offSize = () => {};
   const blobUrls = new Set();
   const timers = new Set();
   const listeners = [];
@@ -223,19 +221,56 @@ export function createEpubPane({
     for (const hl of highlights) {
       if (chapterForHighlight(book, hl) !== chapterIdx) continue;
       const at = locateHighlightInChapter(chapter.text, hl);
-      if (at) out.push({ start: at.start, end: at.end, uid: hl.uid, color: hl.color });
+      if (at) out.push({ start: at.start, end: at.end, uid: hl.uid, color: hl.color, ...(hl.mark ? { mark: hl.mark } : {}) });
     }
     return out;
   };
 
+  const layout = layoutSignal();
+  const relayout = () => { paintEdges(doc, flow, "pxd-epub__edge"); layout.notify(); };
+
+  // MN-9: margin notes beside the chapter. Only this chapter's highlights are read; the column lives in the
+  // chapter's text box, which each chapter paint makes again.
+  let wideMargin = false;
+  const paneWidth = () => PANE_W + (wideMargin ? MARGIN_PANE_EXTRA : 0);
+  const textMargin = createTextMargin({
+    doc,
+    margin,
+    pane: () => pane,
+    scroller: () => (openFlag ? stage : null),
+    text: () => (openFlag ? flow : null),
+    slotSelector: "[data-start]",
+    onLayout: layout.on,
+    highlightAt: (x, y) => highlightAtPoint(stage, openFlag ? flow : null, "pxd-epub__mark", "pxd-epub__edge", x, y),
+    jump: (uid) => flash(uid),
+    reveal: (uid) => jumpTo(uid),
+    setWide: (on) => {
+      wideMargin = on;
+      pane.style.width = `${paneWidth()}px`;
+      if (!openFlag) return;
+      try { root?.style?.setProperty?.("--pxd-read-w", `${paneWidth()}px`); } catch { /* stub */ }
+    },
+    toast: say,
+  });
+  const marginAnchors = (marks) => {
+    const firstAt = new Map();
+    for (const m of marks) if (m.uid && !firstAt.has(m.uid)) firstAt.set(m.uid, m.start);
+    const byUid = new Map(highlights.map((h) => [h.uid, h]));
+    return [...firstAt].sort((a, b) => a[1] - b[1]).map(([uid]) => ({ uid, color: byUid.get(uid)?.color || "yellow", text: byUid.get(uid)?.quote || "" }));
+  };
+
   const paintChapter = () => {
     stage.replaceChildren();
-    if (!chapter) return;
+    offSize();
+    offSize = () => {};
+    flow = null;
+    if (!chapter) { textMargin.setAnchors([]); layout.notify(); return; }
+    flow = el("div", "pxd-epub__flow", stage);
     chapterHead.textContent = chapter.title || "";
     const marks = chapterMarks();
     for (const b of chapter.blocks) {
       if (b.tag === "img") {
-        const fig = el("figure", "pxd-epub__fig", stage);
+        const fig = el("figure", "pxd-epub__fig", flow);
         const img = el("img", "pxd-epub__img", fig);
         img.setAttribute("alt", b.alt || "");
         img.setAttribute("data-src", b.src);
@@ -248,16 +283,14 @@ export function createEpubPane({
         continue;
       }
       const tag = /^h[1-6]$/.test(b.tag) ? b.tag : b.tag === "blockquote" ? "blockquote" : b.tag === "pre" ? "pre" : "p";
-      const node = el(tag, `pxd-epub__block pxd-epub__block--${b.tag}`, stage);
+      const node = el(tag, `pxd-epub__block pxd-epub__block--${b.tag}`, flow);
       node.setAttribute("data-start", String(b.start));
       if (b.id) node.setAttribute("data-anchor", b.id);
-      for (const run of blockRuns(b, marks)) {
-        if (!run.uid) { node.append(doc.createTextNode(run.text)); continue; }
-        const mark = el("mark", `pxd-epub__mark pxd-epub__mark--${run.color || "yellow"}`, node);
-        mark.setAttribute("data-uid", run.uid);
-        mark.textContent = run.text;
-      }
+      paintRuns(doc, node, blockRuns(b, marks), "pxd-epub__mark");
     }
+    textMargin.setAnchors(marginAnchors(marks));
+    relayout();
+    offSize = watchSize(win, [flow, stage], relayout);
     prevBtn.disabled = chapterIdx <= 0;
     nextBtn.disabled = !book || chapterIdx >= book.spine.length - 1;
     paintToc();
@@ -318,6 +351,7 @@ export function createEpubPane({
       jump.setAttribute("data-tip", "epub.jump");
       el("span", "pxd-epub__hlchap", jump).textContent = hl.chapterTitle || titleOfChapter(chapterForHighlight(book, hl));
       el("span", "pxd-epub__hlquote", jump).textContent = hl.quote;
+      el("span", "pxd-epub__hlkind", jump).textContent = KIND_LABEL[hl.mark || "highlight"];
       const add = button("pxd-epub__hladd", row, "Add to board", "Add to board", "epub.add");
       add.setAttribute("data-uid", hl.uid);
     }
@@ -366,27 +400,10 @@ export function createEpubPane({
     const elNode = node?.nodeType === 3 ? node.parentElement : node;
     return elNode?.closest?.("[data-start]") || null;
   };
-  const offsetWithin = (blockEl, node, off) => {
-    let count = 0;
-    let found = false;
-    const walk = (n) => {
-      if (found || !n) return;
-      if (n === node) {
-        if (n.nodeType === 3) count += off;
-        else { const kids = [...(n.childNodes || [])]; for (let i = 0; i < off && i < kids.length; i += 1) count += String(kids[i].textContent || "").length; }
-        found = true;
-        return;
-      }
-      if (n.nodeType === 3) { count += String(n.textContent || "").length; return; }
-      for (const c of [...(n.childNodes || [])]) walk(c);
-    };
-    walk(blockEl);
-    return found ? count : null;
-  };
   const chapterOffset = (node, off) => {
     const b = blockOf(node);
     if (!b || !stage.contains(b)) return null;
-    const within = offsetWithin(b, node, off);
+    const within = textOffset(b, node, off);
     return within == null ? null : Number(b.getAttribute("data-start")) + within;
   };
 
@@ -417,6 +434,7 @@ export function createEpubPane({
     if (!text) { hideBar(); return; }
     pending = { start: range.start, end: range.end };
     bar.hidden = false;
+    noteBtn.hidden = !textMargin.available();
     const paneBox = pane.getBoundingClientRect?.() || { left: 0, top: 0 };
     if (range.rect) {
       bar.style.top = `${Math.max(0, range.rect.bottom - paneBox.top + 6)}px`;
@@ -424,7 +442,8 @@ export function createEpubPane({
     }
   };
 
-  const highlightRange = async (start, end, { color: c = color, note = "", place = false } = {}) => {
+  // keepNote: the note child is made even when empty; then returns { uid, noteUid } (MFA-2).
+  const highlightRange = async (start, end, { color: c = color, mark = "", note = "", place = false, keepNote = false } = {}) => {
     if (!chapter || !current.epubUid) return "";
     const s = Math.max(0, Math.min(start, end));
     const e = Math.min(chapter.text.length, Math.max(start, end));
@@ -434,8 +453,9 @@ export function createEpubPane({
     if (!quote) return "";
     const spine = book.spine[chapterIdx];
     let uid = "";
+    let noteUid = "";
     try {
-      uid = await writeEpubHighlight(host, {
+      const got = await writeEpubHighlight(host, {
         epubUid: current.epubUid,
         chapterIndex: chapterIdx,
         chapterTitle: titleOfChapter(chapterIdx),
@@ -444,15 +464,29 @@ export function createEpubPane({
         offset: s + lead,
         length: quote.length,
         color: c,
+        mark,
         note,
-      });
+        keepNote,
+      }, { detail: true });
+      uid = got?.uid || "";
+      noteUid = got?.noteUid || "";
     } catch { uid = ""; }
     hideBar();
     try { doc.getSelection?.()?.removeAllRanges?.(); } catch { /* no selection */ }
-    if (!uid) { say("The highlight could not be saved."); return ""; }
+    if (!uid) { say(keepNote ? "The margin note could not be made." : "The highlight could not be saved."); return keepNote ? null : ""; }
     refreshHighlights();
     if (place) { try { onPlace?.(uid); } catch { /* host */ } }
-    return uid;
+    return keepNote ? { uid, noteUid } : uid;
+  };
+
+  // MN-9: highlights the range with a margin note under it and focuses the note's box. MFA-2: the note is the
+  // highlight's child in the highlight's own write, so one press is one undo step.
+  const noteFromRange = async (start, end, text = "") => {
+    if (!textMargin.available()) return null;
+    const got = await highlightRange(start, end, { color, note: text, keepNote: true });
+    if (!got?.uid || !got.noteUid) return null;
+    await textMargin.showNote(got.noteUid);
+    return got.noteUid;
   };
 
   // ---------------------------------------------------------------- events (all on the pane)
@@ -461,11 +495,12 @@ export function createEpubPane({
     const t = event.target;
     const btn = t?.closest?.("button");
     if (!btn || !pane.contains(btn)) {
-      const mark = t?.closest?.(".pxd-epub__mark");
+      const mark = t?.closest?.(".pxd-epub__mark") || t?.closest?.(".pxd-epub__edge");
       if (mark) flash(mark.getAttribute("data-uid"));
       return;
     }
     if (btn === closeBtn) { api.close(); return; }
+    if (btn === printBtn) { if (book) onPrint?.({ epubUid: current.epubUid, cardUid: current.cardUid, chapterIndex: chapterIdx, book, highlights: highlights.slice() }); return; }
     if (btn === prevBtn) { void showChapter(chapterIdx - 1); return; }
     if (btn === nextBtn) { void showChapter(chapterIdx + 1); return; }
     if (btn === tocBtn) { toggle(tocDrawer, tocBtn, hlDrawer, hlBtn); return; }
@@ -481,8 +516,13 @@ export function createEpubPane({
       for (const s of swatches.querySelectorAll(".pxd-epub__swatch")) s.setAttribute("aria-pressed", s === btn ? "true" : "false");
       return;
     }
-    if (btn === markBtn || btn === markPlaceBtn) {
-      if (pending) void highlightRange(pending.start, pending.end, { color, note: noteInput.value, place: btn === markPlaceBtn });
+    if (btn === noteBtn) {
+      if (pending) void noteFromRange(pending.start, pending.end, noteInput.value);
+      return;
+    }
+    if (btn === markBtn || btn === markPlaceBtn || btn === underBtn || btn === edgeBtn) {
+      const kind = btn === underBtn ? "underline" : btn === edgeBtn ? "bar" : "";
+      if (pending) void highlightRange(pending.start, pending.end, { color, mark: kind, note: noteInput.value, place: btn === markPlaceBtn });
       return;
     }
     if (btn.classList.contains("pxd-epub__tocrow")) {
@@ -502,6 +542,8 @@ export function createEpubPane({
     later(() => { if (!disposed && openFlag) showBarFor(readSelection()); }, 0);
   };
   const onKey = (event) => {
+    // Keys in a margin note (Roam's editor, the kit's buttons) are the note's: Escape there must not close the pane.
+    if (event.target?.closest?.(".mgn-root")) return;
     if (event.key === "Escape") {
       event.stopPropagation?.();
       api.escape();
@@ -566,6 +608,9 @@ export function createEpubPane({
   const api = {
     element: () => pane,
     isOpen: () => openFlag,
+    // True when `el` is inside the margin kit's own UI (a note, the label editor, a kit popover). Start code asks here
+    // and never names a kit class itself: a kit class spelled in start code keeps the kit's rules in the start sheet.
+    inMargin: (el) => Boolean(el?.closest?.(".mgn-root")),
     epubUid: () => current.epubUid,
     cardUid: () => current.cardUid,
     chapterIndex: () => chapterIdx,
@@ -575,7 +620,12 @@ export function createEpubPane({
     blobCount: () => blobUrls.size,
     showChapter,
     jumpTo,
+    highlightRects: (uid) => rectsOfHighlight(openFlag ? pane : null, flow, "pxd-epub__mark", uid),
+    highlightAt: (x, y) => highlightAtPoint(stage, openFlag ? flow : null, "pxd-epub__mark", "pxd-epub__edge", x, y),
+    onLayout: layout.on,
     highlightRange,
+    noteFromRange,
+    margin: textMargin,
     refreshHighlights,
     showBarFor,
     pending: () => pending,
@@ -593,8 +643,8 @@ export function createEpubPane({
       if (!openFlag) {
         root.append(pane);
         root.classList?.toggle("pxd-root--read", true);
-        try { root.style?.setProperty?.("--pxd-read-w", `${PANE_W}px`); } catch { /* stub */ }
-        pane.style.width = `${PANE_W}px`;
+        try { root.style?.setProperty?.("--pxd-read-w", `${paneWidth()}px`); } catch { /* stub */ }
+        pane.style.width = `${paneWidth()}px`;
         openFlag = true;
       }
       const same = book && current.epubUid === epubUid;
@@ -605,6 +655,10 @@ export function createEpubPane({
         highlights = [];
         revokeAll();
         stage.replaceChildren();
+        offSize();
+        offSize = () => {};
+        flow = null;
+        layout.notify();
         tocDrawer.replaceChildren();
         hlDrawer.replaceChildren();
         titleNode.textContent = current.source?.title || "Book";
@@ -632,24 +686,31 @@ export function createEpubPane({
       for (const t of timers) { try { win.clearTimeout(t); } catch { /* gone */ } }
       timers.clear();
       revokeAll();
+      offSize();
+      offSize = () => {};
+      flow = null;
       stage.replaceChildren();
       status.replaceChildren();
       book = null;
       chapter = null;
       highlights = [];
       current = { epubUid: "", cardUid: "", source: null };
+      textMargin.setAnchors([]);
       pane.remove();
       // The PDF reader may share the root's reading classes; they go only when no reader is left.
       if (!root?.querySelector?.(".pxd-read")) {
         root?.classList?.remove("pxd-root--read", "pxd-root--read-stack");
         try { root?.style?.removeProperty?.("--pxd-read-w"); } catch { /* stub */ }
       }
+      layout.notify();
       if (notify) { try { onClose?.(); } catch { /* host */ } }
     },
     dispose() {
       if (disposed) return;
       api.close({ notify: false });
       disposed = true;
+      textMargin.dispose();
+      layout.clear();
       for (const off of listeners.splice(0)) { try { off(); } catch { /* gone */ } }
       pane.replaceChildren();
     },

@@ -1,5 +1,6 @@
 import { inflate } from "./geometry.js";
 import { embedRefUid } from "./shortcut.js";
+import { chuteTarget, resolveChutes } from "./chute.js";
 import { readLaneBind } from "./attr-lanes.js";
 import { readPropChips } from "./prop-chips.js";
 import { gridFor, candidatesAt } from "./hit-grid.js";
@@ -369,6 +370,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
         ...(regionDrawing ? { regionDrawing } : {}),
         ...(highlight ? { highlight } : {}),
         ...(shapeRef !== undefined ? { shapeRef } : {}),
+        ...(chuteTarget(type, cplexus, cstring) ? { chuteTo: chuteTarget(type, cplexus, cstring) } : {}),
         ...(layout.landmark ? { landmark: true, glyph: layout.glyph || "", size: layout.size === "S" || layout.size === "L" ? layout.size : "M" } : {}),
         enhanced: kind === "board" && (cplexus?.v === 2 || (typeof autoBoard === "function" && autoBoard(cuid, cplexus, kids) === true)),
         members: [],
@@ -418,6 +420,8 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
   const rest = preorder.filter((u) => items.get(u).type !== "section");
   sections.sort((a, b) => items.get(a).depth - items.get(b).depth);
   const order = [...sections, ...rest];
+  // Drop chutes read their target after the walk (a section may come later in the outline).
+  const chutes = resolveChutes(items, order);
 
   if (containerUid !== null) {
     const container = boardKids[containerIndex];
@@ -492,6 +496,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
     views: viewsOf(boardKids, regionsUid),
     childCount: boardKids.length,
     edges,
+    chutes,
   };
 }
 

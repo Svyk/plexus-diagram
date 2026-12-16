@@ -16,6 +16,8 @@
 .pxd-clip__mark[data-color="orange"] { background: var(--pxd-orange-line, #ea580c); }
 .pxd-clip__mark[data-color="red"] { background: var(--pxd-red-line, #dc2626); }
 .pxd-clip__mark--area { background: transparent; border: 2px solid var(--pxd-yellow-line, #ca8a04); opacity: 0.8; }
+/* Margin notes: a highlight an arrow ends on, while the arrow is hovered or selected or the end is dragged over it. */
+.pxd-clip__mark--hot, .pxd-clip__mark--on, .pxd-clip__mark--target { opacity: 0.55; outline: 2px solid var(--pxd-link, var(--pxd-blue-line, #2563eb)); outline-offset: 1px; }
 .pxd-clip__annots { position: absolute; inset: 0; pointer-events: none; }
 .pxd-clip__ink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; overflow: hidden; pointer-events: none; }
 .pxd-clip__ink path { fill: none; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }

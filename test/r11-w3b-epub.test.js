@@ -457,7 +457,8 @@ test("loadEpubBytes: graph file reader for uploads, plain fetch, Roam's CORS pro
 
 test("blockRuns splits a block at highlight edges", () => {
   const runs = blockRuns({ text: "abcdefghij", start: 10, end: 20 }, [{ start: 12, end: 15, uid: "u1", color: "blue" }, { start: 14, end: 25, uid: "u2" }]);
-  assert.deepEqual(runs.map((r) => [r.text, r.uid || ""]), [["ab", ""], ["cde", "u1"], ["fghij", "u2"]]);
+  // Overlapping words carry both highlights, so neither one disappears.
+  assert.deepEqual(runs.map((r) => [r.text, r.marks.map((m) => m.uid).join("+")]), [["ab", ""], ["cd", "u1"], ["e", "u1+u2"], ["fghij", "u2"]]);
 });
 
 // ---------------------------------------------------------------- wiring
@@ -542,4 +543,88 @@ test("the card renderer puts Read on a book card and Open in book on a highlight
     r.dispose();
     restore();
   }
+});
+
+// ---------------------------------------------------------------- margin notes: underline and margin bar
+
+test("plan and reader keep underline and bar; a plain or unknown mark stores none", () => {
+  const plan = planEpubHighlightWrite({ epubUid: "b", chapterIndex: 0, quote: "tea", offset: 0, length: 3, mark: "bar" });
+  assert.equal(plan.block.props[EPUB_PROP].mark, "bar");
+  const plain = planEpubHighlightWrite({ epubUid: "b", chapterIndex: 0, quote: "tea", offset: 0, length: 3, mark: "wavy" });
+  assert.equal("mark" in plain.block.props[EPUB_PROP], false);
+  assert.equal(parseEpubHighlight({ uid: "h", string: plan.block.string, props: plan.block.props }).mark, "bar");
+});
+
+test("pane: the bar offers Underline and Bar; both paint, list their kind, and the bar stretches on reflow", async (t) => {
+  const f = paneFixture();
+  t.after(f.restore);
+  const book = await f.host.createBlock({ parentUid: "board", string: "{{[[epub]]: https://x.org/a.epub}}" });
+  await f.pane.open({ epubUid: book, source: { url: "https://x.org/a.epub" }, bytes: makeEpub() });
+  const el = f.pane.element();
+  const text = f.pane.chapterText();
+  const pick = (from, to) => f.pane.showBarFor({ start: text.indexOf(from), end: text.indexOf(to) + to.length, rect: null });
+  pick("bright cold day", "bright cold day");
+  el.querySelector(".pxd-epub__underline").click();
+  await settle();
+  pick("striking thirteen.", "Winston Smith");
+  el.querySelector(".pxd-epub__barmark").click();
+  await settle();
+  const [under, bar] = f.pane.highlights();
+  assert.deepEqual([under.mark, bar.mark], ["underline", "bar"]);
+  const marksOf = (uid) => [...el.querySelectorAll(".pxd-epub__mark")].filter((m) => m.getAttribute("data-uid") === uid);
+  assert.equal(marksOf(under.uid)[0].classList.contains("pxd-epub__mark--underline"), true);
+  assert.equal(marksOf(under.uid)[0].getAttribute("data-pxd-hl"), under.uid);
+  assert.equal(marksOf(bar.uid).length, 2, "a passage over a paragraph end paints in both");
+  el.querySelector(".pxd-epub__hlbtn").click();
+  assert.deepEqual([...el.querySelectorAll(".pxd-epub__hlkind")].map((n) => n.textContent), ["Underline", "Bar"]);
+  // The bar in the margin follows the lines when they move.
+  const flow = el.querySelector(".pxd-epub__flow");
+  const place = (step) => {
+    flow._rect = { left: 0, top: 50, width: 300, height: 300, right: 300, bottom: 350 };
+    marksOf(bar.uid).forEach((m, i) => { m._rect = { left: 10, top: 60 + i * step, width: 100, height: 16, right: 110, bottom: 76 + i * step }; });
+    for (const o of [...f.stub.observers]) if (o.active) o.cb([], o);
+  };
+  place(30);
+  let edges = el.querySelectorAll(".pxd-epub__edge");
+  assert.equal(edges.length, 1);
+  assert.equal(edges[0].getAttribute("data-pxd-hl"), bar.uid);
+  assert.deepEqual([edges[0].style.top, edges[0].style.height], ["10px", "46px"]);
+  place(50);
+  edges = el.querySelectorAll(".pxd-epub__edge");
+  assert.equal(edges.length, 1, "placed again, not added again");
+  assert.deepEqual([edges[0].style.top, edges[0].style.height], ["10px", "66px"]);
+  for (const id of ["epub.underline", "epub.bar"]) assert.ok(tipEntry(id), id);
+  f.pane.close();
+  assert.equal([...f.stub.observers].filter((o) => o.active).length, 0, "close stops watching");
+});
+
+test("pane hooks: rectangles, the highlight under a point, and word of a new layout", async (t) => {
+  const f = paneFixture();
+  t.after(f.restore);
+  const book = await f.host.createBlock({ parentUid: "board", string: "{{[[epub]]: https://x.org/a.epub}}" });
+  let calls = 0;
+  f.pane.onLayout(() => { calls += 1; });
+  await f.pane.open({ epubUid: book, source: { url: "https://x.org/a.epub" }, bytes: makeEpub() });
+  assert.ok(calls >= 1, "told after painting");
+  const text = f.pane.chapterText();
+  const at = text.indexOf("bright cold day");
+  const uid = await f.pane.highlightRange(at, at + 15);
+  const el = f.pane.element();
+  const box = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  el._rect = box(100, 10, 400, 600);
+  el.querySelector(".pxd-epub__stage")._rect = box(100, 60, 400, 500);
+  markOf(el, uid)._rect = box(130, 90, 120, 16);
+  assert.deepEqual(f.pane.highlightRects(uid), [{ left: 30, top: 80, width: 120, height: 16 }]);
+  assert.equal(f.pane.highlightAt(140, 95), uid);
+  assert.equal(f.pane.highlightAt(140, 300), "");
+  let before = calls;
+  for (const o of [...f.stub.observers]) if (o.active) o.cb([], o);
+  assert.equal(calls, before + 1, "told after a size change");
+  await f.pane.showChapter(1);
+  assert.ok(calls > before + 1, "told after another chapter is painted");
+  assert.deepEqual(f.pane.highlightRects(uid), [], "not in this chapter");
+  before = calls;
+  f.pane.close();
+  assert.equal(calls, before + 1, "told on close");
+  assert.equal(f.pane.highlightAt(140, 95), "");
 });

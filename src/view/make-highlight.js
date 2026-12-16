@@ -108,16 +108,34 @@ function uidOf(result) {
   return "";
 }
 
-export async function makeHighlight({ block, live, pageEl, page, getContext, adoptCreated, toast } = {}) {
+// LIVE-M: Roam's own highlight button on its selection tip (the tip that shows over a live selection), or null.
+export function roamTipSaveButton(live) {
+  const icon = live?.querySelector?.(".PdfHighlighter__tip-container .rm-pdf-ghost-highlight-tip .bp3-icon-highlight");
+  const button = icon?.closest?.("button");
+  return button && button.isConnected !== false ? button : null;
+}
+
+// `position` (optional): a ready Roam highlight position (a live selection's own rects); else one box from block.bbox.
+// `tipButton` (optional): Roam's tip highlight button for the live selection. A press on it is Roam's own write path,
+// tried first: no context callback, no span re-select, no synthetic mouseup (that hid the tip and wrote nothing, live
+// 2026-12-15).
+export async function makeHighlight({ block, position = null, live, pageEl, page, getContext, adoptCreated, toast, tipButton = null } = {}) {
   if (!block || (block.type !== "para" && block.type !== "heading" && block.type !== "list" && block.type !== "caption" && block.type !== "footnote" && block.type !== "code")) {
     return { path: "skip", reason: "not-text" };
+  }
+  // LIVE-M: Roam's tip goes as soon as the click that pressed Note is over, so its button is pressed first, before any
+  // await (the context callback below is awaited; by then the tip was gone, live 2026-12-15).
+  let tip = null;
+  try { tip = typeof tipButton === "function" ? tipButton() : null; } catch { tip = null; }
+  if (tip && typeof tip.click === "function") {
+    try { tip.click(); return { path: "tip" }; } catch { /* fall back */ }
   }
   const context = typeof getContext === "function" ? getContext() : null;
   const fn = callbackOf(context);
   if (fn) {
     let result = null;
     try {
-      result = await fn(highlightPosition(block, page), { text: block.text || "" });
+      result = await fn(position || highlightPosition(block, page), { text: block.text || "" });
     } catch {
       result = null;
     }

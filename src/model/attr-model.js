@@ -3,6 +3,7 @@
 
 import { trim, trimStart } from "../text-fast.js";
 import { clearParseMemos, memoOf } from "./parse-memo.js";
+import { checkLabel as coreCheckLabel } from "../vendor/margin/core/labels.js";
 const NAME_RE = /^\s*([^:\n]{1,60})::/;
 const CLASS_RE = /[ \t]*(?:#\[\[\.(?:[^[\]]|\[\[[^[\]]*\]\])*\]\]|#\.[^\s#[\],]+)/g;
 const TAG_Y = /#([^\s,#[\]]+)/y;
@@ -496,8 +497,48 @@ export function planClearValue({ name, assertions } = {}) {
   return null;
 }
 
-// Remove one value (drag out of a bound section). key: a value key or raw ref.
-export function planRemoveValue({ name, assertions, key } = {}) {
+// Margin notes: whether a label can name a link attribute. The shared core's checkLabel decides (any colon, a line
+// break, over 60 characters, `quote`, BT_attr*, a pass-through name, or a name that would not read back: "invalid"), so
+// the board, the lift and the other margin-notes hosts give the same answer. { ok, label } or { ok: false, reason }.
+export const LINK_QUOTE_ATTR = "quote";
+export function checkLinkLabel(label, { passThrough } = {}) {
+  return coreCheckLabel(label, { passThrough });
+}
+
+const quoteChild = (c) => {
+  const p = parseAttr(String(c?.string ?? c?.[":block/string"] ?? ""));
+  return Boolean(p) && p.name === LINK_QUOTE_ATTR;
+};
+
+// Margin notes unlink (`ref` given, the mirror of planAddValue): remove one reference from the first assertion of that
+// name that holds it. The attribute block goes only when that was its last value and it has no children but `quote::`
+// ones (children it has not loaded count as other children). A value child that has children of its own keeps them:
+// only the reference leaves its string. A note block is never touched.
+function planUnlink(assertions, name, ref) {
+  const k = keyOf(ref);
+  if (!k) return null;
+  for (const a of assertions || []) {
+    if (a.name !== name || a.partial) continue;
+    const i = a.values.findIndex((v) => v.kind === "block" && v.key === k);
+    if (i < 0) continue;
+    const v = a.values[i];
+    const node = a._node;
+    const kids = node?.children;
+    const known = Array.isArray(kids) || !(node?.kids > 0);
+    const list = Array.isArray(kids) ? kids : [];
+    const others = list.filter((c) => nodeUid(c) !== v.uid && !quoteChild(c));
+    if (a.values.length === 1 && known && !others.length) return delOp(a.uid, a.parent, a.order, a.string);
+    if (a.form === "tail") return strOp(a.uid, a.string, removeAt(a.string, v.at, v.raw.length));
+    if (v.whole && !v.kids) return delOp(v.uid, v.parent, v.order, v.src);
+    return strOp(v.uid, v.src, removeAt(v.src, v.at, v.raw.length));
+  }
+  return null;
+}
+
+// Remove one value (drag out of a bound section). key: a value key or raw ref. With `ref` instead: the margin notes
+// unlink rule (planUnlink).
+export function planRemoveValue({ name, assertions, key, ref } = {}) {
+  if (ref != null && key == null) return planUnlink(assertions, name, ref);
   const a = firstOf(assertions, name);
   const k = keyOf(key);
   if (!a || a.partial || !k) return null;

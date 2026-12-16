@@ -1,0 +1,75 @@
+/* MN-14: a margin note's handwritten ink, drawn above its words, and the larger view a click opens. Only reader-piece
+   code spells these classes, so the rules load with the reader. The svg carries its own width and height (from the
+   ink's shape), so a note box has its final height the moment it mounts; max-width keeps it inside a narrow box and
+   height:auto keeps the shape (the viewBox has the same proportions). */
+.mgn-root .pxd-mgn-ink {
+  display: block;
+  max-width: 100%;
+  margin: 2px 0 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  box-shadow: none;
+  line-height: 0;
+  cursor: zoom-in;
+}
+
+.mgn-root .pxd-mgn-ink:focus-visible {
+  outline: 2px solid var(--pxd-blue-line);
+  outline-offset: 1px;
+}
+
+.mgn-root .pxd-mgn-ink__svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+
+.mgn-root.pxd-mgn-inkpop {
+  position: absolute;
+  z-index: 12;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
+  padding: 8px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 4px;
+  background: var(--pxd-card);
+  box-shadow: var(--pxd-shadow);
+}
+
+.mgn-root .pxd-mgn-inkpop__ink {
+  line-height: 0;
+}
+
+.mgn-root .pxd-mgn-inkpop__close {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: var(--pxd-muted);
+  font-size: 16px;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.mgn-root .pxd-mgn-inkpop__close:hover,
+.mgn-root .pxd-mgn-inkpop__close:focus-visible {
+  color: var(--pxd-text);
+  outline: 2px solid var(--pxd-blue-line);
+  outline-offset: -2px;
+}
+
+/* The question "Remove ink" asks in the note menu (MN-3's menu, PDF reader). */
+.pxd-mgn-menu .pxd-mgn-menu__ask {
+  max-width: 200px;
+  padding: 4px 8px 6px;
+  color: var(--pxd-muted);
+  font-size: 12px;
+  line-height: 1.35;
+}

@@ -1,0 +1,508 @@
+/* Margin notes kit. Every rule sits under .mgn-root; colours come from the
+   --mgn-* variables set on .mgn-root.mgn-light and .mgn-root.mgn-dark. A
+   nested .mgn-root without a theme class inherits its parent's values. */
+
+.mgn-root.mgn-light {
+  --mgn-ink: #2e2c27;
+  --mgn-muted: #6e6a60;
+  --mgn-faint: #9b968a;
+  --mgn-rule: rgba(70, 60, 40, 0.2);
+  --mgn-accent: #9a6a1c;
+  --mgn-line: rgba(154, 106, 28, 0.72);
+  --mgn-mark: rgba(154, 106, 28, 0.45);
+  --mgn-mark-fill: rgba(222, 170, 80, 0.16);
+  --mgn-panel: #fffdf8;
+  --mgn-wash: rgba(154, 106, 28, 0.06);
+  --mgn-shadow: 0 1px 3px rgba(40, 30, 10, 0.12);
+  --mgn-focus: #2f6db5;
+  --mgn-missing: #a23a2a;
+}
+
+.mgn-root.mgn-dark {
+  --mgn-ink: #e3dfd5;
+  --mgn-muted: #aaa598;
+  --mgn-faint: #7d796f;
+  --mgn-rule: rgba(235, 225, 200, 0.18);
+  --mgn-accent: #d8a75b;
+  --mgn-line: rgba(216, 167, 91, 0.72);
+  --mgn-mark: rgba(216, 167, 91, 0.5);
+  --mgn-mark-fill: rgba(216, 167, 91, 0.14);
+  --mgn-panel: #2a2b2f;
+  --mgn-wash: rgba(216, 167, 91, 0.08);
+  --mgn-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  --mgn-focus: #86b4ee;
+  --mgn-missing: #ef8b78;
+}
+
+/* Controls ------------------------------------------------------------- */
+
+.mgn-root button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.mgn-root button:focus-visible,
+.mgn-root .mgn-note:focus-visible,
+.mgn-root .mgn-editor__input:focus-visible {
+  outline: 2px solid var(--mgn-focus);
+  outline-offset: 1px;
+}
+
+.mgn-root .mgn-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Column --------------------------------------------------------------- */
+
+.mgn-root.mgn-column {
+  position: absolute;
+  top: 0;
+  right: var(--mgn-col-offset, 0px);
+  width: var(--mgn-col-w, 240px);
+  height: 0;
+  z-index: 2;
+  color: var(--mgn-ink);
+}
+
+.mgn-root.mgn-column--left {
+  right: auto;
+  left: var(--mgn-col-offset, 0px);
+}
+
+.mgn-root .mgn-stack {
+  position: relative;
+}
+
+.mgn-root .mgn-stack .mgn-note {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+.mgn-root.mgn-column--strip {
+  width: 14px;
+}
+
+.mgn-root.mgn-column--strip .mgn-stack {
+  display: none;
+}
+
+.mgn-root .mgn-strip {
+  position: relative;
+}
+
+.mgn-root .mgn-marker {
+  position: absolute;
+  top: 0;
+  left: 4px;
+  width: 6px;
+  height: 12px;
+  border-left: 2px solid var(--mgn-accent);
+  opacity: 0.75;
+}
+
+.mgn-root .mgn-marker:hover,
+.mgn-root .mgn-marker:focus-visible {
+  opacity: 1;
+}
+
+/* Note box: a note in the margin, not a card ---------------------------- */
+
+.mgn-root .mgn-note {
+  box-sizing: border-box;
+  border-left: 1px solid var(--mgn-rule);
+  padding: 1px 0 6px 12px;
+  color: var(--mgn-ink);
+  font-size: 13px;
+  line-height: 1.45;
+  transition: border-color 120ms ease;
+}
+
+.mgn-root.mgn-column--left .mgn-note {
+  border-left: 0;
+  border-right: 1px solid var(--mgn-rule);
+  padding: 1px 12px 6px 0;
+}
+
+.mgn-root .mgn-note__head {
+  position: relative;
+  height: 0;
+}
+
+.mgn-root .mgn-dot {
+  position: absolute;
+  top: 5px;
+  left: -17px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  border: 1.5px solid var(--mgn-accent);
+  background: var(--mgn-panel);
+  box-sizing: border-box;
+}
+
+.mgn-root .mgn-dot::before {
+  content: "";
+  position: absolute;
+  inset: -7px;
+}
+
+.mgn-root.mgn-column--left .mgn-dot {
+  left: auto;
+  right: -17px;
+}
+
+.mgn-root .mgn-dot:hover {
+  background: var(--mgn-accent);
+}
+
+.mgn-root .mgn-note--placeholder {
+  border-left-style: dotted;
+}
+
+.mgn-root .mgn-note--unplaced {
+  visibility: hidden;
+}
+
+.mgn-root .mgn-note--lit,
+.mgn-root .mgn-note--picking {
+  border-left-color: var(--mgn-accent);
+}
+
+.mgn-root .mgn-note--picking {
+  background: var(--mgn-wash);
+}
+
+.mgn-root .mgn-note--stale {
+  opacity: 0.55;
+}
+
+/* Chips: label, preview, x. No pills. ----------------------------------- */
+
+/* The list is its own size container, so a chip can tell how much room it has (see the end of this file). It takes
+   its width from its host and gives none back. */
+.mgn-root .mgn-chips {
+  container-type: inline-size;
+  container-name: mgn-chips;
+  list-style: none;
+  margin: 3px 0 0;
+  padding: 0;
+}
+
+.mgn-root .mgn-chip {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--mgn-muted);
+}
+
+.mgn-root .mgn-chip__label {
+  flex: none;
+  white-space: nowrap;
+  font-style: italic;
+  color: var(--mgn-accent);
+}
+
+.mgn-root .mgn-chip__label:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.mgn-root .mgn-chip__label--fixed {
+  color: var(--mgn-faint);
+}
+
+.mgn-root .mgn-chip__target {
+  display: flex;
+  align-items: baseline;
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  color: var(--mgn-muted);
+}
+
+.mgn-root .mgn-chip__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mgn-root .mgn-chip__target:hover {
+  color: var(--mgn-ink);
+}
+
+.mgn-root .mgn-chip__where {
+  flex: none;
+  margin-left: 0.3em;
+  color: var(--mgn-faint);
+}
+
+.mgn-root .mgn-chip__x {
+  flex: none;
+  width: 14px;
+  color: var(--mgn-faint);
+  opacity: 0.4;
+}
+
+.mgn-root .mgn-chip:hover .mgn-chip__x,
+.mgn-root .mgn-chip:focus-within .mgn-chip__x,
+.mgn-root .mgn-chip--missing .mgn-chip__x {
+  opacity: 1;
+}
+
+.mgn-root .mgn-chip--missing .mgn-chip__target {
+  color: var(--mgn-missing);
+  font-style: italic;
+}
+
+/* Connector layer ------------------------------------------------------ */
+
+.mgn-root.mgn-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.mgn-root .mgn-connectors {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.mgn-root .mgn-line {
+  fill: none;
+  stroke: var(--mgn-line);
+  stroke-width: 1;
+}
+
+.mgn-root .mgn-line--focus {
+  stroke-width: 1.3;
+}
+
+.mgn-root .mgn-line--pick {
+  stroke-dasharray: 3 3;
+}
+
+.mgn-root .mgn-line-end {
+  fill: var(--mgn-line);
+  stroke: none;
+}
+
+.mgn-root .mgn-mark {
+  fill: none;
+  stroke: var(--mgn-mark);
+  stroke-width: 1;
+  stroke-dasharray: 2 2;
+}
+
+.mgn-root .mgn-mark--picked {
+  fill: var(--mgn-mark-fill);
+  stroke: var(--mgn-accent);
+  stroke-dasharray: none;
+}
+
+/* Pick bar ------------------------------------------------------------- */
+
+.mgn-root.mgn-pick-dock {
+  position: sticky;
+  top: 0;
+  height: 0;
+  z-index: 6;
+}
+
+.mgn-root .mgn-pick-bar {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 10px;
+  border: 1px solid var(--mgn-rule);
+  border-radius: 4px;
+  background: var(--mgn-panel);
+  box-shadow: var(--mgn-shadow);
+  color: var(--mgn-ink);
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.mgn-root .mgn-pick-bar[hidden] {
+  display: none;
+}
+
+.mgn-root .mgn-pick-bar__count {
+  color: var(--mgn-muted);
+}
+
+.mgn-root .mgn-pick-bar__done {
+  font-weight: 600;
+  color: var(--mgn-accent);
+}
+
+.mgn-root .mgn-pick-bar__cancel {
+  color: var(--mgn-muted);
+}
+
+/* Label editor and popover --------------------------------------------- */
+
+.mgn-root.mgn-editor,
+.mgn-root.mgn-popover {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--mgn-rule);
+  border-radius: 4px;
+  background: var(--mgn-panel);
+  box-shadow: var(--mgn-shadow);
+  color: var(--mgn-ink);
+}
+
+.mgn-root.mgn-editor {
+  z-index: 10;
+  width: 200px;
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
+.mgn-root .mgn-editor__input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  border-bottom: 1px solid var(--mgn-rule);
+  background: transparent;
+  color: var(--mgn-ink);
+  font: inherit;
+  font-style: italic;
+}
+
+.mgn-root .mgn-editor__msg {
+  min-height: 0;
+  color: var(--mgn-missing);
+  font-size: 11px;
+}
+
+.mgn-root .mgn-editor__list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.mgn-root .mgn-editor__list[hidden] {
+  display: none;
+}
+
+.mgn-root .mgn-editor__option {
+  display: block;
+  width: 100%;
+  padding: 1px 4px;
+  text-align: left;
+  font-style: italic;
+  color: var(--mgn-muted);
+}
+
+.mgn-root .mgn-editor__option:hover,
+.mgn-root .mgn-editor__option--active {
+  background: var(--mgn-wash);
+  color: var(--mgn-ink);
+}
+
+.mgn-root.mgn-popover {
+  z-index: 9;
+  width: var(--mgn-col-w, 240px);
+  padding: 8px 10px 8px 6px;
+}
+
+.mgn-root .mgn-popover__close {
+  position: absolute;
+  top: 2px;
+  right: 6px;
+  color: var(--mgn-faint);
+}
+
+.mgn-root.mgn-popover .mgn-note,
+.mgn-root.mgn-inline .mgn-note {
+  position: static;
+  transform: none;
+}
+
+.mgn-root.mgn-inline {
+  margin: 2px 0 10px 1.5em;
+  max-width: 36em;
+}
+
+.mgn-root.mgn-inline .mgn-chip__target {
+  flex: 0 1 auto;
+}
+
+/* Chips-only host ------------------------------------------------------ */
+
+.mgn-root.mgn-chipset {
+  color: var(--mgn-ink);
+}
+
+.mgn-root.mgn-chipset--empty {
+  display: none;
+}
+
+/* A narrow chip list (Roam's Side view column is about 100 px): the label and the x keep the first line, the preview
+   goes below them on up to two lines. This block stays last so that it wins over the inline mode's chip rule. */
+
+@container mgn-chips (max-width: 14.99em) {
+  .mgn-root .mgn-chip {
+    flex-wrap: wrap;
+    row-gap: 0;
+  }
+
+  .mgn-root .mgn-chip + .mgn-chip {
+    margin-top: 3px;
+  }
+
+  .mgn-root .mgn-chip > .mgn-chip__label {
+    max-width: calc(100% - 20px);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .mgn-root .mgn-chip > .mgn-chip__x {
+    margin-left: auto;
+  }
+
+  .mgn-root .mgn-chip > .mgn-chip__target {
+    order: 1;
+    flex: 0 0 100%;
+    align-items: flex-end;
+  }
+
+  .mgn-root .mgn-chip__target > .mgn-chip__text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

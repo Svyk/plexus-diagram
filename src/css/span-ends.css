@@ -1,0 +1,13 @@
+/* Margin notes BE-4: our own outline over ^^highlighted words^^ an arrow ends on (Roam's span is never restyled).
+   One box per line of the span, inside the card element; never takes the pointer. */
+.pxd-root .pxd-span-ol { position: absolute; left: 0; top: 0; width: 0; height: 0; pointer-events: none; z-index: 3; }
+.pxd-root .pxd-span-ol__box {
+  position: absolute;
+  left: 0;
+  top: 0;
+  box-sizing: border-box;
+  border-radius: 3px;
+  outline: 2px solid var(--pxd-accent);
+  outline-offset: 1px;
+}
+.pxd-root .pxd-span-ol--target .pxd-span-ol__box { background: var(--pxd-accent-soft); }

@@ -11,13 +11,15 @@
 // right mark (or to none), and of notes anchored to the right passage (or to none). Gates: each at least 0.85.
 // Print share (L4-8, not gated): the largest share of print that pen lies near, and how many lifts were suspect.
 // Note rows (L4-2, not gated): the share of notes lifted as notes with as many handwriting rows as were written.
+// Links (L7, not gated): `--links=N` lifts the six margin-note scenes of linkSheet (one note, several links) for seeds
+// 1..N and prints anchor recall and precision over every true link.
 // Calib (L4-5..8, not gated): `--calib <dir>` adds the generated photo set (tools/lift-calib.mjs), one line per photo;
 // skipped when the folder or ImageMagick is missing. `--calib-only` runs that set alone.
 
 import { liftPhoto } from "../src/model/lift/index.js";
 import { calibAvailable, calibLine, runCalib } from "./lift-calib.mjs";
 import { apply } from "../src/model/lift/homography.js";
-import { cornerError, highlightF1, makeCase, markScores, maskIoU, maskPR, printMask, renderPenMask, strokesMask } from "../test/fixtures/lift-synth.js";
+import { LINK_SCENES, cornerError, highlightF1, makeCase, makeLinkCase, markScores, maskIoU, maskPR, printMask, renderPenMask, strokesMask } from "../test/fixtures/lift-synth.js";
 
 const args = process.argv.slice(2);
 const flag = (name, def) => {
@@ -29,6 +31,7 @@ const unmarked = flag("unmarked", 10);
 const curlCases = flag("curl", 10);
 const pohCases = flag("poh", 10);
 const notesCases = flag("notes", 20);
+const linkSeeds = flag("links", 0);
 const CURL = 0.5;
 const long = flag("long", 2400);
 const json = args.includes("--json");
@@ -159,6 +162,19 @@ for (let seed = 4001; seed <= 4000 + notesCases; seed += 1) {
   noted.push(row);
   if (!json) console.log(`notes ${seed} ${row.ok ? `class ${row.marks.classOk}/${row.marks.classN} arrow ends ${row.marks.arrowOk}/${row.marks.arrowN} anchors ${row.marks.anchorOk}/${row.marks.anchorN}` : `failed ${row.reason}`}`);
 }
+const links = { tp: 0, fp: 0, fn: 0, failed: 0 };
+for (let seed = 1; seed <= linkSeeds; seed += 1) {
+  for (const scene of LINK_SCENES) {
+    const c = makeLinkCase(seed, scene, { long });
+    const r = await liftPhoto(c.photo, { renderOriginal: c.renderOriginal, sheetSize: c.desc.sheet });
+    if (!r.ok) { links.failed += 1; continue; }
+    const s = markScores(r, c.desc);
+    links.tp += s.linkTp; links.fp += s.linkFp; links.fn += s.linkFn;
+    if (!json) console.log(`links ${seed} ${scene}: found ${s.linkTp} of ${s.linkTp + s.linkFn}, wrong ${s.linkFp}`);
+  }
+}
+links.recall = links.tp + links.fn ? links.tp / (links.tp + links.fn) : NaN;
+links.precision = links.tp + links.fp ? links.tp / (links.tp + links.fp) : NaN;
 const a = summary(marked, "marked");
 const b = plain.length ? summary(plain, "unmarked") : null;
 const cOn = curled.length ? summary(curled, "curl, field on") : null;
@@ -175,7 +191,7 @@ const gates = {
   anchors: markAll.anchors >= 0.85,
 };
 if (json) {
-  console.log(JSON.stringify({ marked: a, unmarked: b, curl: cOn, curlNoField: cOff, penOverHighlight: pOn, notes: nOn, marks: markAll, gates, calib }, null, 2));
+  console.log(JSON.stringify({ marked: a, unmarked: b, curl: cOn, curlNoField: cOff, penOverHighlight: pOn, notes: nOn, marks: markAll, ...(linkSeeds ? { links } : {}), gates, calib }, null, 2));
 } else {
   for (const s of [a, b, cOn, cOff, pOn, nOn].filter(Boolean)) {
     console.log(`\n${s.label}: ${s.cases} cases, ${s.failed} failed, code read ${s.codeOk}`);
@@ -186,6 +202,7 @@ if (json) {
     console.log(`  marks ${s.marks}: class ${f3(s.classAcc)}, arrow ends ${f3(s.arrowEnds)} of ${s.arrowN}, anchors ${f3(s.anchors)} of ${s.anchorN}, note rows ${f3(s.noteRows)} of ${s.noteRowsN}, spurious ${s.spurious}; classify ${Math.round(s.classifyMs)} ms max`);
   }
   console.log(`\nmarks (marked + notes, ${markAll.marks}): class ${f3(markAll.classAcc)}, arrow ends ${f3(markAll.arrowEnds)} of ${markAll.arrowN}, anchors ${f3(markAll.anchors)} of ${markAll.anchorN}, note rows ${f3(markAll.noteRows)} of ${markAll.noteRowsN}, spurious ${markAll.spurious}`);
+  if (linkSeeds) console.log(`\nlinks (${linkSeeds} seeds x ${LINK_SCENES.length} scenes, ${links.failed} failed): recall ${f3(links.recall)} (${links.tp} of ${links.tp + links.fn}), precision ${f3(links.precision)} (${links.fp} wrong)`);
   console.log(`\ngates: corner < 3 px ${gates.corner ? "pass" : "FAIL"}, pen IoU >= 0.80 ${gates.penIoU ? "pass" : "FAIL"}, highlight F1 >= 0.90 ${gates.hlF1 ? "pass" : "FAIL"}`);
   console.log(`marks: class >= 0.85 ${gates.classAcc ? "pass" : "FAIL"}, arrow ends >= 0.85 ${gates.arrowEnds ? "pass" : "FAIL"}, anchors >= 0.85 ${gates.anchors ? "pass" : "FAIL"}`);
 }

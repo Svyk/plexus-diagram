@@ -165,12 +165,12 @@ const libraryRows = [["bz", "{{[[diagram]]:Zed board}}", "Zeta", "pz"], ["ba2", 
   ["ba1", "{{diagram:Aardvark}}", "Alpha", "pa"], ["bn", "{{[[diagram]]:Native}}", "Alpha", "pa"],
   ["bo", "{{[[diagram]]:Old}}", "Alpha", "pa"], ["bu", "{{[[diagram]]:}}", "Alpha", "pa"]];
 
-test("listBoards keeps only plexus v2 boards, sorts, counts children minus Connections", () => {
+test("listBoardsScan keeps only plexus v2 boards, sorts, counts children minus Connections", () => {
   const { fake, host } = setup();
   seedLibrary(fake);
   const route = fake.onQuery(/re-pattern/, () => libraryRows);
   fake.clearLog();
-  const boards = host.listBoards();
+  const boards = host.listBoardsScan();
   assert.equal(route.calls.length, 1);
   assert.deepEqual(boards.map((b) => b.uid), ["ba1", "ba2", "bu", "bz"]);
   assert.deepEqual(boards.map((b) => b.title), ["Aardvark", "Beta", "Untitled board", "Zed board"]);
@@ -183,11 +183,11 @@ test("listBoards keeps only plexus v2 boards, sorts, counts children minus Conne
   assert.equal(fake.writesLog().length, 0);
 });
 
-test("listBoards honours limit and null rows", () => {
+test("listBoardsScan honours limit and null rows", () => {
   const { fake, host } = setup();
   seedLibrary(fake);
   fake.onQuery(/re-pattern/, () => libraryRows);
-  assert.deepEqual(host.listBoards({ limit: 2 }).map((b) => b.uid), ["ba1", "ba2"]);
+  assert.deepEqual(host.listBoardsScan({ limit: 2 }).map((b) => b.uid), ["ba1", "ba2"]);
   const { fake: f2, host: h2 } = setup();
   f2.setQ(() => null);
   assert.deepEqual(h2.listBoards(), []);

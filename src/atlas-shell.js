@@ -109,6 +109,7 @@ export function createAtlasShell({
   openInPlace = () => false, // steps the zoomed mount back to a board on its trail; true when it did
   openBoard = () => false, // R6 F1b S2: shows the board on the surface (no route); false: Roam's route opens it
   beforeLeave = () => {}, // R6 F1b S2: a leave for a Roam page or block; the surface steps aside first
+  onOpenChange = () => {}, // NAV-1: the map showed or hid (the feature keeps its route guard in step)
   warmBoard = () => {}, // R6 F1b S4: warms one board's open (its snapshot read, its pictures decoded); uid null cancels
   createBoard = async () => null, // makes a new board and returns its uid (New diagram)
   renameBoard = async () => false, // R6 N1-c: renames a board from its tile (one write, one undo step); true when it wrote
@@ -354,10 +355,11 @@ export function createAtlasShell({
       onClose: () => { dropPendingFocus(); route.close(); },
       // R10 X1: roam-plexus drawings in the map, behind the same setting as the library's; opening one leaves the map.
       plexus: () => createPlexusLibrary({ win, host, setting: () => setting("interop", true) !== false, idle: typeof idle === "function" ? (fn) => idle(fn) : null }),
-      onLeaveFor: (go) => {
+      // NAV-1: a drawing that is the route already opens with no navigation, so the map closes (back by depth) instead of hiding.
+      onLeaveFor: (go, uid) => {
         dropPendingFocus();
         try { beforeLeave(); } catch { /* surface */ }
-        route.leave({ samePage: false, go });
+        route.leave({ samePage: Boolean(uid) && uid === hashUid(), go });
       },
     });
     return view;
@@ -810,6 +812,7 @@ export function createAtlasShell({
   function markOpen(value) {
     tab.setOpen(value);
     topbar.setOpen(value);
+    try { onOpenChange(value); } catch { /* feature */ }
   }
 
   // Levels section 5: a board's All diagrams button opens where that board's tile shows (its focusUid); the sidebar
@@ -908,6 +911,13 @@ export function createAtlasShell({
     deleter: () => deleter,
     deactivate,
     isOpen: () => Boolean(view?.isOpen?.()),
+    // NAV-1: an Atlas entry of this load is on screen (the map may be hidden over it).
+    entryOnScreen: () => route.mine(),
+    // NAV-1: the route on screen was asked for again: close, and go back past every Atlas entry landed on.
+    dismiss(on = true) {
+      if (on) dropPendingFocus();
+      route.dismiss(on);
+    },
     load: () => route.load(),
     // Step 3 and step 10: true when the feature's onNavigate() should be skipped.
     // Turned off, an Atlas entry Back lands on is not ours: it is cleared and the event is an ordinary navigation.

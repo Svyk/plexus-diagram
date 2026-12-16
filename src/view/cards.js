@@ -31,12 +31,15 @@ import { applyEditorCounterScale, REST_LINE } from "./editor-scale.js";
 import { UNMOUNT_GRACE_MS, intrinsicSize, shellOffscreen, unmountDue } from "./offscreen.js";
 import { isStructuralString, parseRegion } from "../model/regions.js";
 import { endpointHitsOf } from "../model/endpoints.js";
+import { clipMarkMeasure } from "../model/mark-ends.js";
+import { quoteKey, spanAtPoint, spanIndexIn, spanMatch, spanMeasure } from "../model/span-ends.js";
 import { paintedRectOfElement, polygonClipInBox } from "../model/image-region.js";
 import { regionRefModel } from "../model/region-card.js";
 import { imageRegionRows, regionBadge } from "../model/region-menu.js";
 import { renderRegionCard, thumbRequest } from "./region-card.js";
 import { continueAfterBlob } from "./blob-yield.js";
 import { SOLO_CLASS, TAP_EDIT_CLASS, tapEditItem } from "./tap-edit.js";
+import { mountChutePill } from "./chute-view.js";
 import { inkKey, inkSvgPaths } from "../model/ink.js";
 import { copyDrawingPixels, renderDrawingCard } from "./drawing-card.js";
 import { PLEXUS_LIBRARIES_PREFIX, shapeRefModel } from "../model/plexus-library.js";
@@ -697,6 +700,7 @@ function cardContentKey(item, live = false, pdfOpen = false, chipSig = "", cover
     item.fontSize || "", item.textColor || "", item.align || "", item.fill || "", item.border || "",
     item.borderWidth || "", item.borderStyle || "",
     item.ink ? `ink:${item.color || ""}:${inkKey(item.ink)}` : "",
+    item.chute ? `chute:${item.chute.ok ? 1 : 0}:${item.chute.title}` : "",
     item.titleSize || "", item.titleColor || "", item.titleFill || "", item.areaFill || "",
     taskBlockOn(item) ? `tb${taskNamesSig()}${statusSig}` : "",
     item.kind === "pdf" ? (pdfOpen ? "o" : "") : (pdfOpen ? "h" : ""),
@@ -1086,6 +1090,8 @@ export function createItemRenderer({
   onWebCard = null,
   // Poster P2: { supports(spec), mount(parent, info) }. A card on a PDF source pin draws that page rectangle.
   clippings = null,
+  // DC: (uid) => cards sent through a drop chute since the board opened.
+  chuteCount = null,
 } = {}) {
   // Production reads the hidden setting. A test passes `settings` and does not open the panel.
   const speedOf = () => {
@@ -2724,7 +2730,10 @@ export function createItemRenderer({
     }
     const base = item.type === "section" ? "pxd-section" : `pxd-item pxd-item--${item.type} pxd-item--${item.kind}`;
     const cls = [base];
-    if (PALETTE.includes(item.color)) cls.push(`pxd-c-${item.color}`);
+    // DC: a drop chute wears its target's colour, not its own.
+    const tint = item.chute ? item.chute.color : item.color;
+    if (PALETTE.includes(tint)) cls.push(`pxd-c-${tint}`);
+    if (item.chute) cls.push(item.chute.ok ? "pxd-item--chute" : "pxd-item--chute pxd-item--chute-broken");
     if (item.collapsed && item.type !== "section" && !revealing(item)) cls.push("pxd-item--collapsed");
     if (item.type === "section" && item.collapsed) cls.push("pxd-section--collapsed");
     if (item.type === "section" && item.look === "lane") cls.push("pxd-section--lane", item.axis === "vertical" ? "pxd-lane-v" : "pxd-lane-h");
@@ -5884,6 +5893,162 @@ export function createItemRenderer({
     }
     return null;
   };
+  // Margin notes BE: the painted boxes of one highlight inside a live clipping (one per line of the highlight).
+  // BFB-3: only a clipping card with a mounted face is looked in, and only inside that face: a row-arrow end on any
+  // other card costs no query here.
+  const clipMarksOf = (rec, uid) => {
+    const face = rec?.clipping ? rec.clipOff?.el : null;
+    if (!face?.querySelectorAll || !uid) return [];
+    const out = [];
+    for (const node of face.querySelectorAll(".pxd-clip__mark")) if (node.getAttribute("data-uid") === uid) out.push(node);
+    return out;
+  };
+  // Margin notes BE-4: ^^span^^ ends. The block a card's text belongs to: a child row's own uid, else the card's target
+  // block (or the card itself when it is its own block). Roam's nodes are only read, never marked.
+  const SPAN_SKIP = ".rm-block-ref, .rm-embed-container, .pxd-embed-live, .pxd-item__editor, .pxd-clip";
+  const ownBlockOf = (uid) => {
+    const item = lastBoard?.items.get(uid);
+    if (!item || item.type !== "card") return "";
+    return item.target?.kind === "block" && item.target.uid ? item.target.uid : item.target?.kind === "self" ? uid : "";
+  };
+  // The block's own rendered highlights inside the card, in document order (not those of a nested row, a block ref, an
+  // embed or the editor).
+  const ownSpanEls = (rec, blockUid) => {
+    const body = rec?.body;
+    if (!body?.querySelectorAll || !blockUid || rec.pageHolder || editing?.uid === rec.uid) return [];
+    const own = ownBlockOf(rec.uid);
+    const row = blockUid === own ? null : body.querySelector?.(`[data-pxd-row="${blockUid}"]`);
+    if (blockUid !== own && !row) return [];
+    const out = [];
+    for (const node of body.querySelectorAll(".rm-highlight")) {
+      const skip = node.closest?.(SPAN_SKIP);
+      if (skip && rec.el.contains?.(skip)) continue;
+      const near = node.closest?.("[data-pxd-row]");
+      const mine = near && rec.el.contains?.(near) ? near : null;
+      if (mine !== row) continue;
+      out.push(node);
+    }
+    return out;
+  };
+  const blockStringOf = (rec, blockUid) => {
+    let s = null;
+    try { s = host?.blockString?.(blockUid); } catch { s = null; }
+    if (typeof s === "string") return s;
+    const item = lastBoard?.items.get(rec?.uid);
+    return blockUid === rec?.uid && typeof item?.string === "string" ? item.string : "";
+  };
+  // BFB-2: what a card block's spans are, { els, match }. Inside a connect drag (beginSpanDrag to endSpanDrag) each
+  // card block is read once: its own highlight nodes, its string and the match stay until the drag ends. Outside a drag
+  // every ask reads afresh, so a settle never sees an old string.
+  let spanDrag = null; // Map `${card}|${block}` -> facts, or null outside a drag
+  const spanWork = { reads: 0, matches: 0 };
+  const spanFacts = (rec, blockUid) => {
+    const key = `${rec.uid}|${blockUid}`;
+    const kept = spanDrag?.get(key);
+    if (kept && kept.els.every((n) => n.isConnected !== false)) return kept;
+    const els = ownSpanEls(rec, blockUid);
+    let match = null;
+    if (els.length) {
+      spanWork.reads += 1;
+      const string = blockStringOf(rec, blockUid);
+      spanWork.matches += 1;
+      match = spanMatch(string, els.map((n) => String(n.textContent || "")));
+    }
+    const facts = { els, match };
+    spanDrag?.set(key, facts);
+    return facts;
+  };
+  const beginSpanDrag = () => { if (!spanDrag) spanDrag = new Map(); };
+  const endSpanDrag = () => { spanDrag = null; };
+  const rectsOf = (node) => {
+    let list = [];
+    try { list = [...(node.getClientRects?.() || [])]; } catch { list = []; }
+    if (!list.length) { const r = node.getBoundingClientRect?.(); if (r) list = [r]; }
+    return list.filter((r) => r && r.width > 0 && r.height > 0);
+  };
+  // The span under a client point in this card: { block, quote, index } or null. Only a connect gesture asks.
+  // `hitEl`: the highlight node the caller already found under the point (no second hit test then).
+  const spanAt = (uid, client, hitEl = null) => {
+    const rec = shells.get(uid);
+    if (!rec?.body || !client) return null;
+    const own = ownBlockOf(uid);
+    if (!own) return null;
+    const hit = hitEl && rec.el.contains?.(hitEl) ? hitEl
+      : doc.elementsFromPoint?.(client.x, client.y)?.find?.((n) => n?.classList?.contains?.("rm-highlight") && rec.el.contains?.(n));
+    const near = hit?.closest?.("[data-pxd-row]");
+    const blockUid = near && rec.el.contains?.(near) ? near.getAttribute?.("data-pxd-row") || "" : own;
+    if (!blockUid) return null;
+    const { els, match } = spanFacts(rec, blockUid);
+    if (!els.length) return null;
+    const quotes = match?.quotes;
+    if (!quotes) return null;
+    const at = spanAtPoint(els.map(rectsOf), client.x, client.y);
+    if (at < 0 || !quotes[at]) return null;
+    return { block: blockUid, quote: quotes[at], index: at, row: blockUid === own ? "" : blockUid };
+  };
+  const spanElOf = (rec, blockUid, quote) => {
+    const { els, match } = spanFacts(rec, blockUid);
+    if (!els.length) return null;
+    const at = spanIndexIn(match, quote);
+    return at >= 0 ? els[at] : null;
+  };
+  const measureSpan = (rec, blockUid, quote) => {
+    const node = rec ? spanElOf(rec, blockUid, quote) : null;
+    if (!node) return null;
+    return spanMeasure({
+      card: rec.el.getBoundingClientRect(),
+      body: rec.body.getBoundingClientRect(),
+      rects: rectsOf(node),
+      zoom: zoomCache || 1,
+    });
+  };
+  // Our own outline over a span (Roam's node is not touched): one box per line, inside the card element.
+  const spanOutlines = new Map(); // `${card}|${block}|${quote}` -> { node, states: Set }
+  const setSpanState = (uid, blockUid, quote, state, on) => {
+    const key = `${uid}|${blockUid}|${quoteKey(quote)}`;
+    let rec = spanOutlines.get(key);
+    if (on) {
+      if (!rec) { rec = { node: null, states: new Set() }; spanOutlines.set(key, rec); }
+      rec.states.add(state);
+    } else if (rec) rec.states.delete(state);
+    if (!rec) return false;
+    const shell = shells.get(uid);
+    const span = rec.states.size && shell ? spanElOf(shell, blockUid, quote) : null;
+    if (!span) {
+      rec.node?.remove?.();
+      rec.node = null;
+      if (!rec.states.size) spanOutlines.delete(key);
+      return false;
+    }
+    if (!rec.node || rec.node.parentNode !== shell.el) {
+      rec.node?.remove?.();
+      rec.node = el("div", "pxd-span-ol", shell.el);
+      rec.node.setAttribute("aria-hidden", "true");
+    }
+    const z = zoomCache || 1;
+    const card = shell.el.getBoundingClientRect();
+    const boxes = rectsOf(span).map((r) => ({ x: (r.left - card.left) / z, y: (r.top - card.top) / z, w: r.width / z, h: r.height / z }));
+    rec.node.replaceChildren();
+    for (const b of boxes) {
+      const box = el("div", "pxd-span-ol__box", rec.node);
+      box.style.transform = `translate(${round1(b.x)}px, ${round1(b.y)}px)`;
+      box.style.width = `${round1(b.w)}px`;
+      box.style.height = `${round1(b.h)}px`;
+    }
+    for (const s of ["target", "hot", "on"]) rec.node.classList.toggle(`pxd-span-ol--${s}`, rec.states.has(s));
+    return true;
+  };
+  const measureClipMarks = (rec, nodes) => {
+    const face = nodes[0]?.closest?.(".pxd-clip");
+    if (!face) return null;
+    return clipMarkMeasure({
+      card: rec.el.getBoundingClientRect(),
+      face: face.getBoundingClientRect(),
+      clipTo: rec.body?.getBoundingClientRect?.() || null,
+      marks: nodes.map((n) => n.getBoundingClientRect()),
+      zoom: zoomCache || 1,
+    });
+  };
   const measureMarked = (rec, mark) => {
     const pin = Boolean(mark.getAttribute?.("data-pxd-pin"));
     const live = Boolean(rec.el?.classList?.contains("pxd-pdf-live"));
@@ -5965,6 +6130,7 @@ export function createItemRenderer({
     const rec = shells.get(uid);
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || !rowUid || rowUid === uid || !childEndOn() || rec.pageHolder || !isKidsCard(item)) return false;
+    if (item.target?.kind === "block" && item.target.uid === rowUid) return false;
     if (tableHostOf(rec)) return false;
     return !noteRowOf(rec, rowUid);
   };
@@ -5975,12 +6141,16 @@ export function createItemRenderer({
     if (on && color) btn.style.setProperty("--pxd-kids-dot", color);
     else btn.style.removeProperty("--pxd-kids-dot");
   };
-  const measureRow = (uid, rowUid) => {
+  const measureRow = (uid, rowUid, quote = "") => {
     const mindItem = lastBoard?.items.get(uid);
     if (mindItem?.mind) return mindRowMeasure(mindItem, rowUid);
     const rec = shells.get(uid);
+    // Margin notes BE-4: an end on words measures the span only; a span that is not rendered falls back to the card.
+    if (quote) return measureSpan(rec, rowUid, quote);
     const marked = rec ? markOf(rec, rowUid) : null;
     if (marked) return measureMarked(rec, marked);
+    const clipMarks = rec ? clipMarksOf(rec, rowUid) : [];
+    if (clipMarks.length) return measureClipMarks(rec, clipMarks);
     const table = rec && !rec.pageHolder && editing?.uid !== uid ? tableHostOf(rec) : null;
     if (table) return measureCell({ card: rec.el, host: table, body: rec.body, uid: rowUid, zoom: zoomCache || 1, pullTree: host?.pullTree });
     if (rec && !rec.pageHolder && editing?.uid !== uid) {
@@ -6044,8 +6214,10 @@ export function createItemRenderer({
     }
   };
   const setRegionOn = (uid, rowUid, on) => {
-    const mark = markOf(shells.get(uid), rowUid);
+    const rec = shells.get(uid);
+    const mark = markOf(rec, rowUid);
     mark?.classList?.toggle("pxd-region-hit--on", Boolean(on));
+    if (!mark) for (const node of clipMarksOf(rec, rowUid)) node.classList.toggle("pxd-clip__mark--on", Boolean(on));
   };
   const setRegionExt = (regionUid, on) => {
     if (!regionUid) return;
@@ -6059,6 +6231,11 @@ export function createItemRenderer({
     const mark = markOf(shells.get(uid), rowUid);
     if (mark) {
       mark.classList.toggle("pxd-region-hit--hot", Boolean(on));
+      return;
+    }
+    const clipMarks = clipMarksOf(shells.get(uid), rowUid);
+    if (clipMarks.length) {
+      for (const node of clipMarks) node.classList.toggle("pxd-clip__mark--hot", Boolean(on));
       return;
     }
     const row = rowOf(uid, rowUid);
@@ -7145,6 +7322,8 @@ export function createItemRenderer({
       mountSticky(rec, item, budget);
     } else if (item.type === "text" && item.ink) {
       mountInk(body, item);
+    } else if (item.type === "text" && item.chute) {
+      mountChutePill(doc, body, item, chuteCount?.(item.uid) || 0);
     } else if (item.type === "text") {
       budget.roots.push(renderRoot(body, item.string, "pxd-rs pxd-item__text", item.uid));
     } else if (item.kind === "image") {
@@ -11294,6 +11473,12 @@ export function createItemRenderer({
     hasOpenPdfReader: () => readerState(),
     openPdfRev: () => { readerState(); return pdfReaderRev; },
     measureRow,
+    clipMarksOf: (uid, rowUid) => clipMarksOf(shells.get(uid), rowUid),
+    spanAt,
+    setSpanState,
+    beginSpanDrag,
+    endSpanDrag,
+    spanStats: () => ({ ...spanWork, kept: spanDrag ? spanDrag.size : null }),
     foldedChild,
     setKidsTarget,
     setRowsSelected,

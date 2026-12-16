@@ -21,6 +21,7 @@ export const NOT_CARD_TEXT = [...TEXT_POINTER_PARTS, ...NOT_TEXT_AREAS, ...CHROM
 
 export function tapEditItem(item) {
   // R11 HEP-10: an ink card has no text to put a caret in.
-  if (!item || tableUidOf(item) || item.ink) return false;
+  // DC: a drop chute's text is its target's reference; a tap jumps instead.
+  if (!item || tableUidOf(item) || item.ink || item.chute) return false;
   return item.type === "text" || (item.type === "card" && (item.kind === "note" || item.kind === "block"));
 }

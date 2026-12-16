@@ -13,6 +13,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const MODULE_FILES = [
   "src/model/sheet-block.js",
   "src/model/print-sheet.js",
+  "src/model/print-text.js",
   "src/view/sheet-chip.js", "src/view/print-dialog.js",
   "src/model/regions.js",
   "src/view/minimap-svg.js",
@@ -47,6 +48,13 @@ export const MODULE_FILES = [
   "src/model/lift/index.js",
   "src/model/hit-grid.js", "src/text-fast.js", "src/model/parse-memo.js", "src/frame-clock.js", "src/speed-ledger.js",
   "src/ext-names.js", "src/builtin-check.js",
+  "src/model/nav-guard.js",
+  "src/model/boards-index.js",
+  "src/session-margin.js", "src/margin/index.js", "src/margin/kit-host.js", "src/margin/read.js",
+  "src/view/read-margin.js", "src/view/text-margin.js", "src/view/mark-layout.js",
+  "src/model/mark-ends.js", "src/model/span-ends.js", "src/margin/ink-note.js",
+  "src/model/lift-links.js", "src/model/lift-text.js",
+  "src/model/chute.js", "src/view/chute-view.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";
@@ -74,9 +82,11 @@ export function exportedNames(source) {
   return [...new Set(names)];
 }
 
+// src/vendor/ holds copies; their exports are documented in the repository they come from.
 export function moduleExports(files = MODULE_FILES) {
   const out = [];
   for (const file of files) {
+    if (file.startsWith("src/vendor/")) continue;
     for (const name of exportedNames(read(file))) out.push({ file, name });
   }
   return out;

@@ -3,6 +3,7 @@
 // Thumbnail width is capped. It is never doubled the way rasterizeSvg doubles a canvas.
 
 import { buildBoard } from "./board.js";
+import { createTargetCache } from "./boards-index.js";
 import {
   ADD_CAP,
   assertCardBatch,
@@ -184,6 +185,17 @@ export function createPublicApi({ host, version, addCard: addCardFn, openBoard, 
   const capabilities = capabilityList(capList);
   const pull = (uid) => pullBlock(host, uid);
   const buckets = new Map();
+  // API-C: boardsWith answers by target, kept while what refers to the target is unchanged (host.targetRefs).
+  const targets = createTargetCache();
+  const refQuery = (targetUid) => {
+    try {
+      const found = host?.q?.(REF_QUERY, targetUid, DIAGRAM_RE);
+      return Array.isArray(found) ? found : [];
+    } catch {
+      return null;
+    }
+  };
+  const copyHits = (list) => list.map((item) => ({ ...item }));
 
   function emit(type, detail) {
     const bag = buckets.get(type);
@@ -222,14 +234,39 @@ export function createPublicApi({ host, version, addCard: addCardFn, openBoard, 
         .map((row) => ({ uid: row.uid, title: row.title || "Untitled board" }));
     },
     boardsWith(targetUid) {
-      let rows = [];
-      try {
-        const found = host?.q?.(REF_QUERY, targetUid, DIAGRAM_RE);
-        rows = Array.isArray(found) ? found : [];
-      } catch {
-        return [];
+      let probe = null;
+      try { probe = host?.targetRefs?.(targetUid) ?? null; } catch { probe = null; }
+      if (!probe || typeof probe.sig !== "string") {
+        const rows = refQuery(targetUid);
+        return rows ? boardsFromRefRows(rows, pull) : [];
       }
-      return boardsFromRefRows(rows, (uid) => pullBlock(host, uid));
+      // The answer also depends on the index's board set, which can grow with no write near the target.
+      const keyOf = () => {
+        let ver = "";
+        try { ver = String(probe.boardsVersion?.() ?? ""); } catch { ver = ""; }
+        return `${probe.sig}|${ver}`;
+      };
+      // API-D item 6: an answer older than the index's rescan period goes down the miss path, which lets the index
+      // scan again when one is due (a caller that only asks boardsWith would otherwise never move its version).
+      let t = NaN;
+      try { t = Number(probe.now?.()); } catch { t = NaN; }
+      const since = Number.isFinite(t) && probe.maxAge > 0 ? t - probe.maxAge : -Infinity;
+      const hit = targets.get(targetUid, keyOf(), since);
+      if (hit) return copyHits(hit);
+      let value = [];
+      // A card and its board share a page: no referrer on a page that holds an enhanced board means no board.
+      let boardPages = null;
+      if (probe.pages?.size) {
+        try { boardPages = host?.boardPageUids?.() ?? null; } catch { boardPages = null; }
+      }
+      const onBoardPage = Boolean(probe.pages?.size) && (!(boardPages instanceof Set) || [...probe.pages].some((p) => boardPages.has(p)));
+      if (onBoardPage) {
+        const rows = refQuery(targetUid);
+        if (!rows) return [];
+        value = boardsFromRefRows(rows, pull);
+      }
+      targets.set(targetUid, keyOf(), value, Number.isFinite(t) ? t : 0);
+      return copyHits(value);
     },
     cardsOf(boardUid) {
       const board = buildBoard(pullBlock(host, boardUid));

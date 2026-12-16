@@ -116,6 +116,14 @@ export function createPlexusLibrary({
     }
   };
   const available = () => apiOf() !== null;
+  // A plain drawing from the drawings list (not a shape, a region or a frame).
+  const isDrawing = (uid) => Boolean(drawings?.some?.((row) => row?.uid === uid));
+  // The page or block uid the main window shows, from its hash.
+  const mainRouteUid = () => {
+    const m = /\/page\/([^/?#]+)\/?$/.exec(String(win?.location?.hash ?? ""));
+    if (!m) return null;
+    try { return decodeURIComponent(m[1]); } catch { return m[1]; }
+  };
 
   const reindex = () => {
     const own = new Set();
@@ -379,10 +387,24 @@ export function createPlexusLibrary({
       }
       return payload ? decodeSvg(payload) : null;
     },
+    // NAV-2: a drawing opened in the main window opens its full-screen editor (whenOpen) when the installed roam-plexus
+    // has it. A rejection never surfaces: when the main window did not reach the drawing's block, open() takes it there
+    // as before; when it did, it stays. The sidebar, regions, frames and shapes keep open().
     open(uid, { sidebar = false } = {}) {
       const api = apiOf();
       if (!api || typeof api.open !== "function" || typeof uid !== "string" || !uid) return false;
-      try { api.open(uid, { sidebar: Boolean(sidebar) }); return true; } catch { return false; }
+      if (!sidebar && typeof api.whenOpen === "function" && isDrawing(uid)) {
+        let pending = null;
+        try { pending = api.whenOpen(uid); } catch { pending = null; }
+        if (pending && typeof pending.then === "function") {
+          pending.then(() => {}, () => {
+            if (mainRouteUid() === uid || disposed) return;
+            try { void Promise.resolve(api.open(uid, { sidebar: false })).catch(() => {}); } catch { /* roam-plexus */ }
+          });
+          return true;
+        }
+      }
+      try { void Promise.resolve(api.open(uid, { sidebar: Boolean(sidebar) })).catch(() => {}); return true; } catch { return false; }
     },
     stats: () => ({
       available: available(),

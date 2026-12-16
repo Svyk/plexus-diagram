@@ -87,6 +87,7 @@
 
 .pxd-root .pxd-web-pane__head {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   gap: 4px 8px;
   align-items: flex-start;
@@ -115,6 +116,7 @@
 .pxd-root .pxd-web-pane__actions,
 .pxd-root .pxd-web-pane__pasterow {
   display: flex;
+  flex: 0 0 auto;
   flex-wrap: wrap;
   gap: 6px;
   padding: 8px 12px;
@@ -135,6 +137,24 @@
 .pxd-root .pxd-web-pane__btn[disabled] {
   opacity: 0.6;
   cursor: default;
+}
+
+.pxd-root .pxd-web-pane__more {
+  display: block;
+  margin: 4px auto 8px;
+}
+
+.pxd-root .pxd-web-pane__hl-jump {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
+.pxd-root .pxd-web-pane__mark--flash {
+  box-shadow: 0 0 0 3px var(--pxd-epub-flash);
 }
 
 .pxd-root .pxd-web-pane__blocked {
@@ -179,6 +199,7 @@
 }
 
 .pxd-root .pxd-web-pane__text {
+  position: relative;
   line-height: 1.55;
   user-select: text;
 }
@@ -199,10 +220,62 @@
 }
 
 .pxd-root .pxd-web-pane__mark {
-  padding: 0 1px;
+  padding: 0;
   border-radius: 2px;
-  background: rgba(255, 213, 79, 0.55);
+  background: var(--pxd-epub-mark-yellow);
+  color: var(--pxd-epub-mark-fg);
+}
+
+.pxd-root .pxd-web-pane__mark--green { background: var(--pxd-epub-mark-green); }
+.pxd-root .pxd-web-pane__mark--blue { background: var(--pxd-epub-mark-blue); }
+.pxd-root .pxd-web-pane__mark--pink { background: var(--pxd-epub-mark-pink); }
+.pxd-root .pxd-web-pane__mark--purple { background: var(--pxd-epub-mark-purple); }
+
+.pxd-root .pxd-web-pane__mark--underline,
+.pxd-root .pxd-web-pane__mark--bar {
+  background: transparent;
   color: inherit;
+}
+
+.pxd-root .pxd-web-pane__mark--underline {
+  text-decoration: underline 2px var(--pxd-hl-line);
+  text-underline-offset: 3px;
+}
+
+.pxd-root .pxd-web-pane__edge {
+  position: absolute;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--pxd-hl-line);
+}
+
+.pxd-root .pxd-web-pane__hl-kind {
+  opacity: 0.7;
+  font-size: 11px;
+}
+
+.pxd-root .pxd-web-pane__swatches {
+  display: flex;
+  flex: 1 1 100%;
+  gap: 6px;
+}
+
+.pxd-root .pxd-web-pane__swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--pxd-epub-mark-yellow);
+}
+
+.pxd-root .pxd-web-pane__swatch--green { background: var(--pxd-epub-mark-green); }
+.pxd-root .pxd-web-pane__swatch--blue { background: var(--pxd-epub-mark-blue); }
+.pxd-root .pxd-web-pane__swatch--pink { background: var(--pxd-epub-mark-pink); }
+.pxd-root .pxd-web-pane__swatch--purple { background: var(--pxd-epub-mark-purple); }
+
+.pxd-root .pxd-web-pane__swatch[aria-pressed="true"] {
+  border-color: var(--pxd-text, #111827);
+  border-width: 2px;
 }
 
 .pxd-root .pxd-web-pane__bar {
@@ -250,11 +323,16 @@
 .pxd-root .pxd-web-pane__hl-row {
   margin: 0 0 6px;
   padding: 6px 8px;
-  border-left: 3px solid rgba(255, 193, 7, 0.9);
+  border-left: 3px solid var(--pxd-epub-mark-yellow);
   border-radius: 3px;
   background: var(--pxd-surface, #fff);
   cursor: grab;
 }
+
+.pxd-root .pxd-web-pane__hl-row--green { border-left-color: var(--pxd-epub-mark-green); }
+.pxd-root .pxd-web-pane__hl-row--blue { border-left-color: var(--pxd-epub-mark-blue); }
+.pxd-root .pxd-web-pane__hl-row--pink { border-left-color: var(--pxd-epub-mark-pink); }
+.pxd-root .pxd-web-pane__hl-row--purple { border-left-color: var(--pxd-epub-mark-purple); }
 
 .pxd-root .pxd-web-pane__hl-quote {
   font-size: 12px;
@@ -285,12 +363,6 @@ body.bt-theme-dark .pxd-root .pxd-web-card__count,
 .pxd-root--dark .pxd-web-card__count {
   background: rgba(255, 179, 102, 0.18);
   color: #ffb366;
-}
-
-.bp3-dark .pxd-root .pxd-web-pane__mark,
-body.bt-theme-dark .pxd-root .pxd-web-pane__mark,
-.pxd-root--dark .pxd-web-pane__mark {
-  background: rgba(255, 193, 7, 0.32);
 }
 
 .bp3-dark .pxd-root .pxd-web-pane,

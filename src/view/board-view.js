@@ -8,6 +8,8 @@
 
 import { CARD_REFS_MAX } from "../model/card-refs.js";
 import { deskTargetOf } from "../model/desk.js";
+import { wantsGraphLink } from "../model/mark-ends.js";
+import { quoteKey, spanWantsGraphLink } from "../model/span-ends.js";
 import { notedSpeedFlags, readOneClickEdit } from "../settings.js";
 import { createPartSizer } from "../part-sizer.js";
 import { sharedBgBudget } from "../bg-budget.js";
@@ -124,7 +126,7 @@ import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
 import { createTearOff } from "./tear-off.js";
 import { selectionFromDocument } from "./sidebar-drag.js";
-import { createReadPane, highlightDropPlan, originBeside, placeDecision, readerJumpPlan } from "./read-pane.js";
+import { createReadPane, highlightDropPlan, originBeside, placeDecision, placeManyPlan, readerJumpPlan } from "./read-pane.js";
 import { createEpubPane } from "./epub-pane.js";
 import { epubCardState, parseEpubSource } from "../model/epub-source.js";
 import { createVideoPane } from "./video-pane.js";
@@ -164,6 +166,8 @@ import { mountKanban } from "./kanban-view.js";
 import { mountGallery } from "./gallery-view.js";
 import { openStudyModal } from "./study-modal.js";
 import { registerBoardCommands } from "./command-sheet.js";
+import { createChuteCtl } from "./chute-view.js";
+import { chuteAtPoint, chuteSendPlan, chuteToast } from "../model/chute.js";
 import { pageRefsChanged } from "../model/attr-model.js";
 import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
 import { PROP_CHIPS_CAP } from "../model/prop-chips.js";
@@ -221,7 +225,7 @@ import { sha256Hex } from "../model/parse-hash.js";
 import { inlinePdfCards, migrationLines, pdfPageBaseTitle, pdfPageName, planPdfMigration, uniquePageTitle } from "../model/pdf-page.js";
 import { highlightAsk, highlightPart } from "../model/highlight-ask.js";
 import { openPdfPagesDialog } from "./pdf-pages-dialog.js";
-import { openPdfPrintDialog, openPosterDialog } from "./print-dialog.js";
+import { liftTextSource, loadTextSource, openPdfPrintDialog, openPosterDialog, openTextPrintDialog } from "./print-dialog.js";
 import { openLift } from "./lift-dialog.js";
 import { createHlRunner, liveAiFor } from "./hl-actions.js";
 import { openHlRulesEditor } from "./hl-actions-editor.js";
@@ -2133,6 +2137,7 @@ function buildBoardView(onFail, {
         return clearBeside(live, sz);
       },
       toast: (message) => { if (!disposed) chrome.toast.show({ message }); },
+      onPrint: (uid) => { openTextPrint(textPrintSpec(board()?.items?.get?.(uid))); },
     });
     return webReader;
   };
@@ -2270,8 +2275,31 @@ function buildBoardView(onFail, {
     onOpen: (pinUid, event) => openClipping(pinUid, event),
     onReshape: (info) => reshapeClipping(info),
     onHighlight: (info) => { void highlightFromClipping(info); },
+    onMarks: (cardUid) => onClipMarks(cardUid),
   })));
+  // Margin notes BE: a clipping repainted its highlights. An arrow end on one of them follows (measured again).
+  // The highlights it shows go to the session's derived links (setLinkMarks), once the camera is still.
+  const onClipMarks = (cardUid) => {
+    if (disposed) return;
+    if (blockCards.has(cardUid)) scheduleAnchors();
+    queueClipMarks();
+  };
+  let clipMarksDue = false;
+  let clipMarksTimer = null;
+  const pushClipMarks = () => {
+    clipMarksTimer = null;
+    if (disposed || !clippingsObj || typeof session.setLinkMarks !== "function") { clipMarksDue = false; return; }
+    if (gesturing) return; // settle() pushes it
+    clipMarksDue = false;
+    try { session.setLinkMarks(clippingsObj.markIndex()); } catch { /* links follow on the next push */ }
+  };
+  const queueClipMarks = () => {
+    clipMarksDue = true;
+    if (!clipMarksTimer) clipMarksTimer = timers.later(pushClipMarks, 120);
+  };
   itemsR = createItemRenderer({
+    // DC: the count a drop chute's pill shows (none until a chute exists).
+    chuteCount: (uid) => chuteCtl?.countOf(uid) || 0,
     clippings: {
       supports: (spec) => clippings()?.supports(spec) ?? false,
       mount: (parent, info) => clippings()?.mount(parent, info) ?? null,
@@ -2545,6 +2573,8 @@ function buildBoardView(onFail, {
       storage,
       toast: (message) => toast(message),
       onPlace: (uid) => placeEpubHighlight(uid),
+      onPrint: (spec) => { openTextPrint({ kind: "epub", ...spec }); },
+      margin: () => session.ensureMargin?.() ?? null,
       onClose: () => { if (!disposed) { try { measure(); chrome.ctx.reposition(); } catch { /* chrome */ } } },
       onHighlightsChange: ({ cardUid } = {}) => {
         if (!disposed && cardUid && board()?.items.has(cardUid)) { try { itemsR.repaintItems?.([cardUid]); } catch { /* paint */ } }
@@ -2920,6 +2950,22 @@ function buildBoardView(onFail, {
     host: readPaneHost(host, (message) => toast(message)),
     deviceOcr: sharedDeviceOcr(),
     onNote: (row) => { void openHighlightNote(row?.uid); },
+    // MN-3: the margin API, made by the reader on its first open (never at board start).
+    margin: () => session.ensureMargin?.() ?? null,
+    // MN-3: a margin note and the highlights it links to, placed beside the PDF in one write (one undo step).
+    onPlaceMany: (rows) => {
+      const items = [...(board()?.items.values() || [])];
+      const card = board()?.items.get(readPane?.cardUid?.() || "");
+      const live = card ? (rects().get(card.uid) || { x: card.x, y: card.y, w: card.w, h: card.h }) : null;
+      const list = Array.isArray(rows) ? rows : [];
+      const origin = clearBeside(live, { w: 300, h: Math.max(140, list.length * 160 - 20) });
+      const { create: made, pulse } = placeManyPlan(list, items, origin);
+      for (const uid of pulse) pulseItem(uid);
+      if (!made.length) return;
+      Promise.resolve(session.addRefCards?.(made)).then((uids) => {
+        if (!disposed && Array.isArray(uids) && uids.length) ctl.select(uids);
+      }).catch(() => {});
+    },
     onClip: (spec) => { void placeClipping(spec); },
     onPrintPages: (pdfUid, source) => { openPdfPrint(pdfUid, source); },
     onLiftPhoto: (pdfUid) => { void liftPdfPhoto(pdfUid); },
@@ -3383,6 +3429,23 @@ function buildBoardView(onFail, {
       write: (records) => context.write(records, pdfUid),
     }));
   };
+  // MN-12: a web article, an EPUB chapter or a Roam page laid out line by line for markup. Read when the dialog opens;
+  // the records go under this board.
+  const openTextPrint = (spec) => {
+    if (!spec) return null;
+    const context = printContext();
+    return showPrintDialog(() => openTextPrintDialog({
+      ...context,
+      boardUid,
+      load: () => loadTextSource(spec, { host, fetch: doc.defaultView?.fetch?.bind?.(doc.defaultView) }),
+      write: (records) => context.write(records, boardUid),
+    }));
+  };
+  const textPrintSpec = (item) => {
+    if (isWebItem(item)) return { kind: "web", cardUid: item.uid, string: item.string, content: item.content || [] };
+    if (item?.type === "card" && item.kind === "page") return { kind: "page", title: item.target?.title || item.title || "" };
+    return null;
+  };
   // ---- programmable highlights (Poster P7) ----
   // The board's colour -> action rules sit in its props (session.hlRules). The runner and the editor are the lazy piece
   // hlact: loaded the first time a highlight of a ruled colour appears or the editor opens. Nothing runs at board open,
@@ -3529,8 +3592,10 @@ function buildBoardView(onFail, {
   // ---- lift a photo back (Poster P4) ----
   // One lift at a time. Nothing is written until its Apply; closing the board or opening another lift ends the run.
   let liftRun = null;
-  // Image cards whose quick look found corner marks: their card menu offers "Lift onto board…".
+  // Image cards whose quick look found corner marks: their card menu offers "Lift onto board…". L7: so does every
+  // image card on a board that has print sheets, so the offer is still there after its toast fades or a reload.
   const liftOffers = new Map();
+  const liftSheetsHere = () => { try { return sheetsOnBoard(host, boardUid).some((r) => !r.foreign); } catch { return false; } };
   const LIFT_AUTHOR_QUERY = "[:find ?title :in $ ?uid :where [?u :user/uid ?uid] [?u :user/display-page ?p] [?p :node/title ?title]]";
   const LIFT_HASH_QUERY = "[:find ?h :in $ ?u :where [?p :block/uid ?u] [?p :pdf/content-hash ?h]]";
   const closeLift = () => {
@@ -3604,6 +3669,18 @@ function buildBoardView(onFail, {
     authorTitle: liftAuthor,
     contentHash: (pageUid) => { try { const rows = host?.q?.(LIFT_HASH_QUERY, pageUid); return typeof rows?.[0]?.[0] === "string" ? rows[0][0] : ""; } catch { return ""; } },
     refreshClips: (pdfUid) => clippings()?.refresh(pdfUid),
+    // MN-13: a printed text sheet's source as it reads now (an EPUB's book must be open in the reader); a mark to place
+    // by hand opens its block in the sidebar; notes start with what the image helper reads, when it runs.
+    textSource: (record) => {
+      const src = record?.source || {};
+      const book = src.kind === "epub" && epubPane?.epubUid?.() === src.uid ? epubPane.book?.() || null : null;
+      return liftTextSource(record, { host, fetch: doc.defaultView?.fetch?.bind?.(doc.defaultView), book });
+    },
+    jumpTo: (source, blockId) => {
+      const uid = source?.kind === "page" ? blockId : source?.kind === "web" ? source.cardUid : source?.kind === "epub" ? source.epubUid : "";
+      if (uid) host?.openInSidebar?.(uid, "block");
+    },
+    canReadHandwriting: () => imageHelperOcr().ready(),
     readHandwriting: async (blob) => {
       const text = await imageHelperOcr().readImageBlob({ blob });
       if (text === null && !disposed) toast("Turn on the image helper to read handwriting");
@@ -5103,6 +5180,9 @@ function buildBoardView(onFail, {
   const blockCards = new Set();
   let blockSig = "";
   let anchorFrame = false;
+  // Margin notes BE: the derived links that end on a mark (session.links with toBlock), and whether any is measured.
+  let markLinks = [];
+  let linkMeasured = false;
   const refreshBlockCards = () => {
     blockCards.clear();
     const b = board();
@@ -5111,6 +5191,7 @@ function buildBoardView(onFail, {
       if (e.fromBlock) blockCards.add(e.from);
       if (e.toBlock) blockCards.add(e.to);
     }
+    for (const l of markLinks) blockCards.add(l.to);
     const sig = [...blockCards].sort().join(",");
     if (sig !== blockSig) { blockSig = sig; itemsR.setLayoutWatch?.(blockCards); }
     return blockCards.size > 0;
@@ -5125,12 +5206,23 @@ function buildBoardView(onFail, {
       if (!e.fromBlock && !e.toBlock) continue;
       const m = {};
       if (e.fromBlock) { const x = itemsR.measureRow(e.from, e.fromBlock); if (x) m.from = x; }
-      if (e.toBlock) { const x = itemsR.measureRow(e.to, e.toBlock); if (x) m.to = x; }
+      if (e.toBlock) { const x = itemsR.measureRow(e.to, e.toBlock, e.toQuote || ""); if (x) m.to = x; }
       if (m.from || m.to) next.set(e.uid, m);
     }
     const changed = edgesR.setMeasures(next);
     if (changed.size) edgesR.update({ board: b, edgeUids: changed, rects: paintRects(), zoom: vp.zoom });
     markLinkedRows(b, next);
+    // Margin notes BE: derived links into a mark inside a clipping follow the mark like an edge end does. A board with
+    // no such link does nothing here (markLinks is set once per links change).
+    if (markLinks.length || linkMeasured) {
+      const linkNext = new Map();
+      for (const l of markLinks) {
+        const x = itemsR.measureRow(l.to, l.toBlock, l.toQuote || "");
+        if (x) linkNext.set(l.key, { to: x });
+      }
+      edgesR.setLinkMeasures?.(linkNext);
+      linkMeasured = linkNext.size > 0;
+    }
   };
   // RF-2: every row a block arrow ends on shows in the edge's color, with a tooltip naming the other end.
   const rowEdges = new Map(); // `${card}|${row}` → [edge uids], kept for hover in both directions
@@ -5173,7 +5265,8 @@ function buildBoardView(onFail, {
     const e = board()?.edges.get(edgeUid);
     if (!e) return;
     if (e.fromBlock) itemsR.setRowHot(e.from, e.fromBlock, on);
-    if (e.toBlock) itemsR.setRowHot(e.to, e.toBlock, on);
+    if (e.toBlock && e.toQuote) itemsR.setSpanState?.(e.to, e.toBlock, e.toQuote, "hot", on);
+    else if (e.toBlock) itemsR.setRowHot(e.to, e.toBlock, on);
     paintKidsDots(e, "hot", on);
   };
   // UX4 C1: an arrow to a child of a folded card puts a dot in its colour on that card's Children badge while the arrow
@@ -5198,7 +5291,7 @@ function buildBoardView(onFail, {
     const e = selection.edge ? board()?.edges.get(selection.edge) : null;
     const ends = [];
     if (e?.fromBlock) ends.push({ card: e.from, row: e.fromBlock });
-    if (e?.toBlock) ends.push({ card: e.to, row: e.toBlock });
+    if (e?.toBlock && !e.toQuote) ends.push({ card: e.to, row: e.toBlock });
     itemsR.setRowsSelected?.(ends);
     if (e && ends.length) { selectedChildEdge = { from: e.from, to: e.to, fromBlock: e.fromBlock, toBlock: e.toBlock, color: e.color }; paintKidsDots(e, "sel", true); }
   };
@@ -5212,15 +5305,19 @@ function buildBoardView(onFail, {
   };
   let regionOn = [];
   const syncRegionMarks = () => {
-    for (const prev of regionOn) itemsR.setRegionOn?.(prev.card, prev.uid, false);
+    for (const prev of regionOn) {
+      if (prev.quote) itemsR.setSpanState?.(prev.card, prev.uid, prev.quote, "on", false);
+      else itemsR.setRegionOn?.(prev.card, prev.uid, false);
+    }
     regionOn = [];
-    const add = (card, uid) => {
+    const add = (card, uid, quote = "") => {
       if (!card || !uid) return;
-      itemsR.setRegionOn?.(card, uid, true);
-      regionOn.push({ card, uid });
+      if (quote) itemsR.setSpanState?.(card, uid, quote, "on", true);
+      else itemsR.setRegionOn?.(card, uid, true);
+      regionOn.push({ card, uid, quote });
     };
     const e = selection.edge ? board()?.edges.get(selection.edge) : null;
-    if (e) { add(e.from, e.fromBlock); add(e.to, e.toBlock); }
+    if (e) { add(e.from, e.fromBlock); add(e.to, e.toBlock, e.toQuote || ""); }
     if (selection.region) add(selection.region.card, selection.region.uid);
   };
   listen(root, "pointerover", (event) => {
@@ -6572,6 +6669,7 @@ function buildBoardView(onFail, {
     refreshThumbnails();
     pdfFlip?.settle?.();
     clippingsObj?.sharpen();
+    if (clipMarksDue && !clipMarksTimer) pushClipMarks();
     scheduleSharpCovers();
     considerCoverWarm();
     releaseZoomLayerSoon();
@@ -7492,7 +7590,7 @@ function buildBoardView(onFail, {
         zoom: vp.zoom,
         text: edge.label || "",
         relations: readCompassRelations(win),
-        onCommit: (next) => { void session.commitWhy?.(uid, { label: next, why: board()?.edges.get(uid)?.why || "" }); },
+        onCommit: (next) => session.commitWhy?.(uid, { label: next, why: board()?.edges.get(uid)?.why || "" }),
         onDeleteEmpty: () => {
           if (selection.edge === uid) ctl.deleteSelection(false);
           else void session.deleteEdges?.([uid]);
@@ -8611,7 +8709,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && liftOffers.has(item.uid), isHighlight: item?.kind === "highlight", hlRun: hlRulesNow().length > 0 && isHlCard(item), clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && (liftOffers.has(item.uid) || liftSheetsHere()), isHighlight: item?.kind === "highlight", hlRun: hlRulesNow().length > 0 && isHlCard(item), clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), printText: Boolean(textPrintSpec(item)), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8635,7 +8733,7 @@ function buildBoardView(onFail, {
           ...(item?.look === "lane" ? { lane: { bound: item.laneAttr || null, fields: session.laneFieldsFor?.(item.uid) ?? laneFields(tableRows(b)), fresh: item.laneAttr ? (session.laneNewValues?.(item.uid) ?? []) : [] } } : {}),
         };
       }
-      case "text": return { item, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+      case "text": return { item, chute: item?.chute || null, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       case "edge": { const e = uid ? b?.edges.get(uid) : null; return { item: e, dir: e?.dir, route: e?.route, dash: e?.dash, blockEnd: Boolean(e?.fromBlock || e?.toBlock) }; }
       case "multi": {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);
@@ -9383,6 +9481,7 @@ function buildBoardView(onFail, {
       case "hl-actions": openHlEditor(); break;
       case "hl-run": void runHlOnSelection(selection.items.length > 1 ? selection.items.slice() : [item?.uid].filter(Boolean)); break;
       case "print-pdf": if (item?.kind === "pdf") openPdfPrint(pdfBlockUid(item), pdfSourceOfItem(item)); break;
+      case "print-text": openTextPrint(textPrintSpec(item)); break;
       case "web-read": if (isWebItem(item)) {
         if (readPane?.isOpen?.()) readPane.close?.({ notify: true });
         if (epubPane?.isOpen?.()) epubPane.close?.();
@@ -9790,6 +9889,12 @@ function buildBoardView(onFail, {
       case "same-size": if (uids.length) void session.sameSize?.(uids, uids[uids.length - 1], arg); break;
       case "wrap-section": if (uids.length) void session.wrapInSection?.(uids); break;
       case "wrap-board": wrapBoardSel(uids); break;
+      case "make-chute": {
+        if (!item || item.type !== "section") break;
+        makeChute(item.uid, world);
+        break;
+      }
+      case "chute-jump": if (item?.chute) chutes().jump(item.uid); break;
       case "section-to-board": {
         // R6: a sub-board named after the section takes its place and its cards move in (session.sectionToBoard).
         if (!item || item.type !== "section") break;
@@ -10089,7 +10194,16 @@ function buildBoardView(onFail, {
     const r = rects().get(cardUid);
     if (!r || !face) return;
     const size = reshapedCardSize(r, face, spec.frac, frac);
-    void Promise.resolve(session.reshapeClipping?.({ cardUid, pinUid, frac, w: size.w, h: size.h })).then(() => readPane?.refreshClips?.());
+    // LIVE-B: the new rectangle is in the pin block outside the board; the card's sync ran on the size change before
+    // that write landed, so the face kept the old frame (and an arrow end kept a mark cut out). Remount it now.
+    void Promise.resolve(session.reshapeClipping?.({ cardUid, pinUid, frac, w: size.w, h: size.h })).then(() => {
+      if (disposed) return;
+      // The shell re-reads the pin (the card's clipping spec) before the face is rebuilt from it.
+      itemsR.repaintItems?.([cardUid]);
+      itemsR.expireContent?.([cardUid]);
+      scheduleContent();
+      readPane?.refreshClips?.();
+    });
   };
   // Poster P2: text selected on a clipping is highlighted by Roam's writer in the reader, so it opens there.
   const highlightFromClipping = async ({ spec, bbox, text, pageSize } = {}) => {
@@ -10369,6 +10483,14 @@ function buildBoardView(onFail, {
         Promise.resolve(session.pinLinks?.(links)).then((made) => {
           if (disposed || !Array.isArray(made)) return;
           toast(made.length ? `Pinned ${made.length} ref arrow${made.length === 1 ? "" : "s"}${links.length > made.length ? `. ${links.length - made.length} left: pin again` : ""}` : "Those arrows are already connections", made.length > 0);
+        }).catch(() => {});
+      },
+      removeGraphLink: () => {
+        const link = (session.links || []).find((l) => l.key === selection.link);
+        if (!link || link.kind !== "attr") return;
+        Promise.resolve(session.removeGraphLink?.(link)).then((res) => {
+          if (disposed) return;
+          toast(res?.ok ? "Link removed from the graph" : "That link is not in the graph", Boolean(res?.ok));
         }).catch(() => {});
       },
       pinLink: () => {
@@ -12780,6 +12902,8 @@ function buildBoardView(onFail, {
   let enteringEdit = 0;
   let makingChildFor = null;
   const enterEdit = async (uid, opts) => {
+    // DC: a drop chute's string is its target's reference, not text to edit.
+    if (board()?.items.get(uid)?.chute) return false;
     // S1-b: a mind map has no card editor; editing it edits its root node.
     if (board()?.items.get(uid)?.mind) {
       ctl.select([uid]);
@@ -13240,6 +13364,8 @@ function buildBoardView(onFail, {
     onHover: (uid) => {
       itemsR.setHover(uid);
       const kind = ctl.gestureKind?.();
+      // DC: hovering a chute draws its dashed line to the section. A board without one builds nothing here.
+      if (kind !== "move" && (chuteCtl || hasChutes())) chutes().hover(typeof uid === "string" && board()?.items.get(uid)?.chute?.ok ? uid : null);
       // A card drag's hover is a board or day target; its unfold comes through dropReveal.
       if (kind !== "move") itemsR.dropRevealOn?.(kind === "connect" || kind === "edge-end" ? uid : null);
       pdfHoverUid = typeof uid === "string" ? uid : "";
@@ -13249,6 +13375,8 @@ function buildBoardView(onFail, {
       const wasWheelZoom = zoomGesture;
       gesturing = Boolean(on);
       zoomGesture = gesturing && Boolean(info?.wheelZoom);
+      // BFB-2: a drag reads each card block's spans once; pointer up, Escape and cancel all end here.
+      if (gesturing) itemsR.beginSpanDrag?.(); else itemsR.endSpanDrag?.();
       itemsR.setPeekBlocked?.(gesturing);
       guardSelection(gesturing && Boolean(ctl.gestureKind?.()));
       if (!gesturing) {
@@ -13527,6 +13655,11 @@ function buildBoardView(onFail, {
     createMindMapAt: (p) => { typeAhead.arm(); return Promise.resolve(session.createMindMapAt?.({ point: p.point })).then((uid) => { if (uid) freshItems.add(uid); else typeAhead.cancel(); return uid; }); },
     createSection: (p) => session.createSection?.({ rect: p.rect, ...(pendingFor("section")?.color ? { color: pendingFor("section").color } : {}) }),
     createBoard: (p) => Promise.resolve(session.createBoard?.({ rect: p.rect })).then((uid) => { if (uid && !disposed) renameNewBoard(uid); return uid; }),
+    // DC: drop chutes. Only called on a board that has one.
+    chuteAt: (world, client, exclude) => (hasChutes() ? chuteAtPoint(board(), rects(), world, exclude) || chutes().dockAt(client, exclude || null) : null),
+    chuteDragOver: (uid) => { if (uid || chuteCtl) chutes().dragOver(uid); },
+    chuteClick: (uid, { remove = false } = {}) => chuteClick(uid, remove),
+    sendToChute: (chuteUid, uids) => sendToChute(chuteUid, uids),
     moveIntoBoard: async (uids, boardUid, dx = 0, dy = 0) => {
       const fly = startFlyInto(uids, boardUid);
       const res = await session.moveIntoBoard?.(uids, boardUid);
@@ -13570,7 +13703,7 @@ function buildBoardView(onFail, {
         onSave: ({ caption }) => { void session.setRegionCaption?.(region, caption); },
       });
     },
-    addEdge: (spec) => Promise.resolve(session.addEdge?.(spec)).then((uid) => {
+    addEdge: (spec) => Promise.resolve(session.addEdge?.(graphLinkSpec(spec))).then((uid) => {
       if (uid && setting("why-prompt", false) === true) openWhy(uid, "why");
       return uid;
     }),
@@ -13696,15 +13829,54 @@ function buildBoardView(onFail, {
   // BA-2: highlight the page-card row (or title header) under the pointer while an arrow end is dragged.
   let targetEl = null;
   let targetCls = "";
+  let targetMarks = [];
+  let targetSpan = null;
   const clearBlockTarget = () => {
+    if (targetSpan) {
+      itemsR.setSpanState?.(targetSpan.uid, targetSpan.block, targetSpan.quote, "target", false);
+      targetSpan = null;
+    }
+    if (targetMarks.length) {
+      for (const node of targetMarks) node.classList.remove("pxd-clip__mark--target");
+      targetMarks = [];
+    }
     if (!targetEl) return;
     targetEl.classList.remove(targetCls);
     targetEl = null;
   };
+  // Margin notes BE: the highlight under a client point inside a live clipping, by geometry (marks take no pointer).
+  // Margin notes BE (D3): an arrow drawn to a highlight (a highlight card, or a mark inside a clipping) also writes the
+  // graph link. The session checks the rest (the source card's target is a block, the label).
+  const graphLinkSpec = (spec) => {
+    if (!spec || spec.graphLink !== undefined) return spec;
+    const toItem = board()?.items.get(spec.to);
+    // Margin notes BE-4: an arrow that ends on words of a block writes the span link.
+    if (spec.toQuote) return spanWantsGraphLink(spec, toItem) ? { ...spec, graphLink: true } : spec;
+    const marks = spec.toBlock ? clippingsObj?.markIndex?.() : null;
+    return wantsGraphLink(spec, toItem, marks) ? { ...spec, graphLink: true } : spec;
+  };
+  const clipMarkUnder = (node, client) => {
+    if (!clippingsObj || !client) return "";
+    const face = node?.closest?.(".pxd-clip");
+    if (!face) return "";
+    try { return clippingsObj.markAt(face, client.x, client.y) || ""; } catch { return ""; }
+  };
   // PXD-5 rowsOnly: a held card takes a child row only (no page title, table cell, region or pin). `exclude` holds the
   // dragged cards, which sit under the pointer above the target.
-  const blockTargetAt = (pt, { rowsOnly = false, exclude = null } = {}) => {
+  // BFB-2: the span target of the last move is held over this one. When the pointer is still on the same highlight
+  // node it is kept as it is (no span read, no outline rebuilt); a span of the same words keeps its outline; anything
+  // else takes it off.
+  const blockTargetAt = (pt, opts) => {
+    const held = targetSpan;
+    targetSpan = null;
     clearBlockTarget();
+    let out = null;
+    try { out = blockTargetScan(pt, opts, held); } finally {
+      if (held && (!targetSpan || targetSpan.key !== held.key)) itemsR.setSpanState?.(held.uid, held.block, held.quote, "target", false);
+    }
+    return out;
+  };
+  const blockTargetScan = (pt, { rowsOnly = false, exclude = null } = {}, held = null) => {
     if (!pt || typeof doc.elementsFromPoint !== "function") return null;
     if (rowsOnly && notedSpeedFlags().cardRowDrop === false) return null;
     for (const node of doc.elementsFromPoint(pt.x, pt.y) || []) {
@@ -13737,6 +13909,29 @@ function buildBoardView(onFail, {
         targetCls = "pxd-region-hit--hot";
         targetEl.classList.add(targetCls);
         return { uid, row: region || pin, header: false, region: Boolean(region) };
+      }
+      const clipHl = clipMarkUnder(node, pt);
+      if (clipHl) {
+        targetMarks = itemsR.clipMarksOf?.(uid, clipHl) || [];
+        for (const m of targetMarks) m.classList.add("pxd-clip__mark--target");
+        return { uid, row: clipHl, header: false, mark: true };
+      }
+      // Margin notes BE-4: ^^highlighted words^^ in the card's text (or a child row's) are an end of their own. A card
+      // whose rendered spans do not match its string offers none (spanAt says null) and the card stays the end.
+      const hl = !rowsOnly && node.closest?.(".rm-highlight");
+      if (hl) {
+        if (held && held.el === hl && held.uid === uid) {
+          targetSpan = held;
+          return { ...held.out };
+        }
+        const span = itemsR.spanAt?.(uid, pt, hl) || null;
+        if (span) {
+          const key = `${uid}|${span.block}|${quoteKey(span.quote)}`;
+          const out = { uid, row: span.block, header: false, span: true, quote: span.quote, spanRow: span.row || "" };
+          targetSpan = { uid, block: span.block, quote: span.quote, key, el: hl, out };
+          if (!held || held.key !== key) itemsR.setSpanState?.(uid, span.block, span.quote, "target", true);
+          return { ...out };
+        }
       }
       if (!card.classList.contains("pxd-item--page")) {
         // v3.50: a card zoomed in on a child takes the arrow end on that child (or on a grandchild row under the
@@ -13998,7 +14193,7 @@ function buildBoardView(onFail, {
   });
 
   // ------------------------------------------------------------ DOM events → controller
-  const targetOf = (t) => {
+  const targetOf = (t, event = null) => {
     if (!t || typeof t.closest !== "function") return { kind: "empty" };
     if (t.closest(".pxd-chrome") || inReaderText(t)) return { kind: "chrome" };
     const out = t.closest(".pxd-out");
@@ -14053,6 +14248,8 @@ function buildBoardView(onFail, {
     if (item?.classList?.contains("pxd-item--mind") && !t.closest("[data-mind-node], [data-mind-open], .pxd-item__header")) return { kind: "empty" };
     if (item) {
       const hit = { kind: "item", uid: item.dataset?.uid || item.getAttribute?.("data-uid"), part: t.closest(".pxd-item__header") ? "header" : "body" };
+      // DC: a broken chute's remove button.
+      if (t.closest(".pxd-chute__remove")) { hit.part = "chute-remove"; return hit; }
       const regionMark = t.closest("[data-pxd-region]");
       if (regionMark && item.contains(regionMark)) {
         hit.row = regionMark.getAttribute?.("data-pxd-region") || "";
@@ -14063,6 +14260,15 @@ function buildBoardView(onFail, {
       if (pinMark && item.contains(pinMark)) {
         hit.row = pinMark.getAttribute?.("data-pxd-pin") || "";
         return hit;
+      }
+      // Margin notes BE: a highlight inside a live clipping starts an arrow (Connect, or Option-drag).
+      if (event && (event.altKey || ctl.getTool() === "connect")) {
+        const hl = clipMarkUnder(t, { x: event.clientX, y: event.clientY });
+        if (hl) {
+          hit.row = hl;
+          hit.mark = true;
+          return hit;
+        }
       }
       // PG-3: the page-card row under the pointer (not for a link, checkbox or image inside it).
       const native = nativeClickKind(t);
@@ -14159,7 +14365,7 @@ function buildBoardView(onFail, {
   const normalize = (event, type = event.type) => {
     const screen = { x: (event.clientX || 0) - rootRect.left, y: (event.clientY || 0) - rootRect.top };
     const world = screenToWorld(vp, screen);
-    let target = targetOf(event.target);
+    let target = targetOf(event.target, event);
     if (target.kind === "empty" && overviewCanvasOn() && (type === "pointerdown" || type === "dblclick" || type === "contextmenu")) {
       // C2: a press on a canvas card is still empty space (a drag pans) and carries the card for the click.
       const hit = hitTest(board(), world, rects());
@@ -14528,7 +14734,7 @@ function buildBoardView(onFail, {
         const card = node?.closest?.(".pxd-item");
         if (!card || !isTableCard(card)) return null;
         return cellUidOf(node, { pullTree: host?.pullTree });
-      });
+      }) || clipMarkUnder(event.target, { x: event.clientX, y: event.clientY });
       if (endUid) {
         event.__pxdGrab = true;
         onBoardPointerDown(event);
@@ -14850,7 +15056,9 @@ function buildBoardView(onFail, {
     // Roam's own menu for a ref / tag already handled this (its React root ran first); links and images keep the browser's.
     if (event.defaultPrevented) return;
     const native = event.target?.closest?.(NATIVE_MENU_TARGETS);
-    if (native && native.closest?.(".pxd-item__body")) return;
+    // An image card's picture fills the card: there it is the card, so its menu (Lift onto board…) can be reached.
+    const picture = native?.tagName === "IMG" && board()?.items?.get?.(native.closest?.("[data-uid]")?.getAttribute?.("data-uid"))?.kind === "image";
+    if (native && native.closest?.(".pxd-item__body") && !picture) return;
     lastMenuRowUid = event.target?.closest?.("[data-pxd-row]")?.getAttribute?.("data-pxd-row") || null;
     measure();
     const handled = ctl.handle(normalize(event, "contextmenu"));
@@ -16071,7 +16279,12 @@ function buildBoardView(onFail, {
     }
     if (floatOwnsKeys(root, event.target, doc.activeElement)) return;
     // HEP-13: keys typed in the EPUB reader are the reader's; Escape there closes its bar, then the reader.
+    // MFA-1: a margin note (Roam's editor, the kit's buttons), the label editor, pick mode's bar and the pane's own
+    // fields take their keys first: Escape there ends the edit or the pick, and the pane's bubble listener does the rest.
     if (event.target?.closest?.(".pxd-epub")) {
+      if (epubPane?.inMargin?.(event.target) || isTextEntryTarget(event.target)) return;
+      // Pick mode's own window listener (registered after this one) cancels the pick wherever focus is in the pane.
+      if (epubPane?.margin?.column?.()?.pick?.active) return;
       if (event.key === "Escape" && epubPane?.isOpen?.()) {
         event.preventDefault();
         event.stopPropagation();
@@ -16135,7 +16348,11 @@ function buildBoardView(onFail, {
       if (action === "native") return true;
       return false;
     };
-    if (event.target?.closest?.(".pxd-read") || event.target?.closest?.(".pxd-ask")) return;
+    // LIVE-M: Cmd+Z on a reader button (the strip marker Escape leaves focus on) is the board's undo: the reader has
+    // none of its own. Live, four presses there changed nothing. A text field in the reader keeps Cmd+Z.
+    const readerUndo = Boolean(event.target?.closest?.(".pxd-read")) && (event.metaKey || event.ctrlKey) && !event.altKey
+      && String(event.key).toLowerCase() === "z" && !isTextEntryTarget(event.target);
+    if ((event.target?.closest?.(".pxd-read") && !readerUndo) || event.target?.closest?.(".pxd-ask")) return;
     // The arrow label lives on document.body. It is outside the board, but it is not a Roam edit.
     // Delete and Backspace in the empty label delete the arrow. A Caret .cs-sel wrapper still counts.
     const inWhy = Boolean(event.target?.closest?.(".pxd-why") || doc.activeElement?.closest?.(".pxd-why"));
@@ -16609,9 +16826,13 @@ function buildBoardView(onFail, {
     ctl.handle({ type: "keyup", key: event.key, code: event.code });
   };
   // A typed edit anywhere else in Roam lands on Roam's undo stack: the grouped undo log no longer maps onto it.
-  // A floating surface's own field (the finder's search) is not a Roam edit.
+  // A floating surface's own field (the finder's search) is not a Roam edit; Roam's block editor in a reader's margin
+  // note is, though the reader is a floating surface: without this, one Cmd+Z after typing a note walked Roam's stack
+  // one entry out of step (the text and the note went, the highlight stayed).
   listen(doc, "input", (event) => {
-    if (!root.contains?.(event.target) && !inFloat(event.target)) host?.invalidateUndo?.();
+    const t = event.target;
+    const noteEdit = String(t?.id || "").startsWith("block-input-") && Boolean(webReader?.inMargin?.(t) || epubPane?.inMargin?.(t) || readPane?.inMargin?.(t));
+    if (noteEdit || (!root.contains?.(t) && !inFloat(t))) host?.invalidateUndo?.();
   }, true);
   // Capture phase: Roam's document-level shortcuts (Delete/Backspace on block selection, etc.) stop propagation
   // before a bubble listener on window. onKeyDown returns early for any text input outside the board.
@@ -16760,9 +16981,19 @@ function buildBoardView(onFail, {
     if (galleryMode) galleryCtl.refresh();
     if (laterCtl.isOpen()) laterCtl.refresh();
     panel.refreshViews?.();
+    syncChuteDock();
   }));
   if (notedSpeedFlags().searchHay !== false) armHay();
-  subs.push(session.on("links", () => { if (disposed || suspended) return; dirty.links = true; schedule(); }));
+  markLinks = (session.links || []).filter((l) => l.toBlock);
+  subs.push(session.on("links", () => {
+    if (disposed) return;
+    const had = markLinks.length;
+    markLinks = (session.links || []).filter((l) => l.toBlock);
+    if (suspended) return;
+    dirty.links = true;
+    schedule();
+    if (markLinks.length || had) scheduleAnchors();
+  }));
   subs.push(session.on("sync", (state) => { if (disposed || suspended) return; chrome.toolbar.setSync(state); }));
   subs.push(session.on("toast", (t) => { if (disposed || suspended) return; chrome.toast.show(t); }));
   // PXD-5: a ref is about to land under this row. A block card reads its rows from outside the board, so it watches it.
@@ -16846,7 +17077,15 @@ function buildBoardView(onFail, {
   };
   const bindBoardCommands = () => {
     offBoardCommands();
-    offBoardCommands = registerBoardCommands(root, [["Study this board", () => openStudy()]]);
+    offBoardCommands = registerBoardCommands(root, [
+      ["Study this board", () => openStudy()],
+      // DC: the selected section gets a chute in the middle of the view.
+      ["Make a drop chute for the selected section", () => {
+        const one = selection.items.length === 1 ? board()?.items.get(selection.items[0]) : null;
+        if (one?.type !== "section") { toast("Select one section first"); return; }
+        makeChute(one.uid, viewCenterWorld());
+      }],
+    ]);
   };
   bindBoardCommands();
   onFail.push(() => { offBoardCommands(); offBoardCommands = () => {}; });
@@ -17255,6 +17494,87 @@ function buildBoardView(onFail, {
     if (edgeRest && !edgesHeld) schedule();
   };
   let edgeSlicing = false;
+
+  // ------------------------------------------------------------ drop chutes (DC)
+  // Built on first use, on a board that has a chute: a board without one does no chute work.
+  let chuteCtl = null;
+  const chutes = () => {
+    if (!chuteCtl && !disposed) {
+      chuteCtl = createChuteCtl({
+        doc,
+        win,
+        root,
+        overlaySvg,
+        board,
+        rects,
+        shellOf: (u) => itemsR.shellOf?.(u) || null,
+        getViewport: () => ({ x: vp.x, y: vp.y, zoom: vp.zoom }),
+        setViewport: (next) => animateViewport(next),
+        showTarget: (uid) => { itemsR.ensureShell?.(uid); const r = rects().get(uid); if (r) fitTo(r, { maxZoom: 1 }); timers.later(() => { if (!disposed) pulseItem(uid); }, 0); },
+        onSend: (uid, uids) => sendToChute(uid, uids),
+        later: (fn, ms) => timers.later(fn, ms),
+      });
+    }
+    return chuteCtl;
+  };
+  const hasChutes = () => Boolean(board()?.chutes?.length);
+  // The tool dock's chute strip: built when the board has a chute, removed when it has none. No chute, no work.
+  function syncChuteDock() {
+    if (disposed) return;
+    const list = board()?.chutes;
+    if (list?.length) chutes().syncDock(list);
+    else if (chuteCtl) chuteCtl.syncDock([]);
+  }
+  syncChuteDock();
+  // Hover at rest: the pill's dashed line to its section. Element enter/leave only; a board without chutes returns at once.
+  const chuteShellAt = (t) => t?.closest?.(".pxd-item--chute") || null;
+  listen(root, "pointerover", (event) => {
+    if (event.buttons || !(chuteCtl || hasChutes())) return;
+    const shell = chuteShellAt(event.target);
+    const uid = shell?.getAttribute?.("data-uid");
+    if (uid && board()?.items.get(uid)?.chute?.ok) chutes().hover(uid);
+  });
+  listen(root, "pointerout", (event) => {
+    if (!chuteCtl) return;
+    const shell = chuteShellAt(event.target);
+    if (shell && !shell.contains?.(event.relatedTarget)) chuteCtl.hover(null);
+  });
+  // A new pill at `point`, selected. One write, one undo step.
+  const makeChute = (targetUid, point) => {
+    if (isBoardLocked(board())) { toast(LOCKED_TOAST); return; }
+    Promise.resolve(session.createChute?.({ target: targetUid, point })).then((uid) => { if (uid && !disposed) ctl.select([uid]); }).catch(() => {});
+  };
+  // A drop on a chute: the cards go into its section at free spots (or into its nested board) in one undo step.
+  const sendToChute = (chuteUid, uids) => {
+    const b = board();
+    if (!b || disposed) return null;
+    const plan = chuteSendPlan(b, rects(), uids, chuteUid, { locked: (item) => isItemLocked(item, b) });
+    if (!plan.ok) { toast(chuteToast(plan)); return null; }
+    const n = plan.send.length;
+    if (plan.kind === "board") {
+      return Promise.resolve(session.moveIntoBoard?.(plan.send, plan.target)).then((res) => {
+        if (!res || disposed) return;
+        chutes().noteSent(chuteUid, n);
+        pulseItem(plan.target);
+        chrome.toast.show({ message: chuteToast(plan, n), action: { label: "Undo", run: () => res.undo() } });
+      }).catch(() => {});
+    }
+    return Promise.resolve(session.commitMove?.(plan.send, 0, 0, { into: plan.target, at: plan.at })).then(() => {
+      if (disposed) return;
+      chutes().noteSent(chuteUid, n);
+      toast(chuteToast(plan, n), true);
+    }).catch(() => {});
+  };
+
+  // A click on a pill (not a drag): go to its section, with a short Back. A broken one offers removal.
+  const chuteClick = (uid, remove) => {
+    const item = board()?.items.get(uid);
+    if (!item?.chute || disposed) return;
+    const drop = () => { if (!isBoardLocked(board())) actions.deleteItems([uid]); else toast(LOCKED_TOAST); };
+    if (remove) { drop(); return; }
+    if (item.chute.ok) { chutes().jump(uid); return; }
+    chrome.toast.show({ message: chuteToast({ ok: false, reason: "broken" }), action: { label: "Remove", run: drop } });
+  };
 
   // ------------------------------------------------------------ deep link
   const pulseItem = (uid) => {
@@ -18280,6 +18600,8 @@ function buildBoardView(onFail, {
       disposing = true;
       try { inkLayer?.dispose(); } catch { /* gone */ }
       inkLayer = null;
+      try { chuteCtl?.dispose(); } catch { /* gone */ }
+      chuteCtl = null;
       disposed = true;
       imgDetailsEpoch += 1;
       try { imgDetailsWake?.(); } catch { /* gone */ }

@@ -5,27 +5,25 @@
 
 import { markFloat } from "./float-surface.js";
 import { CARD_MIME } from "../model/drop.js";
-import { HIGHLIGHTS_HEADER, READABLE_HEADER, applyWebOps, boundParagraphs, parseWebCardSource, planReadableWrite, planWebHighlight, readWebCardChildren } from "../model/web-card.js";
+import { HIGHLIGHTS_HEADER, READABLE_HEADER, READABLE_STEP, applyWebOps, boundParagraphs, displayText, isHeading, locateWebQuote, parseWebCardSource, planReadableWrite, planWebHighlight, readWebCardChildren, shownWords, webHighlightRecord } from "../model/web-card.js";
 import { fetchReadable } from "../host/web-fetch.js";
+import { EPUB_COLORS } from "../model/epub-source.js";
+import { KIND_LABEL, highlightAtPoint, layerRuns, layoutSignal, paintEdges, paintRuns, rectsOfHighlight, textOffset, watchSize } from "./mark-layout.js";
+import { MARGIN_PANE_EXTRA, createTextMargin } from "./text-margin.js";
 
 const PANE_W = 380;
-const TREE_LIMIT = 400;
-const HEADING = /^\*\*(.+)\*\*$/;
+const TREE_LIMIT = 800; // the readable rows, the highlights and their notes
+const FLASH_MS = 1600;
 
-const squash = (text) => String(text ?? "").replace(/\u200b/g, "").replace(/[“”]/g, "\"").replace(/\s+/g, " ").trim();
+const squash = shownWords;
 
-// Where each highlight's words sit in the paragraphs: [{ para, start, end, uid }], first match only, case ignored.
+// Where each highlight's words sit in the paragraphs: [{ para, start, end, uid }], one row per paragraph the quote
+// covers. Its stored position wins, then the nearest match, then (old rows) the first one; case ignored.
 export function markRanges(paragraphs, highlights) {
   const out = [];
-  const texts = (paragraphs || []).map((p) => squash(typeof p === "string" ? p : p?.text).toLowerCase());
   for (const hl of highlights || []) {
-    const quote = squash(hl?.quote).toLowerCase();
-    if (!quote) continue;
-    for (let i = 0; i < texts.length; i += 1) {
-      const at = texts[i].indexOf(quote);
-      if (at < 0) continue;
-      out.push({ para: i, start: at, end: at + quote.length, uid: hl.uid || "" });
-      break;
+    for (const r of locateWebQuote(paragraphs, hl?.quote, hl?.position || null)) {
+      out.push({ ...r, uid: hl.uid || "", ...(hl.color ? { color: hl.color } : {}), ...(hl.mark ? { mark: hl.mark } : {}) });
     }
   }
   return out;
@@ -43,13 +41,20 @@ export function createWebReader({
   fetchPage = fetchReadable,
   selection = null,
   win = null,
+  onPrint = null,
+  margin = null,
 } = {}) {
   const view = win || doc?.defaultView || globalThis;
   let pane = null;
   let state = null; // { uid, source, info, phase, reason }
   let offs = [];
   let bar = null;
-  let pending = null; // { text } of the selection the bar acts on
+  let pending = null; // { text, at } of the selection the bar acts on
+  let color = "yellow"; // the swatch chosen last
+  let shown = READABLE_STEP; // article rows on screen, for the card in state
+  let paintedUid = "";
+  let flashTimer = 0;
+  let offSize = () => {};
   let abort = null;
   let disposed = false;
   const placed = new Map(); // card uid -> highlight cards added this session (stacks them)
@@ -114,12 +119,22 @@ export function createWebReader({
     }
     return next;
   };
+  // Each highlight row's place (and later its look) sits in that block's props.
+  const withRecords = (info) => ({
+    ...info,
+    highlights: info.highlights.map((h) => {
+      if (h.position !== undefined) return h;
+      let bag = null;
+      try { bag = host?.blockProps?.(h.uid) || null; } catch { bag = null; }
+      return { ...h, ...webHighlightRecord(bag?.props) };
+    }),
+  });
   const loadInfo = async (uid) => {
     let tree = null;
     try { tree = host?.pullTree?.(uid, 3, TREE_LIMIT); } catch { tree = null; }
     if (tree && typeof tree.then === "function") { try { tree = await tree; } catch { tree = null; } }
     const kids = kidsOf(tree) || itemOf(uid)?.content || [];
-    return applyPending(uid, readWebCardChildren(kids));
+    return withRecords(applyPending(uid, readWebCardChildren(kids)));
   };
 
   const closeBar = () => {
@@ -128,30 +143,98 @@ export function createWebReader({
     pending = null;
   };
 
+  const pointIn = (body, node, off) => {
+    const el = node?.nodeType === 3 ? node.parentElement : node;
+    const block = el?.closest?.("[data-para]");
+    if (!block || !body.contains(block)) return null;
+    const offset = textOffset(block, node, off);
+    return offset == null ? null : { para: Number(block.getAttribute("data-para")), offset };
+  };
+
+  const elementOf = (node) => (node?.nodeType === 1 ? node : node?.parentElement || null);
+  // Margin content in the text column: an inline note's wrap (its tag, its body, its chips) or a lone tag.
+  const inMargin = (node) => {
+    const el = elementOf(node);
+    return Boolean(el?.closest?.(".mgn-root") || el?.closest?.(".pxd-mgn-tag"));
+  };
+  const crossesMargin = (body, range) => {
+    for (const m of body.querySelectorAll?.(".mgn-root") || []) {
+      try { if (range.intersectsNode?.(m)) return true; } catch { /* a range that is gone */ }
+    }
+    return false;
+  };
+  // MFA-3: the article's own words between two points ({ para, offset } in the shown paragraphs), joined as
+  // locateWebQuote joins paragraphs. Inline notes sit between paragraphs, so none of their words get in.
+  const articleText = (from, to) => {
+    const paras = state?.info?.paragraphs;
+    if (!from || !to || !Array.isArray(paras)) return null;
+    let a = from;
+    let b = to;
+    if (b.para < a.para || (b.para === a.para && b.offset < a.offset)) [a, b] = [b, a];
+    const parts = [];
+    for (let i = a.para; i <= b.para && i < paras.length; i += 1) {
+      const words = displayText(paras[i]);
+      parts.push(words.slice(i === a.para ? a.offset : 0, i === b.para ? b.offset : words.length));
+    }
+    return parts.join(" ");
+  };
+
   const readSelection = () => {
     if (typeof selection === "function") return selection();
     const sel = view?.getSelection?.();
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-    const text = squash(sel.toString());
-    const node = sel.anchorNode?.nodeType === 1 ? sel.anchorNode : sel.anchorNode?.parentElement;
+    const node = elementOf(sel.anchorNode);
     const body = pane?.querySelector(".pxd-web-pane__text");
-    if (!text || !body || !node || !body.contains(node)) return null;
+    if (!body || !node || !body.contains(node)) return null;
+    // Words selected in a margin note are the note's, not the article's: a selection that starts or ends in one is
+    // not a highlight.
+    if (inMargin(sel.anchorNode) || inMargin(sel.focusNode)) return null;
     let rect = null;
-    try { rect = sel.getRangeAt(0).getBoundingClientRect(); } catch { rect = null; }
-    return { text, rect };
+    let at = null;
+    let end = null;
+    let range = null;
+    try {
+      range = sel.getRangeAt(0);
+      rect = range.getBoundingClientRect?.() || null;
+      at = pointIn(body, range.startContainer, range.startOffset);
+      end = pointIn(body, range.endContainer, range.endOffset);
+    } catch { /* a range that is gone */ }
+    if (range && (inMargin(range.startContainer) || inMargin(range.endContainer))) return null;
+    let raw = articleText(at, end);
+    if (raw == null) {
+      // An end outside the paragraphs: the selection's own text, unless it runs over a note.
+      if (range && crossesMargin(body, range)) return null;
+      raw = sel.toString();
+    }
+    const text = squash(raw);
+    if (!text) return null;
+    return { text, rect, at };
   };
 
   const showBar = (picked) => {
     closeBar();
     if (!pane || !state || !picked?.text) return null;
-    pending = { text: squash(picked.text) };
+    pending = { text: squash(picked.text), at: picked.at || null };
     bar = el("div", "pxd-web-pane__bar", pane);
     bar.setAttribute("role", "toolbar");
+    const swatches = el("div", "pxd-web-pane__swatches", bar);
+    for (const c of EPUB_COLORS) {
+      const s = button(swatches, `pxd-web-pane__swatch pxd-web-pane__swatch--${c}`, "", "web.color", () => {
+        color = c;
+        for (const other of swatches.querySelectorAll(".pxd-web-pane__swatch")) other.setAttribute("aria-pressed", other === s ? "true" : "false");
+      });
+      s.setAttribute("aria-label", `Highlight colour ${c}`);
+      s.setAttribute("aria-pressed", c === color ? "true" : "false");
+    }
     const note = el("input", "pxd-web-pane__note", null);
     note.setAttribute("placeholder", "Note (optional)");
     note.setAttribute("aria-label", "Note");
-    button(bar, "pxd-web-pane__hl", "Highlight", "web.highlight", () => highlight({ quote: pending?.text, note: note.value }));
-    button(bar, "pxd-web-pane__hl-add", "Highlight & add to board", "web.highlightAdd", () => highlight({ quote: pending?.text, note: note.value, addToBoard: true }));
+    button(bar, "pxd-web-pane__hl", "Highlight", "web.highlight", () => highlight({ quote: pending?.text, at: pending?.at, color, note: note.value }));
+    button(bar, "pxd-web-pane__underline", "Underline", "web.underline", () => highlight({ quote: pending?.text, at: pending?.at, color, mark: "underline", note: note.value }));
+    button(bar, "pxd-web-pane__barmark", "Bar", "web.bar", () => highlight({ quote: pending?.text, at: pending?.at, color, mark: "bar", note: note.value }));
+    button(bar, "pxd-web-pane__hl-add", "Highlight & add to board", "web.highlightAdd", () => highlight({ quote: pending?.text, at: pending?.at, color, note: note.value, addToBoard: true }));
+    // MN-9: a highlight with a real margin note beside it, open for typing (the one-line note above stays).
+    if (textMargin.available()) button(bar, "pxd-web-pane__notebtn", "Note", "web.note", () => { void noteFromSelection(note.value); });
     bar.append(note);
     const paneBox = pane.getBoundingClientRect?.();
     if (picked.rect && paneBox) {
@@ -160,23 +243,53 @@ export function createWebReader({
     return bar;
   };
 
-  const paintMarked = (parent, text, ranges) => {
-    if (!ranges.length) { parent.textContent = text; return; }
-    // markRanges works on squashed lowercase text; the stored paragraph is already squashed.
-    let at = 0;
-    for (const r of [...ranges].sort((a, b) => a.start - b.start)) {
-      if (r.start < at) continue;
-      if (r.start > at) parent.append(text.slice(at, r.start));
-      const mark = el("mark", "pxd-web-pane__mark", parent, text.slice(r.start, r.end));
-      if (r.uid) mark.setAttribute("data-uid", r.uid);
-      at = r.end;
-    }
-    if (at < text.length) parent.append(text.slice(at));
+  // The bar kind is drawn beside the lines, so it is placed again whenever the text is laid out again.
+  const layout = layoutSignal();
+  const relayout = (text) => { paintEdges(doc, text, "pxd-web-pane__edge"); layout.notify(); };
+  const textBox = () => pane?.querySelector(".pxd-web-pane__text") || null;
+
+  // MN-9: margin notes beside the article. The column lives in the text box, which each paint makes again.
+  let liveScroll = null;
+  let liveText = null;
+  let hlPlace = new Map(); // highlight uid -> first paragraph its words are painted in
+  const textMargin = createTextMargin({
+    doc,
+    margin: margin ?? (() => session?.ensureMargin?.() ?? null),
+    pane: () => pane,
+    scroller: () => (pane ? liveScroll : null),
+    text: () => (pane ? liveText : null),
+    slotSelector: "[data-para]",
+    onLayout: layout.on,
+    highlightAt: (x, y) => highlightAtPoint(liveScroll, liveText, "pxd-web-pane__mark", "pxd-web-pane__edge", x, y),
+    placeOf: (uid) => {
+      const para = hlPlace.get(uid);
+      if (para == null) return "gone";
+      return para < shown ? "shown" : "later";
+    },
+    reveal: (uid) => jumpTo(uid),
+    jump: (uid) => jumpTo(uid),
+    setWide: (on) => { if (pane) pane.style.width = `${PANE_W + (on ? MARGIN_PANE_EXTRA : 0)}px`; },
+    toast,
+  });
+  // The highlights in reading order (first paragraph, then offset); words no longer in the article are left out.
+  const marginAnchors = (highlights, ranges) => {
+    const at = new Map();
+    for (const r of ranges) if (r.uid && !at.has(r.uid)) at.set(r.uid, r);
+    hlPlace = new Map([...at].map(([uid, r]) => [uid, r.para]));
+    return highlights
+      .filter((h) => at.has(h.uid))
+      .sort((a, b) => at.get(a.uid).para - at.get(b.uid).para || at.get(a.uid).start - at.get(b.uid).start)
+      .map((h) => ({ uid: h.uid, color: h.color || "yellow", text: h.quote }));
   };
 
   const paint = () => {
     if (!pane || !state) return;
     closeBar();
+    // A repaint of the same article keeps where the reader was.
+    const same = paintedUid === state.uid;
+    const keepText = same ? pane.querySelector(".pxd-web-pane__scroll")?.scrollTop : 0;
+    const keepList = same ? pane.querySelector(".pxd-web-pane__hls")?.scrollTop : 0;
+    paintedUid = state.uid;
     const { source, info, phase } = state;
     pane.replaceChildren();
     const head = el("div", "pxd-web-pane__head", pane);
@@ -190,6 +303,7 @@ export function createWebReader({
       link.setAttribute("rel", "noopener noreferrer");
       link.setAttribute("data-tip", "web.open");
     }
+    if (typeof onPrint === "function") button(head, "pxd-web-pane__print", "Print…", "web.print", () => onPrint(state.uid));
     button(head, "pxd-web-pane__close", "Close", "web.close", () => close());
     const actions = el("div", "pxd-web-pane__actions", pane);
     const fetched = Boolean(info.readableUid);
@@ -210,37 +324,72 @@ export function createWebReader({
       try { area.focus(); } catch { /* not focusable here */ }
     }
     const scroll = el("div", "pxd-web-pane__scroll", pane);
+    let hero = null;
     if (info.imageUrl) {
       const img = el("img", "pxd-web-pane__hero", scroll);
       img.setAttribute("alt", "");
       img.setAttribute("loading", "lazy");
       img.setAttribute("referrerpolicy", "no-referrer");
       img.setAttribute("src", info.imageUrl);
+      hero = img;
     }
     const text = el("div", "pxd-web-pane__text", scroll);
     const ranges = markRanges(info.paragraphs, info.highlights);
     if (!info.paragraphs.length) {
       el("p", "pxd-web-pane__empty", text, fetched ? "No readable text was found." : "Fetch the page's readable text, or paste it, to read and highlight it here.");
     }
-    info.paragraphs.forEach((p, i) => {
-      const words = squash(p.text);
-      const head2 = HEADING.exec(words);
+    info.paragraphs.slice(0, shown).forEach((p, i) => {
+      const head2 = isHeading(p);
       const node = el(head2 ? "h3" : "p", head2 ? "pxd-web-pane__h" : "pxd-web-pane__p", text);
       node.setAttribute("data-para", String(i));
-      paintMarked(node, head2 ? head2[1] : words, head2 ? [] : ranges.filter((r) => r.para === i));
+      const words = displayText(p);
+      paintRuns(doc, node, layerRuns(words, ranges.filter((r) => r.para === i)), "pxd-web-pane__mark");
     });
+    const left = info.paragraphs.length - shown;
+    if (left > 0) button(scroll, "pxd-web-pane__more", `Show ${Math.min(READABLE_STEP, left)} more (${left} left)`, "web.more", () => { shown += READABLE_STEP; paint(); });
     const hls = el("div", "pxd-web-pane__hls", pane);
     el("div", "pxd-web-pane__hls-title", hls, info.highlights.length ? `Highlights (${info.highlights.length})` : "Highlights");
     if (!info.highlights.length) el("div", "pxd-web-pane__hls-empty", hls, "Select text above to highlight it.");
     for (const hl of info.highlights) {
-      const row = el("div", "pxd-web-pane__hl-row", hls);
+      const row = el("div", `pxd-web-pane__hl-row pxd-web-pane__hl-row--${hl.color || "yellow"}`, hls);
       row.setAttribute("draggable", "true");
       row.setAttribute("data-uid", hl.uid);
-      el("div", "pxd-web-pane__hl-quote", row, hl.quote);
+      const jump = el("button", "pxd-web-pane__btn pxd-web-pane__hl-jump", row);
+      jump.type = "button";
+      jump.setAttribute("data-tip", "web.hlJump");
+      jump._pxdRun = () => jumpTo(hl.uid);
+      el("div", "pxd-web-pane__hl-quote", jump, hl.quote);
+      el("div", "pxd-web-pane__hl-kind", jump, KIND_LABEL[hl.mark || "highlight"]);
       if (hl.note) el("div", "pxd-web-pane__hl-note", row, hl.note);
       button(row, "pxd-web-pane__hl-board", "Add to board", "web.hlAdd", () => { void addHighlightCard(state.uid, hl.uid); });
     }
+    if (keepText) scroll.scrollTop = keepText;
+    if (keepList) hls.scrollTop = keepList;
+    liveScroll = scroll;
+    liveText = text;
+    textMargin.setAnchors(marginAnchors(info.highlights, ranges));
+    offSize();
+    relayout(text);
+    offSize = watchSize(view, [text, scroll, hero], () => relayout(text));
   };
+
+  // Brings a highlight's words into view, showing further parts of a long article first when they lie there.
+  function jumpTo(uid) {
+    if (!pane || !state) return false;
+    const hl = state.info.highlights.find((h) => h.uid === uid);
+    if (!hl) return false;
+    const ranges = locateWebQuote(state.info.paragraphs, hl.quote, hl.position || null);
+    if (!ranges.length) { toast("That passage is not in this article."); return false; }
+    const last = ranges[ranges.length - 1].para;
+    if (last >= shown) { shown = Math.ceil((last + 1) / READABLE_STEP) * READABLE_STEP; paint(); }
+    const marks = [...pane.querySelectorAll(".pxd-web-pane__mark")].filter((m) => m.getAttribute("data-uid") === uid);
+    if (!marks.length) return false;
+    try { marks[0].scrollIntoView?.({ block: "center", behavior: "smooth" }); } catch { /* not laid out */ }
+    for (const m of marks) m.classList.add("pxd-web-pane__mark--flash");
+    view?.clearTimeout?.(flashTimer);
+    flashTimer = view?.setTimeout?.(() => { for (const m of marks) m.classList.remove("pxd-web-pane__mark--flash"); }, FLASH_MS) || 0;
+    return true;
+  }
 
   const onClick = (event) => {
     const b = event.target?.closest?.(".pxd-web-pane__btn");
@@ -256,6 +405,8 @@ export function createWebReader({
     else if (bar && !event.target?.closest?.(".pxd-web-pane__bar")) closeBar();
   };
   const onKey = (event) => {
+    // Keys in a margin note (Roam's editor, the kit's buttons) are the note's: Escape there must not close the pane.
+    if (event.target?.closest?.(".mgn-root")) return;
     if (event.key !== "Escape") return;
     event.stopPropagation?.();
     event.preventDefault?.();
@@ -301,8 +452,8 @@ export function createWebReader({
     const source = sourceOf(uid);
     if (!source) return false;
     const fresh = state?.uid !== uid;
-    if (fresh) { abort?.abort?.(); abort = null; }
-    state = { uid, source, info: fresh ? readWebCardChildren(itemOf(uid)?.content || []) : state.info, phase: fresh ? "idle" : state.phase, reason: "" };
+    if (fresh) { abort?.abort?.(); abort = null; shown = READABLE_STEP; }
+    state = { uid, source, info: fresh ? withRecords(readWebCardChildren(itemOf(uid)?.content || [])) : state.info, phase: fresh ? "idle" : state.phase, reason: "" };
     mount();
     paint();
     const info = await loadInfo(uid);
@@ -322,9 +473,9 @@ export function createWebReader({
     if (!disposed && state?.uid === uid) paint();
   }
 
-  const write = async (uid, plan, label) => {
+  const write = async (uid, plan, label, { atomic = false } = {}) => {
     if (!plan.ops.length) return [];
-    return applyWebOps(host, plan.ops, label);
+    return applyWebOps(host, plan.ops, label, { cardUid: uid, atomic });
   };
   const genUid = () => {
     try { return String(host?.generateUid?.() || ""); } catch { return ""; }
@@ -453,14 +604,32 @@ export function createWebReader({
     return id;
   }
 
-  async function highlight({ quote = "", note = "", color = "", addToBoard = false, uid = state?.uid } = {}) {
+  // MN-9: highlights the selection with a margin note under it and focuses the note's box. MFA-2: the note is the
+  // highlight's child in the highlight's own write, so one press is one undo step.
+  async function noteFromSelection(text = "") {
+    const picked = pending;
+    if (disposed || !picked?.text || !textMargin.available()) return null;
+    let got = null;
+    try {
+      got = await highlight({ quote: picked.text, at: picked.at, color, note: text, keepNote: true, detail: true });
+    } catch {
+      toast("The margin note could not be made.");
+      return null;
+    }
+    if (!got?.uid || !got.noteUid) return null;
+    await textMargin.showNote(got.noteUid);
+    return got.noteUid;
+  }
+
+  // detail: returns { uid, noteUid } instead of the highlight's uid. keepNote: the note child is made even when empty.
+  async function highlight({ quote = "", note = "", color = "", mark = "", at = null, addToBoard = false, uid = state?.uid, keepNote = false, detail = false } = {}) {
     if (disposed || !uid) return null;
     const info = state?.uid === uid ? state.info : await loadInfo(uid);
-    const plan = planWebHighlight({ cardUid: uid, quote, note, color, highlightsUid: info.highlightsUid, generateUid: genUid });
+    const plan = planWebHighlight({ cardUid: uid, quote, note, color, mark, at, paragraphs: info.paragraphs, highlightsUid: info.highlightsUid, generateUid: genUid, keepNote });
     if (!plan.ops.length) return null;
     closeBar();
     try { view?.getSelection?.()?.removeAllRanges?.(); } catch { /* no selection */ }
-    const made = await write(uid, plan, "web-highlight");
+    const made = await write(uid, plan, "web-highlight", { atomic: keepNote });
     const created = plan.ops.filter((o) => o.op === "create");
     const hdrIdx = created.findIndex((o) => o.string === HIGHLIGHTS_HEADER);
     const hlIdx = created.findIndex((o) => o.string.startsWith("> "));
@@ -483,37 +652,57 @@ export function createWebReader({
         let bucket = pendingHl.get(uid);
         if (!bucket) { bucket = { highlightsUid: "", items: new Map() }; pendingHl.set(uid, bucket); }
         if (resolvedHighlightsUid) bucket.highlightsUid = resolvedHighlightsUid;
-        bucket.items.set(highlightUid, parsed);
+        const planned = plan.ops.find((o) => o.op === "create" && o.string === created[hlIdx].string);
+        bucket.items.set(highlightUid, { ...parsed, ...webHighlightRecord(planned?.props) });
       }
     }
     if (addToBoard && highlightUid) await addHighlightCard(uid, highlightUid);
     else toast("Highlighted");
     if (state?.uid === uid && pane) await refresh();
-    return highlightUid;
+    return detail ? { uid: highlightUid, noteUid: noteIdx >= 0 ? made[noteIdx] || "" : "" } : highlightUid;
   }
 
   function close() {
     abort?.abort?.();
     abort = null;
     closeBar();
+    view?.clearTimeout?.(flashTimer);
+    flashTimer = 0;
+    shown = READABLE_STEP;
+    paintedUid = "";
+    offSize();
+    offSize = () => {};
     pendingHl.clear();
     pendingReadable.clear();
+    textMargin.setAnchors([]);
+    liveScroll = null;
+    liveText = null;
+    hlPlace = new Map();
     for (const off of offs) { try { off(); } catch { /* gone */ } }
     offs = [];
     pane?.remove();
     pane = null;
     state = null;
     root?.classList?.remove?.("pxd-root--web");
+    layout.notify();
   }
 
   return {
     open,
     refresh,
+    // True when `node` is margin content in the text column. Start code asks here and never names a kit class itself.
+    inMargin,
     fetch: fetchText,
     pasteText,
     openPaste,
     highlight,
-    selectText: (text, rect = null) => showBar({ text, rect }),
+    noteFromSelection,
+    margin: textMargin,
+    jumpTo,
+    highlightRects: (uid) => rectsOfHighlight(pane, textBox(), "pxd-web-pane__mark", uid),
+    highlightAt: (x, y) => highlightAtPoint(pane?.querySelector(".pxd-web-pane__scroll"), textBox(), "pxd-web-pane__mark", "pxd-web-pane__edge", x, y),
+    onLayout: layout.on,
+    selectText: (text, rect = null, at = null) => showBar({ text, rect, at }),
     addHighlightCard,
     close,
     isOpen: () => Boolean(pane),
@@ -523,6 +712,8 @@ export function createWebReader({
       if (disposed) return;
       close();
       disposed = true;
+      textMargin.dispose();
+      layout.clear();
       placed.clear();
     },
   };

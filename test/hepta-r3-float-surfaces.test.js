@@ -47,6 +47,9 @@ const SURFACES = {
   "view/web-pane.js": "modal",
   // HEP-12: the video pane (its note field and paste box take Enter, Backspace and Escape).
   "view/video-pane.js": "modal",
+  // MN-14: a margin note's ink, larger (its Close button takes focus; Escape closes it). It sits in the margin's root
+  // or the kit's popover, else on the body: not modal, a press outside closes it.
+  "margin/kit-host.js": "float",
 };
 // Dialog roles that are not floating surfaces, and why.
 const NOT_FLOATING = {
@@ -79,6 +82,7 @@ const NOT_FLOATING = {
   "view/region-open.js": "a hover popover of a region link with no focusable content",
   "view/press-grow.js": "R6 F1b S1: the open's grow panel on the body: pointer-events none, no focus, no keys, gone in a moment",
   "feature.js": "R7 C1: the image pulse, a pointer-events none box that takes no focus and no keys (the command sheet moved to view/command-sheet.js)",
+  "view/read-margin.js": "the PDF reader's note menu, put right after its note's menu button inside the reading pane (.pxd-read, in the board root; the board leaves .pxd-read keys alone): its own keydown closes it on Escape",
   "host/roam.js": "Fix F-L3-1: a hidden off-screen block mount, unmounted and removed in the same call (resyncStaleFocus)",
 };
 // Fix R4: menus taken from the body by a board (the links menus) are marked where they are made.

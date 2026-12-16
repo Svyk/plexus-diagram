@@ -1,0 +1,166 @@
+/* DC: drop chutes. The pill on the board, its dashed line to the section, the Back control after a jump and the
+   chute strip in the tool dock. Theme tokens only; the section's palette class sets --pxd-line and --pxd-text-c. */
+
+.pxd-root .pxd-item--chute {
+  border: 1px solid var(--pxd-line, var(--pxd-border-strong));
+  border-radius: 999px;
+  background: var(--pxd-surface);
+  box-shadow: var(--pxd-shadow);
+}
+
+.pxd-root .pxd-item--chute.pxd-item--selected {
+  border-color: var(--pxd-accent);
+}
+
+.pxd-root .pxd-item--chute > .pxd-item__body {
+  height: 100%;
+  padding: 0 12px;
+  overflow: hidden;
+}
+
+/* No resize, no connect: the handles never show on a chute. */
+.pxd-root .pxd-item.pxd-item--chute > .pxd-handles,
+.pxd-root .pxd-item.pxd-item--chute > .pxd-ports,
+.pxd-root .pxd-item.pxd-item--chute > .pxd-grip {
+  display: none;
+}
+
+.pxd-root .pxd-chute {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  min-width: 0;
+  color: var(--pxd-text-c, var(--pxd-text));
+  font-size: 13px;
+  line-height: 16px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-chute__arrow {
+  flex: none;
+  color: var(--pxd-line, var(--pxd-muted));
+}
+
+.pxd-root .pxd-chute__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+}
+
+/* A plain small number, no filled badge. */
+.pxd-root .pxd-chute__n {
+  flex: none;
+  color: var(--pxd-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pxd-root .pxd-item--chute-broken {
+  border-style: dashed;
+  border-color: var(--pxd-border-strong);
+}
+
+.pxd-root .pxd-chute--broken {
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-chute__remove {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--pxd-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-chute__remove:hover {
+  color: var(--pxd-text);
+}
+
+/* Cards held over the pill: it shows it will take them. */
+.pxd-root .pxd-item--chute-over {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 3px var(--pxd-accent-soft), var(--pxd-shadow);
+}
+
+.pxd-root .pxd-chute-wire {
+  stroke: var(--pxd-line, var(--pxd-edge));
+  stroke-width: 1.5px;
+  stroke-dasharray: 5 5;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+}
+
+.pxd-root .pxd-chute-back {
+  position: absolute;
+  top: 56px;
+  left: 50%;
+  z-index: 30;
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border: 1px solid var(--pxd-border);
+  border-radius: 999px;
+  background: var(--pxd-chrome-bg);
+  color: var(--pxd-muted);
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-chute-back:hover {
+  color: var(--pxd-text);
+}
+
+.pxd-root .pxd-dock__chutes {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.pxd-root .pxd-dock__chute-group {
+  display: flex;
+  gap: 4px;
+  max-width: 360px;
+  overflow: hidden;
+}
+
+.pxd-root .pxd-dock__chute {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 140px;
+  padding: 2px 8px;
+  border: 1px solid var(--pxd-line, var(--pxd-border));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--pxd-text-c, var(--pxd-text));
+  font-size: 12px;
+  line-height: 16px;
+  cursor: pointer;
+}
+
+.pxd-root .pxd-dock__chute-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pxd-root .pxd-dock__chute-n {
+  color: var(--pxd-muted);
+  font-size: 11px;
+}
+
+.pxd-root .pxd-dock__chute--broken {
+  border-style: dashed;
+  color: var(--pxd-muted);
+}
+
+.pxd-root .pxd-dock__chute--over {
+  border-color: var(--pxd-accent);
+  box-shadow: 0 0 0 2px var(--pxd-accent-soft);
+}

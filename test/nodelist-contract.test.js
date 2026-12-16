@@ -86,7 +86,8 @@ function findViolations(src, relPath) {
     const ln = lineOf(m.index);
     hits.push(`${relPath}:${ln}: ${(lines[ln - 1] || "").trim()}`);
   }
-  if (!relPath.startsWith("src/model/")) {
+  // src/model/ and the vendored margin core are pure logic: `children` there is a tree-node array.
+  if (!relPath.startsWith("src/model/") && !relPath.startsWith("src/vendor/margin/core/")) {
     DOM_PROP_CHILDREN.lastIndex = 0;
     while ((m = DOM_PROP_CHILDREN.exec(clean))) {
       const ln = lineOf(m.index);
@@ -114,6 +115,8 @@ test("nodelist contract scanner catches :not(...), multiline chains, children, c
   assert.equal(findViolations('el.classList.includes("a")', "src/view/x.js").length, 1);
   assert.equal(findViolations('[...root.querySelectorAll(".row:not(.hidden)")].filter(fn)', "src/view/x.js").length, 0);
   assert.equal(findViolations("[...list.children].find(fn)", "src/view/x.js").length, 0);
+  assert.equal(findViolations("const c = n.children.map(clone)", "src/vendor/margin/core/plan.js").length, 0);
+  assert.equal(findViolations("list.children.find(fn)", "src/vendor/margin/kit/column.js").length, 1);
 });
 
 test("querySelectorAll, children, childNodes and classList are never used with array-only methods", () => {

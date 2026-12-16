@@ -3,6 +3,8 @@
 
 export const EPUB_PROP = "plexus-epub";
 export const EPUB_COLORS = ["yellow", "green", "blue", "pink", "purple"];
+// How a reader highlight is drawn besides a fill: a line under the words, or a bar in the margin beside them.
+export const HL_MARKS = ["underline", "bar"];
 
 const EPUB_URL_RE = /\.epub(?:\.enc)?(?:$|[?#])/i;
 
@@ -121,6 +123,7 @@ export function epubHighlightRecord(props) {
     offset: Math.max(0, Math.floor(num(r.offset))),
     length: Math.max(0, Math.floor(num(r.length))),
     color: EPUB_COLORS.includes(r.color) ? r.color : "yellow",
+    ...(HL_MARKS.includes(r.mark) ? { mark: r.mark } : {}),
     chapterTitle: typeof r.chapterTitle === "string" ? r.chapterTitle : "",
   };
 }

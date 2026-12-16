@@ -2056,6 +2056,7 @@ export function createChrome({ doc = globalThis.document, root, version = "", se
           b.dataset.uid = s.uid;
         }
         btn("pxd-ctx__pin", "new-link", "Pin as connection", "Create a board connection from this link", () => on.pinLink?.());
+        if (model?.kind === "attr") btn("pxd-ctx__unlink-graph pxd-btn--danger", "cross", "Remove link from graph", "Take this link's attribute off the source block", () => on.removeGraphLink?.());
         break;
       }
       default:

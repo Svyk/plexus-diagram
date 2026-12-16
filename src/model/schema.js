@@ -392,7 +392,17 @@ export function normalizeEdge(plexus) {
     ...(blockUid(p.fromBlock) ? { fromBlock: p.fromBlock } : {}),
     ...(blockUid(p.toBlock) ? { toBlock: p.toBlock } : {}),
     ...(via.length ? { via } : {}),
+    // Margin notes BE: the graph link this edge wrote at once (source block, target block), and a span end's words.
+    ...(blockUid(p.graphFrom) && blockUid(p.graphTo) ? { graphFrom: p.graphFrom, graphTo: p.graphTo } : {}),
+    ...(blockUid(p.toBlock) && edgeQuote(p.toQuote) ? { toQuote: edgeQuote(p.toQuote) } : {}),
   };
+}
+
+// A span end's words: one line, whitespace runs as one space, at most 500 characters. "" when none.
+export function edgeQuote(v) {
+  if (typeof v !== "string") return "";
+  const t = v.replace(/\s+/g, " ").trim();
+  return t.length > 0 && t.length <= 500 ? t : "";
 }
 
 export function serializeEdge(edge) {
@@ -407,6 +417,11 @@ export function serializeEdge(edge) {
   if (blockUid(e.toBlock)) out.toBlock = e.toBlock;
   const via = cleanVia(e.via);
   if (via.length) out.via = via;
+  if (blockUid(e.graphFrom) && blockUid(e.graphTo)) {
+    out.graphFrom = e.graphFrom;
+    out.graphTo = e.graphTo;
+  }
+  if (blockUid(e.toBlock) && edgeQuote(e.toQuote)) out.toQuote = edgeQuote(e.toQuote);
   return out;
 }
 

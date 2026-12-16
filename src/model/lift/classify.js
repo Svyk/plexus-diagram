@@ -373,6 +373,17 @@ export function spendWork(work, n) {
   }
 }
 
+// Whether two of these straight strokes (strokeInfo) run more than 20 degrees apart.
+function crossing(list) {
+  const dir = (q) => Math.atan2(q.ends[1].y - q.ends[0].y, q.ends[1].x - q.ends[0].x);
+  for (let i = 0; i < list.length; i += 1) for (let j = i + 1; j < list.length; j += 1) {
+    let d = Math.abs(dir(list[i]) - dir(list[j])) % Math.PI;
+    if (d > Math.PI / 2) d = Math.PI - d;
+    if (d > Math.PI / 9) return true;
+  }
+  return false;
+}
+
 const colorNear = (a, b, eps) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2 <= eps * eps;
 
 // After DBSCAN: (a) a long straight stroke in a cluster with other ink (an arrow shaft touching its note, a line
@@ -401,6 +412,14 @@ function refineGroups(strokes, groups, o, segs = []) {
     const rest = g.filter((s) => !isLine(s));
     const restLen = rest.reduce((t, s) => t + info[s].len, 0);
     const lineLen = lines.reduce((t, s) => t + info[s].len, 0);
+    // L7: long lines that cross (two links from two notes, drawn over each other) with nothing else are lines each.
+    const long = lines.filter((s) => info[s].len >= o.lineMm);
+    if (restLen < 4 && long.length >= 2 && crossing(long.map((s) => info[s]))) {
+      for (const s of long) out.push([s]);
+      const left = g.filter((s) => !long.includes(s));
+      if (left.length) out.push(left);
+      continue;
+    }
     if (!lines.length || lineLen < 6 || restLen < 4 || g.length < 2) { out.push(g); continue; }
     for (const s of lines) out.push([s]);
     const sub = clusterStrokes(rest.map((s) => strokes[s]), o);
@@ -814,7 +833,7 @@ function classifyPen(m, segs, ring = false) {
       if (dist[near] <= 2 && dist[1 - near] >= 1.5) {
         const head = ends[near];
         const tail = ends[1 - near];
-        return { kind: "arrow", score: 0.45, lines: [], tail, head };
+        return { kind: "arrow", score: 0.45, lines: [], tail, head, headless: true };
       }
     }
   }
@@ -826,6 +845,21 @@ function classifyPen(m, segs, ring = false) {
     }
   }
   return { kind: "drawing", score: 0.5, lines: [] };
+}
+
+// The two stroke ends of a mark furthest apart (an open line's own ends), or null.
+function strokeEnds(strokes, ids) {
+  const ends = [];
+  for (const s of ids) {
+    const pts = strokes[s]?.points || [];
+    if (pts.length) ends.push(pts[0], pts[pts.length - 1]);
+  }
+  let best = null;
+  for (let i = 0; i < ends.length; i += 1) for (let j = i + 1; j < ends.length; j += 1) {
+    const d = Math.hypot(ends[i].x - ends[j].x, ends[i].y - ends[j].y);
+    if (!best || d > best.d) best = { d, a: ends[i], b: ends[j] };
+  }
+  return best ? [{ x: best.a.x, y: best.a.y }, { x: best.b.x, y: best.b.y }] : null;
 }
 
 // The two ends of a line-like cluster: its points furthest along the major axis.
@@ -940,7 +974,7 @@ export function classifyMarks(result, opts = {}) {
     const c = classifyPen(m, segs, refined.rings.has(ids));
     let longest = ids[0];
     for (const s of ids) if (lengthOf(strokes[s].points || []) > lengthOf(strokes[longest].points || [])) longest = s;
-    const mark = { kind: c.kind, color: strokes[longest].color || "#282828", strokes: ids.slice().sort((a, b) => a - b), highlights: [], lines: c.lines, box: m.box, score: c.score, tail: c.tail || null, head: c.head || null, closed: !!c.closed };
+    const mark = { kind: c.kind, color: strokes[longest].color || "#282828", strokes: ids.slice().sort((a, b) => a - b), highlights: [], lines: c.lines, box: m.box, score: c.score, tail: c.tail || null, head: c.head || null, closed: !!c.closed, headless: !!c.headless };
     geo.set(mark, m);
     if (refined.rings.has(ids)) loopMarks.add(mark);
     return mark;
@@ -995,6 +1029,7 @@ export function classifyMarks(result, opts = {}) {
           joined.tail = ar.tail;
           joined.head = { x: farP.x, y: farP.y };
           joined.score = ar.score;
+          joined.headless = ar.headless;
         }
         marks.splice(Math.max(a, b), 1);
         marks.splice(Math.min(a, b), 1, joined);
@@ -1016,9 +1051,42 @@ export function classifyMarks(result, opts = {}) {
     m.tail = at[0] ? ends[0] : ends[1];
     m.head = at[0] ? ends[1] : ends[0];
     m.score = 0.4;
+    m.headless = true;
   }
   // 2. Highlights.
   for (const hm of highlightMarks(rects, segs, sw, sh)) marks.push(hm);
+  // L7: an open, gently bent line from a note to a highlight, underline or sidebar ties the two (a plain connecting
+  // line, drawn in a curve, or a steep one read as a side bar): a headless arrow from the note.
+  for (const m of marks) {
+    if ((m.kind !== "drawing" && m.kind !== "sidebar") || m.closed || loopMarks.has(m)) continue;
+    const ends = strokeEnds(strokes, m.strokes);
+    const g = geo.get(m);
+    if (!ends || g.length < 5) continue;
+    const chord = Math.hypot(ends[1].x - ends[0].x, ends[1].y - ends[0].y);
+    if (chord < 4.5 || g.length > 1.6 * chord || g.turn > 1.5 * Math.PI) continue;
+    // The note end may stop short of the note (ink lost near its words): twice linkMm from its box.
+    const noteAt = (p) => marks.find((n) => n.kind === "note" && pointBoxDist(p, n.box) <= 2 * o.linkMm);
+    const markAt = (p) => {
+      let best = null;
+      let bd = o.linkMm;
+      for (const t of marks) {
+        if (t === m || !ANCHORED.has(t.kind)) continue;
+        const d = markDist(p, t, geo);
+        if (d <= bd) { bd = d; best = t; }
+      }
+      return best;
+    };
+    for (const k of [0, 1]) {
+      if (!noteAt(ends[k]) || noteAt(ends[1 - k]) || !markAt(ends[1 - k])) continue;
+      m.kind = "arrow";
+      m.lines = [];
+      m.tail = ends[k];
+      m.head = ends[1 - k];
+      m.score = 0.4;
+      m.headless = true;
+      break;
+    }
+  }
 
   // Reading order: top to bottom by box centre, marks whose centres sit within 2 mm in height left to right.
   const cyOf = (m) => (m.box.y0 + m.box.y1) / 2;
@@ -1065,16 +1133,29 @@ export function classifyMarks(result, opts = {}) {
     m.from = f ? f.id : null;
     m.to = t ? t.id : null;
   }
-  // A note anchors to the marked passage an arrow ties it to, or else the nearest beside it.
+  // A note anchors to every marked passage an arrow or a plain line ties it to (L7: one note, several links), or else
+  // to the nearest beside it. Its anchors run in reading order; `anchor` is the first. An arrow or line that ties a
+  // note carries linksNote, so a planner does not write it as ink as well.
   const byId = new Map(ordered.map((m) => [m.id, m]));
+  const rank = new Map(ordered.map((m, k) => [m.id, k]));
+  for (const m of ordered) { m.anchors = []; m.linksNote = null; }
   for (const n of ordered) {
     if (n.kind !== "note") continue;
     for (const a of ordered) {
       if (a.kind !== "arrow") continue;
-      if (a.from === n.id && a.to && ANCHORED.has(byId.get(a.to).kind)) { n.anchor = a.to; break; }
-      if (a.to === n.id && a.from && ANCHORED.has(byId.get(a.from).kind)) { n.anchor = a.from; break; }
+      // An end at the note: joined to it, or one that joined nothing but lies within twice linkMm of the note's box
+      // (the ink nearest the note's words is often lost).
+      const at = (id, p) => id === n.id || (!id && pointBoxDist(p, n.box) <= 2 * o.linkMm);
+      const other = at(a.from, a.tail) ? a.to : at(a.to, a.head) ? a.from : null;
+      if (!other || !ANCHORED.has(byId.get(other).kind)) continue;
+      a.linksNote = n.id;
+      if (!n.anchors.some((x) => x.mark === other)) n.anchors.push({ mark: other, via: a.headless ? "line" : "arrow", by: a.id });
     }
-    if (n.anchor) continue;
+    if (n.anchors.length) {
+      n.anchors.sort((p, q) => rank.get(p.mark) - rank.get(q.mark));
+      n.anchor = n.anchors[0].mark;
+      continue;
+    }
     let best = null;
     let score = Infinity;
     for (const t of ordered) {
@@ -1089,6 +1170,7 @@ export function classifyMarks(result, opts = {}) {
       }
     }
     n.anchor = best ? best.id : null;
+    if (best) n.anchors.push({ mark: best.id, via: "near", by: null });
   }
 
   const fr = (b) => ({ x: b.x0 / sw, y: b.y0 / sh, w: (b.x1 - b.x0) / sw, h: (b.y1 - b.y0) / sh });
@@ -1106,6 +1188,8 @@ export function classifyMarks(result, opts = {}) {
     from: m.kind === "arrow" ? m.from : null,
     to: m.kind === "arrow" ? m.to : null,
     anchor: m.kind === "note" ? m.anchor : null,
+    anchors: m.kind === "note" ? m.anchors.map((x) => ({ ...x })) : [],
+    linksNote: m.kind === "arrow" ? m.linksNote : null,
     score: Math.round(clamp01(m.score) * 1000) / 1000,
     width: m.kind === "highlight" ? null : penWidth(strokes, m.strokes),
     rows: m.kind === "note" ? noteRows(strokes, m.strokes, o).map(fr) : [],

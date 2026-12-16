@@ -7,6 +7,7 @@ A Heptabase-style whiteboard for Roam `{{[[diagram]]}}` blocks. Cards, colored s
 - **Sections that write back.** Bind a section to a tag or an attribute, or split it into lanes by an attribute's value, and dropping a card writes the change on its block. Apply a board's order back to the outline.
 - **Works with Roam AI.** AI agents on Roam MCP can read boards, add cards and sections, connect and arrange them.
 - **Read and parse PDFs.** Roam's own PDF reader beside the board, highlights as cards, and a parser that turns a PDF into headings, lists and tables you can insert.
+- **Margin notes.** Write a note beside a highlight in a PDF, a web article or a book, and link it with a label to one or more highlights. Each link is a plain Roam attribute on the note.
 - **Big boards stay quick.** Boards of more than a thousand cards open from a snapshot and pan and zoom smoothly.
 
 ![A reading-map board: sections, page cards and labeled connections](https://raw.githubusercontent.com/Svyk/plexus-diagram/v3.39.1/docs/img/board-light.png)
@@ -171,6 +172,7 @@ An enhanced board keeps Roam's diagram controls and adds to them (the 1.3 native
 | Right-click menu | Right-click empty board, a card, section, text, connection, or a multi-selection. The board menu (toolbar More) has export, fold all, journals, background. The empty-board menu is an **Add** menu in groups: Card, Task (with the Task tool on) and Chat; Upload files, Journal, Calendar and Page; Text, Sticky, Shape, Mind map, Section, Table and Drawing; Sub-whiteboard, Whiteboard shortcut and From template; then Paste. Rows with choices open a submenu, and typing filters every row, submenu rows included |
 | Page cards | Add page… in the canvas menu searches for a page; dropping a page from the left sidebar does the same. A page card shows the title as a header (click opens the page, Shift-click the sidebar) and the whole outline, scrolling inside the card. Click a row to edit that block. A row that holds a board shows it as a small map with its title and item count (a one-line chip after four, and for the board you are on, "this board"); click opens it, Shift-click opens it in the sidebar. A row Roam cannot render shows its raw text. Roam's right sidebar title, links inside blocks and search results carry no drag data, so they cannot be dropped |
 | Arrows to blocks | Drag an arrow end over a page card: the row under the pointer lights up and the arrow connects to that block with a `((ref))` (so it shows in Roam's backlinks); the title connects to the page. The end follows the row when the card scrolls and shows a marker at the edge when the row is out of view (click it to scroll there). Select an arrow to drag its end handles; the arrow menu has Connect to the page instead. The arrow continues into the card and its head stops beside the row; the row keeps a mark in the arrow's color. Hover either one and both light up; a row scrolled out of view becomes a pill at the card edge (click it to scroll back). |
+| Drop chute | Section menu, **Make a drop chute**, or **Make a drop chute for the selected section** in the command sheet. See [Drop chutes](#drop-chutes) |
 | Drop on a child row | Drag a card over another card's child row (a folded card unfolds after half a second). The row lights up and the dragged cards turn see-through; drop to add each card's ref as the row's last child: `((uid))` for a note or block card, `[[Page]]` for a page card. The cards snap back. One undo step. Hold Shift to move the card instead |
 | Ref arrows | `[[page]]`, `#tag`, `((block))` and `Attr::` refs in note cards and child rows to other cards on the board draw as faint arrows; a followed tree draws parent-to-child lines the same way. Toggle Ref arrows in the board menu. Boards over 400 items draw none. Pin ref arrows on a card's context bar turns up to 20 of them into connections, in one undo step. Drawing them writes nothing |
 | Card properties | Board menu, Card properties: pick up to six `Name::` attributes to show as read-only chips on cards at detail zoom. Only the board's own pick is written; values are read only for cards on screen |
@@ -210,6 +212,16 @@ An enhanced board keeps Roam's diagram controls and adds to them (the 1.3 native
 | Drawing on a board | A block ref of a Roam drawing shows the picture. Regions lists its regions and adds a reference. New drawing here creates the drawing and the reference. The drawing block stays where it is |
 
 The context bar above a selection has 10 colors for cards, sections, text, and connections; connection direction (→ ↔ —), flip, route (curve, straight, elbow), dashed line, weight, label, and notes.
+
+### Drop chutes
+
+A drop chute is a small pill that sends cards to a section far away on the board. It shows the section's name and colour, and in the outline it is a block that refers to the section.
+
+- Drag cards onto the pill: they land in the section at free spots, in reading order, in one undo step (up to 14 at once). A section bound to a tag or an attribute tags them, and a section that fits its contents grows, as a drag does. Locked or pinned cards, sections and other chutes stay put.
+- The tool dock lists the board's chutes; drop a card on an entry there.
+- Hover a chute to see a dashed line to its section; click it to go there, and **← Back** returns for 8 seconds.
+- The small number on a chute counts the cards sent through it since the board was opened. It is not stored.
+- If the section is deleted, the pill says **Section missing** and offers to remove the chute.
 
 ### What it means in Roam
 
@@ -341,6 +353,32 @@ Highlight actions help you read; they do not read for you. No action writes a su
 
 Suggested rules: green finds the cited paper, red (Roam's nearest to orange) is a skeptical reading and purple asks with context. They are offered in the editor and stay off until you press Save. Nothing runs when a board opens, a highlight with its result card is not run again, at most three run at once, and a failed run leaves no card and one quiet message. The AI actions use your Ask AI model; with none set up they send nothing and say "Set up Ask AI first".
 
+## Margin notes
+
+A margin note is a Roam block beside the passage it is about. It links to one or more highlights, and each link can carry a label. The links are ordinary Roam attributes on the note, so they show in the outline and in linked references, and read the same without Plexus. Made-up example:
+
+```
+- Steeping green tea hotter than 80 °C mostly brings out bitterness
+    - contradicts:: ((highlight on brewing heat))
+    - about:: ((highlight on water)) ((highlight on leaf size))
+```
+
+A note made from a highlight is that highlight's child block, as Roam's own PDF notes are, and needs no label. Further links are attributes under the note; a link with no label is `about::`. A label is 1 to 60 characters with no colon, not `quote`, and not a name Roam would not read back as an attribute.
+
+| Do | How |
+|---|---|
+| Margin in the PDF reader | Open a PDF in the reading pane. The margin column beside the pages shows the notes on its highlights: their child notes, and notes anywhere in the graph that link to one of them. It scrolls with the pages; opening and scrolling write nothing. The ¶ **Margin notes** pill turns it off on this device (`pxd-read-margin` in this browser's local storage) |
+| Link a note | Drag from a note's dot onto a highlight. The link is written under the note as `about:: ((highlight))`, one undo step. Click the label to rename it; your recent labels (`plexus-diagram:mgn-labels:<graph>` in local storage), the labels in view and Roam Compass relations are suggested |
+| Follow a link | A link to a highlight in the same PDF jumps there, with a **Back** button. A link to anything else opens it in the sidebar. A link to a deleted block shows as missing, with a remove button; nothing is removed for you |
+| Handwriting | A note written with the PDF pen, or lifted from paper, shows its ink above its words. Click the ink to see it larger. **Remove ink…** in the PDF reader's note menu takes it off and keeps the words |
+| Narrow reader | The margin folds to a strip of markers; click one to open its note |
+| Highlight drawer | Each highlight shows the first line of its margin note and how many links it has. Click to open the note |
+| Note menu | A note's ⋯ menu: **Add to board** places the note and its highlights beside the PDF card in one step, and the board draws its links as arrows. **Open in sidebar** |
+| Web and EPUB readers | Notes sit beside the text when the reader is wide and under their paragraph when it is narrow; the coloured tag above a note takes you to its highlight. Select words and press **Note**: the highlight and its note in one undo step. In a book the margin shows the open chapter's notes. In a long article, **Further down** lists notes whose highlight is past the loaded part; choose one to load the article to it |
+| Web highlights | The selection bar has five colours and Highlight, Underline and Bar (a line in the margin beside the passage), in web pages as in books. A web highlight keeps its paragraph and position, so it paints where you made it, and can run across paragraphs. A web card now keeps up to 200 article rows (was 40); the reader shows 40, then **Show N more** |
+| Arrows onto words | While drawing an arrow, hold it over `^^highlighted words^^` in a block card: the words outline and the arrow ends on them. The link is written at once as `about:: ((block))` with `quote:: the words` under it. Moving the arrow moves the link. Deleting the arrow leaves the link in the graph, drawn as a faint arrow. Arrows that end on words cannot be reversed |
+| Arrows to highlights | An arrow from a block card to a highlight card is written to the graph at once as `about:: ((highlight))` under the block, and moving either end moves the link. An arrow can also end on a highlight painted inside a clipping. Deleting the arrow keeps the link, drawn as a faint arrow whose bar has **Remove link from graph**. Span links already in the graph show as faint arrows onto their words |
+
 ## Posters: clip, print, mark up, lift
 
 Spread a paper out as a poster, mark it up with a pen, and bring the marks back. Clippings keep a live piece of a PDF page on the board; a print puts the board or PDF pages on paper with corner marks; a photo of the marked-up sheet lifts your ink back onto the board.
@@ -352,9 +390,12 @@ Spread a paper out as a poster, mark it up with a pen, and bring the marks back.
 | Highlight and clipping | **Show as clipping** on a highlight card shows its page region; **Show as highlight** goes back. **Set highlight to this extent** moves the highlight to the clipping's rectangle |
 | Print as poster | Board menu, **Print as poster…**: the view, the selection or the whole board, on one sheet or tiled across and down, with paper, orientation and margin. Cards print with their text and open children; clippings print as pictures |
 | Print pages for markup | On a PDF card, **Print pages for markup…** prints a page range |
+| Print text for markup | **Print for markup…** on a web card or a page card, **Print…** in the web reader, or ⎙ in the EPUB reader prints the text with a wide note margin. Pick one column (notes on the right, or outside for two-sided printing) or two columns, Letter or A4, up to 60 sheets at a time. Highlights already there print as light bands. A web article is fetched in full for the print; nothing is written to it |
 | Print sheets | Each sheet gets corner marks and a sheet code. The print writes one record per sheet under a collapsed **Print sheets** block; it shows as a small chip, not a card. Cancel writes nothing |
 | Lift a photo | Drop or paste a photo of a printed sheet; Plexus offers **Lift onto board?** (or **Lift a photo…** in the board menu). The dialog finds the sheet from its code, or asks which sheet, and shows what it read: pen, highlighter and other marks, each with a toggle, and a Strength slider. Drag the corner handles if the paper's corners were cut off. Nothing is written until **Apply** |
 | What a lift writes | Pen marks become ink sketches; highlighter bands become highlights (on a PDF sheet, Roam PDF highlights with the words under them); handwritten words become notes you can type over; an arrow between two cards or notes becomes a connection; a circle round words marks those words. Apply is one undo step. Lifting the same photo again adds nothing; a new photo of the sheet adds only its new marks |
+| Lift a text sheet | A photo of a printed text sheet lifts back onto its source: highlights and underlines to the words, side bars to their lines (a Roam page keeps a side bar as ink), and a handwritten note to a margin note with its ink, linked to every mark it points at. Marks on text that changed since it printed, on an attribute line or on a task box alone are listed under **Place by hand**, with a **Show** button. Apply leaves alone a block that changed after the sheet was read or is open in Roam's editor |
+| Notes with several links | Draw an arrow or a plain line from a handwritten note to each passage. On a PDF sheet the note goes under the first highlight with `about:: ((highlight))` for each further one; on a board sheet it becomes a card with a labelled connection to each |
 | When a lift refuses | A photo with too much ink or texture, a board with no printed sheet, a sheet printed from Roam Plexus, or a PDF never opened in Roam's reader each get a plain message, and nothing is written |
 
 The lift runs on this computer; the photo is uploaded only when **Keep lifted photos** is on (Settings, Cards). Sheets printed from Roam Plexus lift in Roam Plexus.

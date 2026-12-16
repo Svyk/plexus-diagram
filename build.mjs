@@ -157,6 +157,11 @@ export async function readCss(rootDirectory = defaultRoot) {
   for (const name of names.filter((n) => n.endsWith(".css")).sort()) {
     parts.push(await readFile(resolve(root, "src/css", name), "utf8"));
   }
+  try {
+    parts.push(await readFile(resolve(root, "src/vendor/margin/kit/kit.css"), "utf8"));
+  } catch (error) {
+    if (error?.code !== "ENOENT") throw error;
+  }
   return parts.join("\n");
 }
 

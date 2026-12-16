@@ -1,0 +1,21 @@
+/* MN-2: the margin kit's colours from the Diagram's own tokens. The one place they are mapped: every kit element
+   inside a margin root (the element a pane gives createColumn, marked by kitHost) takes the --pxd-* values, which
+   the Diagram root above it already sets for light and dark. Only reader-piece code spells these classes, so this
+   rule and the kit's own load with the reader. The theme class is written first so the kit's own
+   `.mgn-root.mgn-light` stays the one rule test/build-css.test.js counts. */
+.pxd-mgn-root .mgn-light.mgn-root,
+.pxd-mgn-root .mgn-dark.mgn-root {
+  --mgn-ink: var(--pxd-text);
+  --mgn-muted: var(--pxd-muted);
+  --mgn-faint: var(--pxd-border-strong);
+  --mgn-rule: var(--pxd-border);
+  --mgn-accent: var(--pxd-accent-text);
+  --mgn-line: var(--pxd-accent);
+  --mgn-mark: var(--pxd-accent);
+  --mgn-mark-fill: var(--pxd-accent-soft);
+  --mgn-panel: var(--pxd-card);
+  --mgn-wash: var(--pxd-accent-soft);
+  --mgn-shadow: var(--pxd-shadow);
+  --mgn-focus: var(--pxd-blue-line);
+  --mgn-missing: var(--pxd-red-text);
+}

@@ -165,7 +165,7 @@ export function createAtlasView({
   // R8 M1-a: the background budget the open map's recount passes run in (tests pass their own).
   budget = null,
   // R10 X1: roam-plexus drawings (src/host/roam-plexus.js createPlexusLibrary): a factory, called on the first show, or
-  // the adapter itself; null: no Excalidraw region. `onLeaveFor(go)`: the map leaves for a drawing the way a board open does.
+  // the adapter itself; null: no Excalidraw region. `onLeaveFor(go, uid)`: the map leaves for a drawing the way a board open does.
   plexus = null,
   onLeaveFor = null,
 } = {}) {
@@ -1172,7 +1172,7 @@ export function createAtlasView({
     }
     const go = () => { try { a.open(uid, { sidebar: false }); } catch { /* adapter */ } };
     if (typeof onLeaveFor === "function") {
-      try { onLeaveFor(go); } catch { /* shell */ }
+      try { onLeaveFor(go, uid); } catch { /* shell */ }
       return;
     }
     go();

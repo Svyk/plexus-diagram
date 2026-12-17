@@ -3027,6 +3027,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       if (fold && item.pinned) return false;
       const node = rawNode(id);
       if (!node || !readPlexus(node[PROPS])?.ink) return false;
+      // Recheck the live graph right before writing: an undo, delete, or inkToDrawing may have already modified or
+      // removed the block in Roam before repull updates `board.items`.
+      if (typeof host.blockExists === "function" && host.blockExists(id) === false) return false;
+      if (typeof host.blockProps === "function") {
+        try {
+          const live = host.blockProps(id);
+          if (live === null || (live && !readPlexus(live.props)?.ink)) return false;
+        } catch { /* host without blockProps */ }
+      }
       const prev = typeof node[STR] === "string" ? node[STR] : item.string;
       if (prev === next) return true;
 

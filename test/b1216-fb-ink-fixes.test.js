@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
-import { INK_STRING, inkSnapshotString, isInkItem } from "../src/model/ink.js";
+import { INK_STRING, inkSnapshotString, isInkItem, normalizeInkItem } from "../src/model/ink.js";
 import { serializeItemLayout } from "../src/model/schema.js";
 import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
@@ -13,7 +13,7 @@ import { mountBoardView } from "../src/view/board-view.js";
 import "../src/session-ink.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
-import { installOwnClock, untilTurns } from "./fixtures/own-clock.js";
+import { installOwnClock, tick, untilTurns } from "./fixtures/own-clock.js";
 
 afterEach(() => {
   resetSessions();
@@ -260,6 +260,123 @@ test("FB-1 view: brand-new ink commits with its snapshot in one write; draw ink 
     assert.equal(f.session.board.items.has(ink.uid), false, "second Cmd+Z removes the ink");
     assert.equal(f.fake.block(ink.uid), null);
   } finally {
+    f.restore();
+  }
+});
+
+// ------------------------------------------------------------------ FB-2: No write to undone/deleted/converted ink
+test("FB-2: setInkSnapshot rechecks graph existence and ink props right before writing and never clears redoLog", async () => {
+  const { fake, session, str } = seedSession();
+  const a = await session.commitInkGroup({ strokes: circle(160, 140, 35) });
+  await session.commitMove([a], 20, 0);
+  await session.undo(); // redoLog now holds the move of `a`; `a` is back at initial position
+  assert.ok(fake.block(a));
+
+  // Simulate a block deleted in Roam (or by an in-flight undo) before session.repull() updates board.items.
+  const b = await session.commitInkGroup({ strokes: circle(220, 140, 25) });
+  await session.commitMove([b], 30, 0);
+  await session.undo(); // redoLog now holds the move of `b`
+  // Delete `b` in the underlying graph without repulling the session yet.
+  await fake.api.data.block.delete({ block: { uid: b } });
+  assert.equal(fake.block(b), null, "block b deleted from Roam graph");
+  assert.equal(session.board.items.has(b), true, "stale session model still has b before repull");
+
+  const toasts = [];
+  const offToast = session.on("toast", (t) => toasts.push(t));
+  fake.clearLog();
+  const okDeleted = await session.setInkSnapshot(b, inkSnapshotString("https://x/ghost-manual.png"), { fold: false });
+  offToast();
+
+  assert.equal(okDeleted, false, "must not write to a block deleted from the graph");
+  assert.equal(fake.writesLog().length, 0, "zero graph writes to deleted block");
+  assert.equal(toasts.length, 0, "no failure toast emitted");
+
+  // Redo MUST still work (redoLog was not cleared).
+  await session.redo();
+  assert.ok(session.board.items.has(a), "board intact after redo");
+
+  // If the block's props in the graph are no longer ink (e.g. converted by inkToDrawing before repull), skip write.
+  await fake.api.data.block.update({
+    block: { uid: a, string: "((draw1))", props: { plexus: { type: "card", x: 100, y: 100, w: 80, h: 80 } } },
+  });
+  fake.clearLog();
+  const okConverted = await session.setInkSnapshot(a, inkSnapshotString("https://x/after-convert.png"), { fold: false });
+  assert.equal(okConverted, false, "must not write when block in graph is no longer ink");
+  assert.equal(fake.writesLog().length, 0);
+  assert.equal(str(a), "((draw1))");
+});
+
+test("FB-2 view: pending debounced ink snapshots are cancelled on undo, delete, and inkToDrawing", async () => {
+  const f = mountInkBoard();
+  const prevPlexus = globalThis.RoamPlexus;
+  try {
+    const inkA = await f.session.commitInkGroup({ strokes: circle(140, 120, 30) });
+    const inkB = await f.session.commitInkGroup({ strokes: circle(220, 120, 30) });
+    const inkC = await f.session.commitInkGroup({ strokes: circle(300, 120, 30) });
+    assert.ok(inkA && inkB && inkC);
+    await flushMicro(12);
+    f.stub.flushFrames();
+
+    // 1. Move inkA -> wait until commitMove settles (400ms debounce armed), then Cmd+Z -> 0 uploads.
+    const xA0 = f.session.board.items.get(inkA).x;
+    const markA0 = f.host.undoMark();
+    f.root.focus();
+    f.view.controller.select([inkA]);
+    f.stub.dispatch(f.root, "keydown", { key: "ArrowRight" });
+    await untilTurns(f.own, () => f.host.undoMark() > markA0, 20, 20);
+    assert.notEqual(f.session.board.items.get(inkA).x, xA0, "inkA moved");
+    await flushMicro(8);
+    // Cmd+Z before the 400ms debounce fires.
+    f.stub.dispatch(f.root, "keydown", { key: "z", metaKey: true });
+    await untilTurns(f.own, () => f.session.board.items.get(inkA).x === xA0, 20, 20);
+    assert.equal(f.session.board.items.get(inkA).x, xA0, "inkA undo moved back");
+    await tick(480);
+    await flushMicro(20);
+    assert.equal(f.uploadedFiles.length, 0, "undo cancels pending debounced ink snapshot");
+
+    // 2. Move inkB -> wait until commitMove settles (400ms debounce armed), then Delete -> 0 uploads.
+    const xB0 = f.session.board.items.get(inkB).x;
+    const markB0 = f.host.undoMark();
+    f.view.controller.select([inkB]);
+    f.stub.dispatch(f.root, "keydown", { key: "ArrowRight" });
+    await untilTurns(f.own, () => f.host.undoMark() > markB0, 20, 20);
+    assert.notEqual(f.session.board.items.get(inkB).x, xB0, "inkB moved");
+    await flushMicro(8);
+    f.stub.dispatch(f.root, "keydown", { key: "Backspace" });
+    await untilTurns(f.own, () => !f.session.board.items.has(inkB), 20, 20);
+    assert.equal(f.session.board.items.has(inkB), false, "inkB deleted");
+    await tick(480);
+    await flushMicro(20);
+    assert.equal(f.uploadedFiles.length, 0, "delete cancels pending debounced ink snapshot");
+
+    // 3. Move inkC -> wait until commitMove settles (400ms debounce armed), then Open in Excalidraw (inkToDrawing) -> 0 uploads.
+    globalThis.RoamPlexus = {
+      apiVersion: 10,
+      isAvailable: () => true,
+      create: async () => ({ uid: "drawNew1" }),
+      open: () => {},
+      whenOpen: async () => ({ add: () => {} }),
+    };
+    const xC0 = f.session.board.items.get(inkC).x;
+    const markC0 = f.host.undoMark();
+    f.view.controller.select([inkC]);
+    f.stub.dispatch(f.root, "keydown", { key: "ArrowRight" });
+    await untilTurns(f.own, () => f.host.undoMark() > markC0, 20, 20);
+    assert.notEqual(f.session.board.items.get(inkC).x, xC0, "inkC moved");
+    await flushMicro(8);
+    const shellC = f.root.querySelector(`[data-uid="${inkC}"]`);
+    assert.ok(shellC, "inkC shell exists");
+    f.stub.dispatch(shellC, "contextmenu", { button: 2, clientX: 300, clientY: 120 });
+    const row = [...f.root.querySelectorAll(".pxd-menu__item")].find((n) => n.dataset.id === "ink-to-drawing");
+    assert.ok(row, "ink-to-drawing menu item exists");
+    row.click();
+    await untilTurns(f.own, () => !f.session.board.items.get(inkC)?.ink, 20, 20);
+    assert.equal(Boolean(f.session.board.items.get(inkC)?.ink), false, "inkC converted");
+    await tick(480);
+    await flushMicro(20);
+    assert.equal(f.uploadedFiles.length, 0, "inkToDrawing cancels pending debounced ink snapshot");
+  } finally {
+    globalThis.RoamPlexus = prevPlexus;
     f.restore();
   }
 });

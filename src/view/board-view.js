@@ -7438,11 +7438,12 @@ function buildBoardView(onFail, {
   const UNDO_GONE = "Can't undo that: it was undone already or a later change came after it.";
   const changeUndo = (after) => {
     const s = session;
-    if (typeof s?.undoMark !== "function" || typeof s?.undoChange !== "function") return { label: "Undo", run: () => { ctl.flush?.(); s?.undo?.(); } };
+    if (typeof s?.undoMark !== "function" || typeof s?.undoChange !== "function") return { label: "Undo", run: () => { cancelAllInkSnapshots(); ctl.flush?.(); s?.undo?.(); } };
     const mark = s.undoMark(after);
     return {
       label: "Undo",
       run: () => {
+        cancelAllInkSnapshots();
         ctl.flush?.();
         Promise.resolve(s.undoChange(mark)).then((ok) => { if (ok === false && !disposed) chrome.toast.show({ message: UNDO_GONE }); }, () => {});
       },
@@ -9623,7 +9624,12 @@ function buildBoardView(onFail, {
           void captureInkSnapshot(item.uid, { fold: false, manual: true });
         }
         break;
-      case "ink-to-drawing": if (item?.ink) void session.inkToDrawing?.(item.uid); break;
+      case "ink-to-drawing":
+        if (item?.ink) {
+          cancelInkSnapshot(item.uid);
+          void session.inkToDrawing?.(item.uid);
+        }
+        break;
       case "open-video": {
         const vid = videoUidOfItem(item);
         let own = item?.string || "";
@@ -13735,14 +13741,20 @@ function buildBoardView(onFail, {
     historyForward: () => onHistoryForward?.(),
     wrapInSection: (uids) => session.wrapInSection?.(uids),
     deleteItems: (uids, opts) => {
+      const cancelDeletingInks = () => {
+        for (const u of movedInkUids(board(), uids)) cancelInkSnapshot(u);
+      };
       const lost = cutting ? { count: 0 } : regionsLostBy(uids);
-      if (!lost.count) return session.deleteItems?.(uids, opts);
+      if (!lost.count) {
+        cancelDeletingInks();
+        return session.deleteItems?.(uids, opts);
+      }
       const noun = lost.count === 1 ? "region" : "regions";
       return new Promise((resolve) => {
         closeRegionDelete();
         regionDelete = openRegionDeleteDialog(doc, {
           message: `This image has ${lost.count} ${noun}. Deleting it breaks every reference to ${lost.count === 1 ? "it" : "them"}. Delete anyway?`,
-          onDelete: () => { closeRegionDelete(); resolve(session.deleteItems?.(uids, opts)); },
+          onDelete: () => { cancelDeletingInks(); closeRegionDelete(); resolve(session.deleteItems?.(uids, opts)); },
           onOpen: () => { try { host?.openInSidebar?.(lost.first, "mentions"); } catch { /* sidebar missing */ } },
           onCancel: () => { closeRegionDelete(); resolve(null); },
         });
@@ -13828,6 +13840,7 @@ function buildBoardView(onFail, {
     // Fix R4 + L5-C: typed text still waiting for Roam's save lands first, and any stale Plexus focus (e.g. render-page-…)
     // is resynced before undo/redo runs, so Roam never applies undo to a dead editor window instead of the board action.
     undo: () => {
+      cancelAllInkSnapshots();
       ctl.flush?.();
       const p = itemsR?.flushPending?.();
       const run = () => {
@@ -13837,6 +13850,7 @@ function buildBoardView(onFail, {
       return Promise.resolve(p ? p.then(run) : run()).finally(() => itemsR?.refreshShown?.());
     },
     redo: () => {
+      cancelAllInkSnapshots();
       ctl.flush?.();
       const p = itemsR?.flushPending?.();
       const run = () => {
@@ -18147,6 +18161,10 @@ function buildBoardView(onFail, {
     if (stop) { stop(); inkSnapTimers.delete(uid); }
     inkSnapGen.set(uid, (inkSnapGen.get(uid) || 0) + 1);
   };
+  const cancelAllInkSnapshots = () => {
+    for (const u of [...inkSnapTimers.keys()]) cancelInkSnapshot(u);
+    for (const u of [...inkSnapGen.keys()]) cancelInkSnapshot(u);
+  };
   const inkSnapshotKey = (b, r, uid) => {
     const item = b?.items.get(uid);
     const box = r?.get?.(uid);
@@ -18521,6 +18539,7 @@ function buildBoardView(onFail, {
       if (outsideQuiet) { outsideQuiet(); outsideQuiet = null; }
       if (coverWarmWait) { coverWarmWait(); coverWarmWait = null; }
       cancelImgEnqueue();
+      cancelAllInkSnapshots();
       abortViewClip();
       textDownload = null;
       try { imgIndex?.stop?.(); } catch { /* gone */ }
@@ -18929,6 +18948,7 @@ function buildBoardView(onFail, {
       try { chuteCtl?.dispose(); } catch { /* gone */ }
       chuteCtl = null;
       disposed = true;
+      cancelAllInkSnapshots();
       imgDetailsEpoch += 1;
       try { imgDetailsWake?.(); } catch { /* gone */ }
       try { offDerived?.(); } catch { /* gone */ }

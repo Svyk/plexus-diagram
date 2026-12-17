@@ -37,6 +37,11 @@ export function inkSnapshotString(url) {
   const src = String(url ?? "").trim();
   return src ? `![${INK_STRING}](${src})` : INK_STRING;
 }
+
+// True when a block string is a standalone ink snapshot image markdown (`![Ink sketch](<url>)`).
+export function isInkSnapshotString(s) {
+  return /^!\[Ink sketch\]\([^\s]+\)$/.test(String(s ?? "").trim());
+}
 // Pressure scales the half width between 0.4x and 1.6x: 0.5 (a mouse) draws the chosen width.
 const P_MIN = 0.4;
 const P_SPAN = 1.2;

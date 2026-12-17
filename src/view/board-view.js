@@ -8007,9 +8007,22 @@ function buildBoardView(onFail, {
     const r = await session.writeToGraph?.(selection.edge);
     chrome.toast.show({ message: writeToGraphMessage(r) });
   };
+  const scheduleCreatedInks = (res, seqBefore) => {
+    if (disposed || !Array.isArray(res) || !res.length) return;
+    const inks = movedInkUids(board(), res);
+    if (!inks.length) return;
+    const top = host?.undoMark?.() ?? 0;
+    const foldMark = top > seqBefore ? top : 0;
+    if (!foldMark) return;
+    for (const u of inks) scheduleInkSnapshot(u, { delay: 0, fold: true, foldMark });
+  };
   const duplicate = (uids, { dx = 24, dy = 24, asRef = false } = {}) => {
     if (!uids.length) return;
-    Promise.resolve(session.duplicateItems?.(uids, { dx, dy, asRef })).then(afterCreate("Duplicated")).catch(() => {});
+    const seqBefore = host?.undoSeq?.() ?? 0;
+    Promise.resolve(session.duplicateItems?.(uids, { dx, dy, asRef })).then((res) => {
+      afterCreate("Duplicated")(res);
+      if (!asRef) scheduleCreatedInks(res, seqBefore);
+    }).catch(() => {});
   };
   const expandOutline = (uid, patch) => {
     const preset = patch ? writeMindPreset(storage, patch) : readMindPreset(storage);
@@ -8425,7 +8438,11 @@ function buildBoardView(onFail, {
     void writeClipboard({ text: payload.text, mime: PLEXUS_MIME, data: payload.mime }).then((ok) => { if (!disposed) toast(ok ? "Copied" : "Copy failed"); });
   };
   const pastePlexus = (data, { clone = false } = {}, at = pastePoint()) => {
-    Promise.resolve(session.pasteItems?.(data, { x: at.x, y: at.y, mode: clone ? "clone" : "refs" })).then(afterCreate("Pasted")).catch(() => {});
+    const seqBefore = host?.undoSeq?.() ?? 0;
+    Promise.resolve(session.pasteItems?.(data, { x: at.x, y: at.y, mode: clone ? "clone" : "refs" })).then((res) => {
+      afterCreate("Pasted")(res);
+      if (clone) scheduleCreatedInks(res, seqBefore);
+    }).catch(() => {});
   };
   const pasteEntries = (entries, at = pastePoint()) => {
     Promise.resolve(session.pasteText?.(entries, { x: at.x, y: at.y })).then((res) => {

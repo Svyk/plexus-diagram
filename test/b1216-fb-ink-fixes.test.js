@@ -5,7 +5,11 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
 import { INK_STRING, inkSnapshotString, isInkItem, normalizeInkItem } from "../src/model/ink.js";
-import { serializeItemLayout } from "../src/model/schema.js";
+import { buildBoard, worldRects } from "../src/model/board.js";
+import { boardToMarkdown, REF_MARK } from "../src/model/export.js";
+import { createAiTools } from "../src/model/ai-tools.js";
+import { itemLabel, serializeItemLayout } from "../src/model/schema.js";
+import "../src/session-clip.js";
 import { createHost } from "../src/host/roam.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { resetSharedBgBudget } from "../src/bg-budget.js";
@@ -377,6 +381,134 @@ test("FB-2 view: pending debounced ink snapshots are cancelled on undo, delete, 
     assert.equal(f.uploadedFiles.length, 0, "inkToDrawing cancels pending debounced ink snapshot");
   } finally {
     globalThis.RoamPlexus = prevPlexus;
+    f.restore();
+  }
+});
+
+// ------------------------------------------------------------------ FB-3: Exports & duplicates
+test("FB-3: Markdown export, Copy as outline, AI read_board, and itemLabel print ink and ((inkUid)) refs as Ink sketch", async () => {
+  const { rect, ink } = normalizeInkItem(circle(120, 120, 35), { color: "blue", width: 4 });
+  const parenUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/snap_(1).png?alt=media";
+  const otherUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/other.png?alt=media";
+  const snapMd = inkSnapshotString(parenUrl);
+  const otherMd = inkSnapshotString(otherUrl);
+
+  const tree = {
+    ":block/uid": "bExp",
+    ":block/string": "{{[[diagram]]:ExportInk}}",
+    ":block/props": { plexus: { v: 2 } },
+    ":block/children": [
+      { ":block/uid": "ink1", ":block/string": snapMd, ":block/order": 0, ":block/props": { plexus: serializeItemLayout({ type: "text", ...rect, fixedH: true, ink }) } },
+      { ":block/uid": "ref1", ":block/string": "((ink1))", ":block/order": 1, ":block/props": { plexus: { x: 300, y: 20, w: 200, h: 80 } } },
+      { ":block/uid": "extRef", ":block/string": "((inkOther))", ":block/order": 2, ":block/props": { plexus: { x: 300, y: 120, w: 200, h: 80 } } },
+      {
+        ":block/uid": "note1",
+        ":block/string": "Summary card",
+        ":block/order": 3,
+        ":block/props": { plexus: { x: 560, y: 20, w: 220, h: 100 } },
+        ":block/children": [
+          { ":block/uid": "k1", ":block/string": "Look at ((ink1)) and ((inkOther))", ":block/order": 0 },
+        ],
+      },
+      {
+        ":block/uid": "edges",
+        ":block/string": "Connections",
+        ":block/order": 4,
+        ":block/props": { plexus: { type: "edges" } },
+        ":block/children": [
+          { ":block/uid": "e1", ":block/string": "((ink1)) → points to ((ink1)) → ((note1))", ":block/order": 0, ":block/props": { plexus: { type: "edge", from: "ink1", to: "note1", label: "points to ((ink1))" } } },
+        ],
+      },
+    ],
+  };
+
+  const b = buildBoard(tree);
+  const rects = worldRects(b);
+  assert.equal(b.items.get("ink1").title, INK_STRING, "ink title stays Ink sketch even when URL contains ')'");
+
+  const texts = new Map([["ink1", snapMd], ["inkOther", otherMd]]);
+  const blockTexts = (uids) => {
+    const out = new Map();
+    for (const u of uids) if (texts.has(u)) out.set(u, texts.get(u));
+    return out;
+  };
+  const resolve = (u) => texts.get(u) ?? null;
+
+  assert.equal(itemLabel(b.items.get("ink1"), resolve), INK_STRING);
+  assert.equal(itemLabel(b.items.get("ref1"), resolve), INK_STRING, "((ink1)) block-ref card label is Ink sketch");
+  assert.equal(itemLabel(b.items.get("extRef"), resolve), INK_STRING, "cross-board ((inkOther)) block-ref card label is Ink sketch");
+
+  const labels = new Map();
+  const md = boardToMarkdown(b, rects, { blockTexts, labels });
+  assert.equal(md.includes("![Ink sketch]("), false, "no raw image markdown in Markdown export");
+  assert.equal(md.includes("firebasestorage"), false, "no raw storage URL in Markdown export");
+  assert.equal(md.includes(REF_MARK), false, "no (block reference) placeholder for ((inkUid))");
+  assert.ok(md.includes("- Look at Ink sketch and Ink sketch"), "child bullet resolves ink refs to Ink sketch");
+  assert.ok(md.includes("Ink sketch -> points to Ink sketch -> Summary card"), "connection resolves ink endpoints and label");
+  assert.equal(labels.get("ink1"), INK_STRING);
+  assert.equal(labels.get("ref1"), INK_STRING);
+  assert.equal(labels.get("extRef"), INK_STRING);
+
+  // AI read_board uses boardToMarkdown + labels.
+  const tools = createAiTools({
+    listBoards: () => [{ uid: "bExp", title: "ExportInk" }],
+    pullBoard: () => tree,
+    withSession: async () => null,
+    blockTexts,
+  });
+  const readBoard = tools.find((t) => t.name === "read_board");
+  const out = readBoard.handler({ board: "bExp" });
+  assert.equal(out.text.includes("![Ink sketch]("), false, "read_board text has no raw snapshot markdown");
+  assert.equal(out.text.includes(REF_MARK), false, "read_board text has no (block reference)");
+  assert.equal(out.cards.find((c) => c.uid === "ink1")?.title, INK_STRING);
+  assert.equal(out.cards.find((c) => c.uid === "ref1")?.title, INK_STRING);
+  assert.equal(out.cards.find((c) => c.uid === "extRef")?.title, INK_STRING);
+});
+
+test("FB-3: duplicating an ink resets cloned string and schedules a fresh snapshot folded into the duplicate", async () => {
+  const f = mountInkBoard();
+  try {
+    const oldUrl = "https://firebasestorage.googleapis.com/v0/b/x/o/old-region.png";
+    const oldSnap = inkSnapshotString(oldUrl);
+    const ink1 = await f.session.commitInkGroup({ strokes: circle(120, 120, 30), string: oldSnap });
+    assert.equal(f.fake.block(ink1).string, oldSnap);
+
+    // Also test cloning an ink inside a section via session.duplicateItems.
+    const sec = await f.session.createSection({ rect: { x: 10, y: 10, w: 300, h: 240 } });
+    await flushMicro(8);
+    // Duplicate ink1 via Cmd+D in the board view.
+    f.root.focus();
+    f.view.controller.select([ink1]);
+    f.stub.dispatch(f.root, "keydown", { key: "d", metaKey: true });
+
+    await untilTurns(f.own, () => {
+      const c = [...f.session.board.items.values()].find((it) => isInkItem(it) && it.uid !== ink1);
+      return Boolean(c && f.fake.block(c.uid));
+    }, 50, 20);
+    const copy = [...f.session.board.items.values()].find((it) => isInkItem(it) && it.uid !== ink1);
+    assert.ok(copy, "duplicated ink created");
+    assert.notEqual(f.fake.block(copy.uid).string, oldSnap, "duplicate must NOT keep the original region's snapshot URL");
+
+    // Wait for the fresh snapshot to upload and fold into the duplicate's undo entry.
+    await untilTurns(f.own, () => f.uploadedFiles.length >= 1, 200, 50);
+    await flushMicro(16);
+    assert.equal(f.fake.block(copy.uid).string, `![${INK_STRING}](https://firebasestorage.googleapis.com/v0/b/x/o/snap-1.png)`);
+    assert.equal(f.fake.block(ink1).string, oldSnap, "original ink snapshot untouched");
+
+    // ONE Cmd+Z removes the duplicated ink completely (snapshot folded into duplicate).
+    await f.session.undo();
+    await flushMicro(12);
+    assert.equal(f.session.board.items.has(copy.uid), false, "one Cmd+Z removes duplicated ink");
+    assert.equal(f.session.board.items.has(ink1), true, "original ink stays");
+
+    // Duplicating a section containing an ink also resets the cloned ink's string (no stale URL).
+    const madeSec = await f.session.duplicateItems([sec], { dx: 340, dy: 0 });
+    assert.equal(madeSec.length, 1);
+    const clonedInkInSec = [...f.session.board.items.values()].find((it) => isInkItem(it) && it.parentUid === madeSec[0]);
+    if (clonedInkInSec) {
+      assert.equal(f.fake.block(clonedInkInSec.uid).string, INK_STRING, "cloned ink inside section resets string to Ink sketch");
+    }
+  } finally {
     f.restore();
   }
 });

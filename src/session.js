@@ -592,7 +592,7 @@ function writeItemString(item, string) {
   item.title = item.type === "section"
     ? firstLine(string)
     : item.type === "text" && item.ink
-      ? (firstLine(string) || INK_STRING)
+      ? INK_STRING
       : isQueryString(string) ? "Query" : firstLine(string);
 }
 

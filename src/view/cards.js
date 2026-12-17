@@ -8180,13 +8180,50 @@ export function createItemRenderer({
     if ((live.childNodes?.length || live.children?.length || 0) > 0) return true;
     return String(live.textContent || "").trim().length > 0;
   };
-  // R5 E1: never clone-freeze a root whose async React/Roam render is still empty, whose <img> has not decoded yet,
-  // or whose subtree carries a <canvas>/<iframe>/<video>/<object> (cloneNode blanks canvas bitmaps and reloads iframes).
+  // R5 E1 + C: never clone-freeze a root whose async React/Roam render is still empty, whose <img> has not decoded
+  // yet or uses a blob: URL (Roam revokes .enc blob URLs, so cloneNode blanks them), picture/highlight media roots,
+  // Roam Grid tables (mounted or hidden under roam-grid-prepaint-guard while hydrating), inline PDF readers/live
+  // embeds, or subtrees carrying <canvas>/<iframe>/<video>/<object>.
+  const isBlobUrl = (u) => /^blob:/i.test(String(u || "").trim());
   const canFreezeRoot = (node) => {
     if (!rootHasContent(node)) return false;
-    if (node.querySelector?.("canvas, iframe, video, object")) return false;
-    for (const img of node.querySelectorAll?.("img") || []) {
+    if (
+      node.classList?.contains?.("pxd-pdf-reader")
+      || node.classList?.contains?.("pxd-embed-live")
+      || node.classList?.contains?.("pxd-roam-table--grid")
+      || node.parentElement?.classList?.contains?.("pxd-item__media")
+      || node.parentElement?.classList?.contains?.("pxd-highlight-media")
+    ) return false;
+    if (node.querySelector?.("canvas, iframe, video, object, .rg-root, [data-roam-grid-uid], .pxd-pdf-reader, .pxd-embed-live, .rm-pdf-container, .rm-pdf-viewer-container, .PdfHighlighter")) return false;
+    const rmTables = node.querySelectorAll?.(".rm-table") || [];
+    if (rmTables.length) {
+      const view = doc?.defaultView;
+      for (const tbl of rmTables) {
+        if (tbl.classList?.contains?.("rg-native-hidden")) return false;
+        const vis = tbl.style?.visibility || "";
+        const disp = tbl.style?.display || "";
+        if (vis === "hidden" || disp === "none") return false;
+        if (typeof view?.getComputedStyle === "function") {
+          try {
+            const cs = view.getComputedStyle(tbl);
+            if (cs?.visibility === "hidden" || cs?.display === "none") return false;
+          } catch { /* stub */ }
+        }
+      }
+    }
+    const imgs = node.querySelectorAll?.("img") || [];
+    for (const img of imgs) {
+      const attrSrc = String(img.getAttribute?.("src") || "").trim();
+      const propSrc = String(img.src || "").trim();
+      const curSrc = String(img.currentSrc || "").trim();
+      if (isBlobUrl(attrSrc) || isBlobUrl(propSrc) || isBlobUrl(curSrc)) return false;
+      if (!attrSrc && !propSrc && !curSrc) return false;
       if (img.complete === false || (img.complete === true && Number(img.naturalWidth) === 0)) return false;
+    }
+    if (!imgs.length && node.querySelector?.(".rm-inline-img__resize, .rm-encrypted-image")) return false;
+    for (const svgImg of node.querySelectorAll?.("image") || []) {
+      const href = String(svgImg.getAttribute?.("href") || svgImg.getAttribute?.("xlink:href") || "").trim();
+      if (isBlobUrl(href)) return false;
     }
     return true;
   };

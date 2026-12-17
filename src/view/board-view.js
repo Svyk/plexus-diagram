@@ -276,7 +276,7 @@ import { cellElementOf, cellUidOf, isTableCard } from "./table-cells.js";
 import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../model/changes.js";
 import { commentTargetUid } from "../model/comments.js";
 import { LOCKED_TOAST, isBoardLocked, isItemLocked, isOwnLocked } from "../model/lock.js";
-import { INK_DEFAULT_WIDTH, INK_SNAPSHOT_MAX_SIDE, INK_SNAPSHOT_PAD, inkItemHit, inkKey, inkSnapshotString, isInkItem } from "../model/ink.js";
+import { INK_DEFAULT_WIDTH, INK_SNAPSHOT_MAX_SIDE, INK_SNAPSHOT_PAD, INK_STRING, inkItemHit, inkKey, inkSnapshotString, isInkItem, normalizeInkItem } from "../model/ink.js";
 import { inkDrawingApi } from "../session-ink.js";
 import { createInkLayer } from "./ink-layer.js";
 import { openCardFocusPopover } from "./card-focus-popover.js";
@@ -9648,8 +9648,13 @@ function buildBoardView(onFail, {
         const target = mc.kind === "edge" && edgeUid ? [edgeUid] : uids;
         if (target.length) {
           const inks = mc.kind === "edge" ? [] : target.filter((u) => isInkItem(board()?.items.get(u)));
+          const seqBefore = host?.undoSeq?.() ?? 0;
           Promise.resolve(session.setColor?.(target, arg === "none" ? null : arg)).then(() => {
-            if (!disposed) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+            if (!disposed && inks.length) {
+              const top = host?.undoMark?.() ?? 0;
+              const foldMark = top > seqBefore ? top : 0;
+              if (foldMark) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
+            }
           });
         }
         break;
@@ -10377,8 +10382,13 @@ function buildBoardView(onFail, {
         const uids = targetUids();
         if (uids.length) {
           const inks = uids.filter((u) => isInkItem(board()?.items.get(u)));
+          const seqBefore = host?.undoSeq?.() ?? 0;
           Promise.resolve(session.setColor?.(uids, c)).then(() => {
-            if (!disposed) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+            if (!disposed && inks.length) {
+              const top = host?.undoMark?.() ?? 0;
+              const foldMark = top > seqBefore ? top : 0;
+              if (foldMark) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
+            }
           });
         } else setPending("color", c);
       },
@@ -13646,15 +13656,25 @@ function buildBoardView(onFail, {
     updateEdge: (uid, patch) => session.updateEdge?.(uid, patch),
     commitMove: (uids, dx, dy) => {
       const moved = (dx || dy) ? movedInkUids(board(), uids) : [];
+      const seqBefore = host?.undoSeq?.() ?? 0;
       return Promise.resolve(session.commitMove?.(uids, dx, dy)).then((res) => {
-        if (!disposed) for (const u of moved) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+        if (!disposed && moved.length) {
+          const top = host?.undoMark?.() ?? 0;
+          const foldMark = top > seqBefore ? top : 0;
+          if (foldMark) for (const u of moved) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
+        }
         return res;
       });
     },
     commitRects: (list) => {
       const resized = (list || []).map((r) => r?.uid).filter((u) => isInkItem(board()?.items.get(u)));
+      const seqBefore = host?.undoSeq?.() ?? 0;
       return Promise.resolve(session.commitRects?.(list)).then((res) => {
-        if (!disposed) for (const u of resized) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+        if (!disposed && resized.length) {
+          const top = host?.undoMark?.() ?? 0;
+          const foldMark = top > seqBefore ? top : 0;
+          if (foldMark) for (const u of resized) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
+        }
         return res;
       });
     },
@@ -14119,10 +14139,26 @@ function buildBoardView(onFail, {
         const p = worldToScreen(vp, w);
         return { x: p.x + rootRect.left, y: p.y + rootRect.top };
       },
-      onCommit: (group) => Promise.resolve(session.commitInkGroup?.(group)).then((uid) => {
-        if (uid && !disposed) scheduleInkSnapshot(uid, { delay: 0, fold: true });
+      onCommit: async (group) => {
+        if (disposing || disposed) return session.commitInkGroup?.(group);
+        const b0 = board();
+        if (!b0 || isBoardLocked(b0)) return session.commitInkGroup?.(group);
+        const made = normalizeInkItem(group?.strokes, { color: group?.color, width: group?.width });
+        if (!made) return session.commitInkGroup?.(group);
+        const parent0 = containerAt(b0, { x: made.rect.x + made.rect.w / 2, y: made.rect.y + made.rect.h / 2 }, { rects: rects() });
+        const parentItem = parent0 && parent0 !== b0.uid ? b0.items.get(parent0) : null;
+        if (parentItem && isItemLocked(parentItem, b0)) return session.commitInkGroup?.(group);
+        const snapshot = await captureNewInkSnapshot(made);
+        if (disposing || disposed) {
+          if (snapshot?.url) { try { await host?.deleteFile?.(snapshot.url); } catch { /* best effort */ } }
+          return null;
+        }
+        const uid = await session.commitInkGroup?.({ ...group, ...(snapshot?.string ? { string: snapshot.string } : {}) });
+        if (!uid && snapshot?.url) {
+          try { await host?.deleteFile?.(snapshot.url); } catch { /* best effort */ }
+        }
         return uid;
-      }),
+      },
       eraseCandidates: (trail, radius) => inkHitsAt(trail, radius),
       onErase: (uids) => {
         for (const u of uids || []) cancelInkSnapshot(u);
@@ -18084,7 +18120,7 @@ function buildBoardView(onFail, {
     }
     return "";
   };
-  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground(), crop = null, padding = undefined, imageInset = undefined } = {}) => {
+  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground(), crop = null, padding = undefined, imageInset = undefined, rectsMap = null } = {}) => {
     const pictured = uids ? sliceBoard(b, uids) : b;
     const hrefs = new Map();
     for (const item of pictured.items.values()) {
@@ -18097,7 +18133,7 @@ function buildBoardView(onFail, {
     if (crop) opts.crop = crop;
     if (padding !== undefined) opts.padding = padding;
     if (imageInset !== undefined) opts.imageInset = imageInset;
-    const text = boardToSvg(pictured, rects(), opts);
+    const text = boardToSvg(pictured, rectsMap || rects(), opts);
     return dropExternalImages(text);
   };
 
@@ -18131,7 +18167,50 @@ function buildBoardView(onFail, {
     }
     return [...out];
   };
-  async function captureInkSnapshot(uid, { fold = true, manual = false } = {}) {
+  async function captureNewInkSnapshot(made) {
+    if (disposing || disposed || !made) return null;
+    if (typeof host?.uploadFile !== "function") return null;
+    const b0 = board();
+    const r0 = rects();
+    const box0 = made.rect;
+    if (!b0 || !box0 || !(box0.w > 0) || !(box0.h > 0)) return null;
+    const tempUid = "__pxd-pending-ink__";
+    const tempItem = {
+      uid: tempUid,
+      type: "text",
+      kind: "text",
+      x: box0.x,
+      y: box0.y,
+      w: box0.w,
+      h: box0.h,
+      color: made.ink?.color || "",
+      ink: made.ink,
+      string: INK_STRING,
+      title: INK_STRING,
+    };
+    const items = new Map(b0.items);
+    items.set(tempUid, tempItem);
+    const synthBoard = { ...b0, items, order: [...(b0.order || []), tempUid] };
+    const synthRects = new Map(r0);
+    synthRects.set(tempUid, box0);
+    const pad = INK_SNAPSHOT_PAD;
+    const cropBox = { x: box0.x - pad, y: box0.y - pad, w: box0.w + pad * 2, h: box0.h + pad * 2 };
+    const sliced = sliceRegion(synthBoard, synthRects, cropBox, { topUids: [tempUid] });
+    try {
+      const dark = root.classList.contains("pxd-root--dark");
+      const svg = await svgOf(sliced, null, { dark, background: null, crop: box0, padding: pad, imageInset: 1, rectsMap: synthRects });
+      if (disposing || disposed) return null;
+      const blob = await rasterizeSvg(doc, svg, INK_SNAPSHOT_MAX_SIDE);
+      if (!blob || disposing || disposed) return null;
+      const file = typeof File === "function" ? new File([blob], "ink-sketch.png", { type: "image/png" }) : blob;
+      const url = String(await host.uploadFile(file) || "").trim();
+      if (!url) return null;
+      return { url, string: inkSnapshotString(url) };
+    } catch {
+      return null;
+    }
+  }
+  async function captureInkSnapshot(uid, { fold = true, foldMark = null, manual = false } = {}) {
     if (disposed || !uid) return false;
     const b0 = board();
     const item0 = b0?.items.get(uid);
@@ -18175,7 +18254,7 @@ function buildBoardView(onFail, {
       const item1 = b1?.items.get(uid);
       if (!isInkItem(item1) || isBoardLocked(b1) || isItemLocked(item1, b1)) return false;
       if (inkSnapshotKey(b1, rects(), uid) !== startKey) return false;
-      const ok = await session.setInkSnapshot?.(uid, inkSnapshotString(url), { fold });
+      const ok = await session.setInkSnapshot?.(uid, inkSnapshotString(url), { fold, foldMark });
       if (manual && !disposed) toast(ok ? "Snapshot updated" : "Snapshot failed");
       return Boolean(ok);
     } catch {
@@ -18183,16 +18262,16 @@ function buildBoardView(onFail, {
       return false;
     }
   }
-  function scheduleInkSnapshot(uid, { delay = INK_SNAPSHOT_DEBOUNCE_MS, fold = true } = {}) {
+  function scheduleInkSnapshot(uid, { delay = INK_SNAPSHOT_DEBOUNCE_MS, fold = true, foldMark = null } = {}) {
     if (disposed || !uid) return;
     cancelInkSnapshot(uid);
     if (!(delay > 0)) {
-      void captureInkSnapshot(uid, { fold, manual: false });
+      void captureInkSnapshot(uid, { fold, foldMark, manual: false });
       return;
     }
     const cancel = timers.later(() => {
       inkSnapTimers.delete(uid);
-      void captureInkSnapshot(uid, { fold, manual: false });
+      void captureInkSnapshot(uid, { fold, foldMark, manual: false });
     }, delay);
     inkSnapTimers.set(uid, cancel);
   }

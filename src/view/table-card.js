@@ -26,6 +26,73 @@ function isHiddenNode(node, view) {
   return false;
 }
 
+function setStyleImportant(st, prop, camel, value) {
+  if (!st) return;
+  if (typeof st.getPropertyValue === "function" && typeof st.getPropertyPriority === "function") {
+    if (st.getPropertyValue(prop) === value && st.getPropertyPriority(prop) === "important") return;
+    st.setProperty(prop, value, "important");
+    return;
+  }
+  if (st[prop] === value && (!camel || st[camel] === value)) return;
+  if (typeof st.setProperty === "function") st.setProperty(prop, value, "important");
+  else st[prop] = value;
+  if (camel) st[camel] = value;
+}
+
+function gridRootOf(root) {
+  return root?.querySelector?.(".rg-root, [data-roam-grid-uid]") || null;
+}
+
+function nativeTableOf(root) {
+  if (!root) return null;
+  if (typeof root.querySelectorAll === "function") {
+    for (const t of root.querySelectorAll("table")) {
+      if (!t.closest?.(".rg-native-hidden, .rg-root")) return t;
+    }
+    for (const w of root.querySelectorAll(".roam-table, .rm-table")) {
+      if (!w.classList?.contains?.("rg-native-hidden") && !w.closest?.(".rg-root")) return w;
+    }
+  }
+  const hit = root.querySelector?.("table") || root.querySelector?.(".roam-table, .rm-table") || null;
+  if (!hit || hit.closest?.(".rg-native-hidden, .rg-root")) return null;
+  return hit;
+}
+
+function syncGridHost(host, fit, scope, { notifyLarge = false } = {}) {
+  const rg = gridRootOf(scope || fit);
+  if (!rg) return false;
+  for (let cur = rg.parentElement; cur && cur !== fit && cur !== host; cur = cur.parentElement) {
+    const st = cur.style;
+    if (!st) continue;
+    const tag = String(cur.tagName || "").toUpperCase();
+    if (tag === "SPAN") setStyleImportant(st, "display", "display", "block");
+    setStyleImportant(st, "height", "height", "100%");
+    setStyleImportant(st, "min-height", "minHeight", "0");
+    if (st.width && st.width !== "100%") setStyleImportant(st, "width", "width", "100%");
+    if (st.maxWidth && st.maxWidth !== "none" && st.maxWidth !== "100%") setStyleImportant(st, "max-width", "maxWidth", "none");
+  }
+  const rgs = rg.style;
+  if (rgs) {
+    setStyleImportant(rgs, "width", "width", "100%");
+    setStyleImportant(rgs, "height", "height", "100%");
+    setStyleImportant(rgs, "max-width", "maxWidth", "none");
+    setStyleImportant(rgs, "min-width", "minWidth", "0");
+    setStyleImportant(rgs, "margin", "margin", "0");
+  }
+  const vp = rg.querySelector?.(".rg-viewport") || null;
+  if (vp?.style) {
+    setStyleImportant(vp.style, "max-height", "maxHeight", "none");
+    setStyleImportant(vp.style, "min-height", "minHeight", "0");
+  }
+  if (notifyLarge && rg.classList?.contains?.("rg-large-root") && vp && typeof vp.dispatchEvent === "function") {
+    try {
+      const Ev = host?.ownerDocument?.defaultView?.Event || globalThis.Event;
+      vp.dispatchEvent(typeof Ev === "function" ? new Ev("scroll") : { type: "scroll" });
+    } catch { /* stub */ }
+  }
+  return true;
+}
+
 export function fitTableHost(host, fit, scope, cardRect = null) {
   if (!host || !fit) return false;
   const clearFit = () => {
@@ -36,9 +103,16 @@ export function fitTableHost(host, fit, scope, cardRect = null) {
     if (fit.style.marginBottom) fit.style.marginBottom = "";
     if (host.style?.overflowX) host.style.overflowX = "";
   };
-  if (host.classList?.contains?.("pxd-roam-table--grid")) { clearFit(); host.__pxdScaledH = 0; return false; }
   const root = scope || fit;
-  const table = root.querySelector?.("table") || root.querySelector?.(".roam-table, .rm-table");
+  const rg = gridRootOf(root);
+  if (rg || host.classList?.contains?.("pxd-roam-table--grid")) {
+    if (rg) host.classList?.add?.("pxd-roam-table--grid");
+    clearFit();
+    host.__pxdScaledH = 0;
+    if (rg) syncGridHost(host, fit, root, { notifyLarge: Boolean(cardRect) });
+    return false;
+  }
+  const table = nativeTableOf(root);
   if (!table) { clearFit(); host.__pxdScaledH = 0; return false; }
   // Measure natural unscaled table + non-outline scroller content (never sibling outline children in fit).
   clearFit();
@@ -117,16 +191,22 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
     ? (id) => view.cancelAnimationFrame(id)
     : (typeof globalThis.cancelAnimationFrame === "function" ? (id) => globalThis.cancelAnimationFrame(id) : null);
 
-  const seeGrid = () => Boolean(live.querySelector?.("[data-roam-grid-uid], .rg-root"));
+  const seeGrid = () => Boolean(gridRootOf(live));
   let lastCardRect = cardRect && typeof cardRect === "object" ? cardRect : null;
   let fitRaf = null;
   let fittedThisFrame = false;
   let fitPending = false;
+  const applyGridClass = () => {
+    rec.grid = seeGrid();
+    host.classList.toggle("pxd-roam-table--grid", rec.grid);
+    return rec.grid;
+  };
   const flushFitFrame = () => {
     fitRaf = null;
     fittedThisFrame = false;
     if (!fitPending) return;
     fitPending = false;
+    applyGridClass();
     fitTableHost(host, fit, live, lastCardRect);
   };
   const armFitFrame = () => {
@@ -140,6 +220,10 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
   };
   const fitNativeTable = (nextRect = null) => {
     if (nextRect && typeof nextRect === "object") lastCardRect = nextRect;
+    if (applyGridClass()) {
+      fitTableHost(host, fit, live, lastCardRect || nextRect || {});
+      return;
+    }
     if (fittedThisFrame) {
       scheduleFit();
       return;
@@ -151,9 +235,7 @@ export function mountRoamTable(doc, parent, { uid, renderBlock, portalParent, un
     }
   };
   const syncGrid = ({ deferred = false } = {}) => {
-    rec.grid = seeGrid();
-    host.classList.toggle("pxd-roam-table--grid", rec.grid);
-    if (rec.grid) {
+    if (applyGridClass()) {
       fitTableHost(host, fit, live, lastCardRect);
       return;
     }

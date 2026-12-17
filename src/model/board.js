@@ -31,7 +31,7 @@ import { drawingRefModel, isDrawingString } from "./drawing-card.js";
 import { shapeRefModel } from "./plexus-library.js";
 import { isContainerString, parseRegion } from "./regions.js";
 import { SHEET_TYPE, isSheetString } from "./sheet-block.js";
-import { readLift } from "./ink.js";
+import { INK_STRING, readLift } from "./ink.js";
 import { listFromNodes } from "./snapshots.js";
 import { parseTrails } from "./trails.js";
 import { imageSrc } from "./export.js";
@@ -255,6 +255,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
       else if (isQueryString(cstring)) title = "Query";
       else if (isRoamTableString(cstring)) title = kids.length ? rowsCaption(kids.length) : "Table";
       else if (tableKid) title = firstLine(cstring) || rowsCaption(sortedChildren(tableKid).length);
+      else if (type === "text" && layout.ink) title = firstLine(cstring) || INK_STRING;
       else title = firstLine(cstring);
       let regionDrawing;
       let highlight;

@@ -692,6 +692,9 @@ function kidRowsOf(list, depth = 1, budget = { n: 0 }) {
 }
 
 function cardContentKey(item, live = false, pdfOpen = false, chipSig = "", coverSig = "") {
+  if (item.type === "text" && item.ink) {
+    return ["ink", item.color || "", inkKey(item.ink), item.lift?.layer || ""].join("\u0001");
+  }
   if (isSticky(item)) {
     return ["sticky", live ? "live" : item.string, item.min ? "m" : "", item.fontSize || "", item.textColor || "", item.align || ""].join("\u0001");
   }

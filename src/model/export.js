@@ -92,6 +92,39 @@ export function sliceBoard(board, uids) {
   return { ...board, items, order, edges };
 }
 
+// Items whose rect intersects `box` (plus any `topUids`), ordered with non-ink first, other ink next, and `topUids`
+// last so the target ink strokes draw on top of every card or picture under them. Edges attached to `topUids` stay out.
+export function sliceRegion(board, rects, box, { topUids = [], rawInk = false } = {}) {
+  const top = new Set(topUids || []);
+  const want = new Set();
+  const baseOrder = [];
+  const inkOrder = [];
+  const topOrder = [];
+  const validBox = box && Number.isFinite(box.x) && Number.isFinite(box.y) && Number.isFinite(box.w) && Number.isFinite(box.h) && box.w > 0 && box.h > 0;
+  for (const uid of board?.order || []) {
+    const item = board.items.get(uid);
+    const r = rects?.get?.(uid);
+    if (!item || !r) continue;
+    if (!rawInk && item.lift?.layer === "raw" && !top.has(uid)) continue;
+    const hit = top.has(uid) || (validBox && r.x < box.x + box.w && r.x + r.w > box.x && r.y < box.y + box.h && r.y + r.h > box.y);
+    if (!hit) continue;
+    want.add(uid);
+    if (top.has(uid)) topOrder.push(uid);
+    else if (item.ink) inkOrder.push(uid);
+    else baseOrder.push(uid);
+  }
+  const order = [...baseOrder, ...inkOrder, ...topOrder];
+  const items = new Map();
+  for (const uid of order) items.set(uid, board.items.get(uid));
+  const edges = new Map();
+  for (const [uid, edge] of board?.edges || []) {
+    if (edge?.valid && want.has(edge.from) && want.has(edge.to) && !top.has(edge.from) && !top.has(edge.to)) {
+      edges.set(uid, edge);
+    }
+  }
+  return { ...board, items, order, edges };
+}
+
 // A canvas taints on any non-data image. Drop those tags; data URLs stay.
 export function dropExternalImages(svg) {
   return String(svg ?? "").replace(/<image\b[^>]*\/>/g, (tag) => {
@@ -103,7 +136,7 @@ export function dropExternalImages(svg) {
 }
 
 const imageHrefOf = (item, imageHrefs) => {
-  if (!imageHrefs || item.kind !== "image") return "";
+  if (!imageHrefs || (item.kind !== "image" && item.kind !== "block")) return "";
   const href = typeof imageHrefs.get === "function" ? imageHrefs.get(item.uid) : imageHrefs[item.uid];
   return typeof href === "string" && href.startsWith("data:") ? href : "";
 };
@@ -197,7 +230,7 @@ export function backdropSvg(bg, box) {
 // background: null draws the plain theme colour (the static picture); "transparent" draws no canvas at all; an object
 // ({ surface, pattern, dot, major }, from the view) draws the board's tone and grid (backdropSvg). blockText(uid) gives
 // a referenced block's string, for text that shows a block ref.
-export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, background = null, blockText = null, faces = null, bodies = null, rawInk = false } = {}) {
+export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems = 500, imageHrefs = null, background = null, blockText = null, faces = null, bodies = null, rawInk = false, crop = null, imageInset = 8 } = {}) {
   const mode = dark ? "dark" : "light";
   const theme = THEME[mode];
   const hex = (color) => (typeof color === "string" && /^#[0-9a-f]{6}$/.test(color) ? [color, color, color] : HEX[mode][PALETTE.includes(color) ? color : "gray"]);
@@ -241,28 +274,36 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
     const nb = mindNodeRect(board.items.get(edge.to), b, edge.toBlock);
     drawnEdges.push({ edge, path: edgePath({ a: na || a, b: nb || b, fromSide: na ? "auto" : edge.fromSide, toSide: nb ? "auto" : edge.toSide, route: edge.route }) });
   }
-  const rawBounds = boundsOf(included.map((i) => rects.get(i.uid))) ?? { x: 0, y: 0, w: 0, h: 0 };
-  const bounds = { x: rawBounds.x, y: rawBounds.y, w: rawBounds.w, h: rawBounds.h };
-  let minX = bounds.x;
-  let minY = bounds.y;
-  let maxX = bounds.x + bounds.w;
-  let maxY = bounds.y + bounds.h;
-  for (const { path } of drawnEdges) {
-    for (const p of path.points || [path.start, path.end, path.mid]) {
-      if (p.x < minX) minX = p.x;
-      if (p.y < minY) minY = p.y;
-      if (p.x > maxX) maxX = p.x;
-      if (p.y > maxY) maxY = p.y;
+  let vx, vy, vw, vh;
+  if (crop && Number.isFinite(crop.x) && Number.isFinite(crop.y) && Number.isFinite(crop.w) && Number.isFinite(crop.h) && crop.w > 0 && crop.h > 0) {
+    vx = crop.x - padding;
+    vy = crop.y - padding;
+    vw = Math.max(1, crop.w + padding * 2);
+    vh = Math.max(1, crop.h + padding * 2);
+  } else {
+    const rawBounds = boundsOf(included.map((i) => rects.get(i.uid))) ?? { x: 0, y: 0, w: 0, h: 0 };
+    const bounds = { x: rawBounds.x, y: rawBounds.y, w: rawBounds.w, h: rawBounds.h };
+    let minX = bounds.x;
+    let minY = bounds.y;
+    let maxX = bounds.x + bounds.w;
+    let maxY = bounds.y + bounds.h;
+    for (const { path } of drawnEdges) {
+      for (const p of path.points || [path.start, path.end, path.mid]) {
+        if (p.x < minX) minX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y > maxY) maxY = p.y;
+      }
     }
+    bounds.x = minX;
+    bounds.y = minY;
+    bounds.w = Math.max(0, maxX - minX);
+    bounds.h = Math.max(0, maxY - minY);
+    vx = bounds.x - padding;
+    vy = bounds.y - padding;
+    vw = Math.max(1, bounds.w + padding * 2);
+    vh = Math.max(1, bounds.h + padding * 2);
   }
-  bounds.x = minX;
-  bounds.y = minY;
-  bounds.w = Math.max(0, maxX - minX);
-  bounds.h = Math.max(0, maxY - minY);
-  const vx = bounds.x - padding;
-  const vy = bounds.y - padding;
-  const vw = Math.max(1, bounds.w + padding * 2);
-  const vh = Math.max(1, bounds.h + padding * 2);
   const out = [];
   out.push(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${n1(vx)} ${n1(vy)} ${n1(vw)} ${n1(vh)}" width="${n1(vw)}" height="${n1(vh)}" font-family="system-ui, -apple-system, Segoe UI, sans-serif">`);
   out.push(`<title>${esc(board.title || "Board")}</title>`);
@@ -326,7 +367,8 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
         // lifted highlighter band is translucent; the raw layer of a lift is drawn only when asked for.
         if (item.lift?.layer !== "raw" || rawInk) {
           const fit = inkFit(item.ink, r);
-          const colour = item.ink.color ? hex(item.ink.color)[0] : theme.text;
+          const inkTint = item.color || item.ink.color;
+          const colour = inkTint ? hex(inkTint)[0] : theme.text;
           const paths = inkSvgPaths(item.ink).map((d) => `<path d="${d}"/>`).join("");
           body.push(`<g transform="translate(${n1(fit.ox)} ${n1(fit.oy)}) scale(${Math.round(fit.s * 10000) / 10000})" fill="${colour}"${item.lift?.layer === "band" ? ' fill-opacity="0.4"' : ""}>${paths}</g>`);
         }
@@ -349,9 +391,10 @@ export function boardToSvg(board, rects, { dark = false, padding = 48, maxItems 
         const b = faceBox(r, face.aspect);
         body.push(face.render({ x: n1(b.x), y: n1(b.y), w: n1(b.w), h: n1(b.h) }));
       } else if (picture) {
-        const ix = r.x + 8;
-        const iy = r.y + 8;
-        body.push(`<image href="${esc(picture)}" x="${n1(ix)}" y="${n1(iy)}" width="${n1(Math.max(1, r.w - 16))}" height="${n1(Math.max(1, r.h - 16))}" preserveAspectRatio="xMidYMid meet"/>`);
+        const inset = Number.isFinite(imageInset) ? Math.max(0, imageInset) : 8;
+        const ix = r.x + inset;
+        const iy = r.y + inset;
+        body.push(`<image href="${esc(picture)}" x="${n1(ix)}" y="${n1(iy)}" width="${n1(Math.max(1, r.w - inset * 2))}" height="${n1(Math.max(1, r.h - inset * 2))}" preserveAspectRatio="xMidYMid meet"/>`);
       } else if (bodies?.get?.(item.uid)) {
         const color = item.textColor ? hex(item.textColor)[2] : theme.text;
         body.push(bodies.get(item.uid).render({ x: r.x + 12, y: r.y + 10, w: Math.max(1, r.w - 24), h: Math.max(1, r.h - 14) }, { size: item.fontSize || 14, color, clip: `url(#${clip})` }));

@@ -889,3 +889,14 @@ A note lifted from paper keeps its ink: a PDF pen note holds `plexus-ink` in its
 | `host.dropProp(uid, key)` (src/host/roam.js) | One prop off a block; every other prop stays. Returns false when the key was not there. |
 | Note menu `Remove ink…` (src/view/read-margin.js) | In the PDF reader's note menu (`⋯`) for a note with ink: the menu turns into a question (`.pxd-mgn-menu__ask`, Remove ink / Cancel, Cancel focused); Remove calls `margin.removeInk`. `data-mgn-act`: `ink`, `ink-yes`, `ink-no`. |
 | `INK_ASK`, `INK_ASK_PDF` (src/view/read-margin.js) | MN14-F. The Remove ink question: `INK_ASK_PDF` ("… The pen strokes also leave the PDF page.") when `margin.inkOf(note).onPdf`, else `INK_ASK`. |
+
+## Ink text-side snapshots
+
+A board pen drawing writes a cropped PNG snapshot of the board region inside its bounding box (cards and pictures under it, ink strokes on top) into the ink block's string as `![Ink sketch](<url>)`, folded into the creation or edit's undo entry. On the board the ink card continues to render as SVG strokes only, recognised from `plexus.ink` props.
+
+| Export | Contract |
+| --- | --- |
+| `INK_SNAPSHOT_PAD`, `INK_SNAPSHOT_MAX_SIDE`, `isInkItem(item)`, `inkSnapshotString(url)` (src/model/ink.js) | Padding (`16` world px) and max PNG side (`1024` px) for ink snapshots; `isInkItem` tests `item.type === "text" && Boolean(item.ink)` (props, never string equality); `inkSnapshotString` returns `![Ink sketch](<url>)` or falls back to `INK_STRING`. |
+| `sliceRegion(board, rects, box, { topUids, rawInk })` (src/model/export.js) | Slices items overlapping `box` plus `topUids`, ordered non-ink, other ink, then `topUids` last so target ink draws on top; excludes edges attached to `topUids`. `boardToSvg` also accepts `crop` (`{ x, y, w, h }`) and `imageInset` (default `8`). |
+| session `setInkSnapshot(uid, string, { fold = false })` (src/session-ink.js) | Updates an ink block's string; `fold: true` passes `{ fold: true }` to `host.group` so the write folds into the top native undo chunk (one Cmd+Z removes the ink or reverts the move/edit). |
+| view `refreshInkSnapshot(uid)` (src/view/board-view.js) | Captures, uploads and writes a fresh cropped PNG snapshot for an ink item (also wired to the ink card context menu's **Refresh snapshot** row). |

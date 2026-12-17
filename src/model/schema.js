@@ -2,7 +2,7 @@ import { trim, trimEnd } from "../text-fast.js";
 import { isShape } from "./shapes.js";
 import { isContainerString, parseRegion } from "./regions.js";
 import { attrName } from "./attr-model.js";
-import { readInk, writeInk } from "./ink.js";
+import { INK_STRING, readInk, writeInk } from "./ink.js";
 
 export const PLEXUS_KEY = "plexus";
 export const SCHEMA_VERSION = 2;
@@ -578,6 +578,7 @@ export function firstLine(s) {
 export function itemLabel(item, resolve) {
   const own = trim(String(item?.title ?? ""));
   if (own) return own;
+  if (item?.ink) return INK_STRING;
   if (item?.kind === "block" && item.target?.uid) {
     let text = null;
     try { text = typeof resolve === "function" ? resolve(item.target.uid) : null; } catch { text = null; }

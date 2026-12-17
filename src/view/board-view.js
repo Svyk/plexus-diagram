@@ -71,7 +71,7 @@ import { PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
 import { createCoverStore } from "../host/cover-store.js";
 import { chipsForPdf } from "../model/pdf-chips.js";
 import { expandDateHighlights, highlightRows, placeHighlights } from "../model/highlight-pick.js";
-import { extractBlockImages, isDailyTitle, libraryQuickItem, parsePageRange } from "../model/library.js";
+import { extractBlockImages, isDailyTitle, isEncryptedUploadUrl, libraryQuickItem, parsePageRange } from "../model/library.js";
 import { highlightLensTag, lensBright, lensCatalog, tagsForCard } from "../model/lens.js";
 import { HALO_PULL_LIGHT, company, haloRefs, headerText, readHaloPull } from "../model/halo.js";
 import { openHaloPopover } from "./halo-pop.js";
@@ -120,7 +120,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard, sliceRegion } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -275,7 +275,7 @@ import { cellElementOf, cellUidOf, isTableCard } from "./table-cells.js";
 import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../model/changes.js";
 import { commentTargetUid } from "../model/comments.js";
 import { LOCKED_TOAST, isBoardLocked, isItemLocked, isOwnLocked } from "../model/lock.js";
-import { INK_DEFAULT_WIDTH, inkItemHit } from "../model/ink.js";
+import { INK_DEFAULT_WIDTH, INK_SNAPSHOT_MAX_SIDE, INK_SNAPSHOT_PAD, inkItemHit, inkKey, inkSnapshotString, isInkItem } from "../model/ink.js";
 import { inkDrawingApi } from "../session-ink.js";
 import { createInkLayer } from "./ink-layer.js";
 import { openCardFocusPopover } from "./card-focus-popover.js";
@@ -8709,7 +8709,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && (liftOffers.has(item.uid) || liftSheetsHere()), isHighlight: item?.kind === "highlight", hlRun: hlRulesNow().length > 0 && isHlCard(item), clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), printText: Boolean(textPrintSpec(item)), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && (liftOffers.has(item.uid) || liftSheetsHere()), isHighlight: item?.kind === "highlight", hlRun: hlRulesNow().length > 0 && isHlCard(item), clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), printText: Boolean(textPrintSpec(item)), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", isInk: isInkItem(item), canUpload: typeof host?.uploadFile === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8733,7 +8733,7 @@ function buildBoardView(onFail, {
           ...(item?.look === "lane" ? { lane: { bound: item.laneAttr || null, fields: session.laneFieldsFor?.(item.uid) ?? laneFields(tableRows(b)), fresh: item.laneAttr ? (session.laneNewValues?.(item.uid) ?? []) : [] } } : {}),
         };
       }
-      case "text": return { item, chute: item?.chute || null, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+      case "text": return { item, chute: item?.chute || null, isInk: isInkItem(item), canUpload: typeof host?.uploadFile === "function", pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       case "edge": { const e = uid ? b?.edges.get(uid) : null; return { item: e, dir: e?.dir, route: e?.route, dash: e?.dash, blockEnd: Boolean(e?.fromBlock || e?.toBlock) }; }
       case "multi": {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);
@@ -9615,6 +9615,12 @@ function buildBoardView(onFail, {
         })();
         break;
       }
+      case "refresh-ink-snapshot":
+        if (isInkItem(item)) {
+          cancelInkSnapshot(item.uid);
+          void captureInkSnapshot(item.uid, { fold: false, manual: true });
+        }
+        break;
       case "ink-to-drawing": if (item?.ink) void session.inkToDrawing?.(item.uid); break;
       case "open-video": {
         const vid = videoUidOfItem(item);
@@ -9636,7 +9642,16 @@ function buildBoardView(onFail, {
       }
       case "duplicate": duplicate(uids); break;
       case "duplicate-ref": duplicate(uids, { asRef: true }); break;
-      case "color": { const target = mc.kind === "edge" && edgeUid ? [edgeUid] : uids; if (target.length) void session.setColor?.(target, arg === "none" ? null : arg); break; }
+      case "color": {
+        const target = mc.kind === "edge" && edgeUid ? [edgeUid] : uids;
+        if (target.length) {
+          const inks = mc.kind === "edge" ? [] : target.filter((u) => isInkItem(board()?.items.get(u)));
+          Promise.resolve(session.setColor?.(target, arg === "none" ? null : arg)).then(() => {
+            if (!disposed) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+          });
+        }
+        break;
+      }
       case "show-as-card": if (item) void session.setLook?.(item.uid, "card"); break;
       case "show-as-block": if (item) void session.setLook?.(item.uid, "block"); break;
       case "fold": setFolded(uids, true); break;
@@ -10358,8 +10373,12 @@ function buildBoardView(onFail, {
       openOutline: () => openBoardOutline(),
       setColor: (c) => {
         const uids = targetUids();
-        if (uids.length) void session.setColor?.(uids, c);
-        else setPending("color", c);
+        if (uids.length) {
+          const inks = uids.filter((u) => isInkItem(board()?.items.get(u)));
+          Promise.resolve(session.setColor?.(uids, c)).then(() => {
+            if (!disposed) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+          });
+        } else setPending("color", c);
       },
       setHighlightColor: (name) => {
         const it = singleItem() || barCard();
@@ -13615,8 +13634,20 @@ function buildBoardView(onFail, {
     childEndOf: (edgeUid) => childEndOf(edgeUid),
     openOutside: (uid) => openOutside(uid),
     updateEdge: (uid, patch) => session.updateEdge?.(uid, patch),
-    commitMove: (uids, dx, dy) => session.commitMove?.(uids, dx, dy),
-    commitRects: (list) => session.commitRects?.(list),
+    commitMove: (uids, dx, dy) => {
+      const moved = (dx || dy) ? movedInkUids(board(), uids) : [];
+      return Promise.resolve(session.commitMove?.(uids, dx, dy)).then((res) => {
+        if (!disposed) for (const u of moved) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+        return res;
+      });
+    },
+    commitRects: (list) => {
+      const resized = (list || []).map((r) => r?.uid).filter((u) => isInkItem(board()?.items.get(u)));
+      return Promise.resolve(session.commitRects?.(list)).then((res) => {
+        if (!disposed) for (const u of resized) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true });
+        return res;
+      });
+    },
     imageAspectOf: (uid) => itemsR.imageAspectOf?.(uid) || null,
     tableFitHeightOf: (uid, w) => itemsR.tableFitHeightOf?.(uid, w) ?? null,
     highlightFitHeightOf: (uid, w) => itemsR.highlightFitHeightOf?.(uid, w) ?? null,
@@ -14078,9 +14109,15 @@ function buildBoardView(onFail, {
         const p = worldToScreen(vp, w);
         return { x: p.x + rootRect.left, y: p.y + rootRect.top };
       },
-      onCommit: (group) => session.commitInkGroup?.(group),
+      onCommit: (group) => Promise.resolve(session.commitInkGroup?.(group)).then((uid) => {
+        if (uid && !disposed) scheduleInkSnapshot(uid, { delay: 0, fold: true });
+        return uid;
+      }),
       eraseCandidates: (trail, radius) => inkHitsAt(trail, radius),
-      onErase: (uids) => { void session.eraseInk?.(uids); },
+      onErase: (uids) => {
+        for (const u of uids || []) cancelInkSnapshot(u);
+        void session.eraseInk?.(uids);
+      },
       markErasing: (uids) => markInkErase(uids),
       isLocked: () => isBoardLocked(board()),
       onLocked: () => toast(LOCKED_TOAST),
@@ -17905,23 +17942,63 @@ function buildBoardView(onFail, {
     const d = String(date.getDate()).padStart(2, "0");
     return `${y}-${m}-${d}`;
   };
-  const blobToDataUrl = (blob) => new Promise((resolve) => {
+  const blobToDataUrl = async (blob) => {
+    if (!blob) return "";
     const Reader = globalThis.FileReader;
-    if (typeof Reader !== "function" || !blob) { resolve(""); return; }
-    const reader = new Reader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-    reader.onerror = () => resolve("");
-    try { reader.readAsDataURL(blob); } catch { resolve(""); }
-  });
+    if (typeof Reader === "function") {
+      return new Promise((resolve) => {
+        const reader = new Reader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => resolve("");
+        try { reader.readAsDataURL(blob); } catch { resolve(""); }
+      });
+    }
+    if (typeof blob.arrayBuffer === "function" && typeof globalThis.btoa === "function") {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+        return `data:${blob.type || "application/octet-stream"};base64,${globalThis.btoa(bin)}`;
+      } catch { return ""; }
+    }
+    return "";
+  };
   const dataUrlFor = async (src) => {
     if (typeof src !== "string" || !src) return "";
     if (src.startsWith("data:")) return src;
-    if (typeof host?.getFile !== "function") return "";
-    try {
-      const file = await host.getFile(src);
-      const data = await blobToDataUrl(file);
-      return data.startsWith("data:") ? data : "";
-    } catch { return ""; }
+    const enc = isEncryptedUploadUrl(src);
+    if (typeof host?.getFile === "function") {
+      try {
+        const file = await host.getFile(src);
+        const data = await blobToDataUrl(file);
+        if (data.startsWith("data:")) return data;
+      } catch { /* try next for non-enc */ }
+    }
+    // Encrypted (.enc) files decrypt only through host.getFile — never fetch or proxy them, never persist readable bytes.
+    if (enc) return "";
+    const winFetch = doc.defaultView?.fetch?.bind?.(doc.defaultView) || globalThis.fetch?.bind?.(globalThis);
+    if (typeof winFetch === "function") {
+      try {
+        const res = await winFetch(src, { mode: "cors" });
+        if (res?.ok) {
+          const data = await blobToDataUrl(await res.blob());
+          if (data.startsWith("data:")) return data;
+        }
+      } catch { /* CORS blocked */ }
+    }
+    if (readSetting("image-proxy-read") === true) {
+      const proxyUrl = host?.corsProxyUrl?.() || "";
+      if (proxyUrl && isProxyableUrl(src) && typeof winFetch === "function") {
+        try {
+          const got = await fetchViaProxy(src, { proxyUrl, fetch: winFetch });
+          if (got?.ok && got.blob) {
+            const data = await blobToDataUrl(got.blob);
+            if (data.startsWith("data:")) return data;
+          }
+        } catch { /* fail soft */ }
+      }
+    }
+    return "";
   };
   // R7 X1-a. What the export draws under the board: the canvas as it shows now (computed, so a board's own tone or
   // colour, the default tone, Flat grey and Follow Roam all come out as painted), or "transparent" by setting.
@@ -17951,17 +18028,126 @@ function buildBoardView(onFail, {
       major: bgPattern === "grid" ? tokenColor("var(--pxd-grid-major-line, var(--pxd-border-strong))", "") : "",
     };
   };
-  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground() } = {}) => {
+  const pictureSrcOf = (item) => {
+    if (item.kind === "image") return imageSrc(item.string);
+    if (item.kind === "block" && item.target?.uid && !item.kids) {
+      const raw = readBlock(item.target.uid);
+      if (typeof raw === "string" && classifyString(raw).kind === "image") return imageSrc(raw);
+    }
+    return "";
+  };
+  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground(), crop = null, padding = undefined, imageInset = undefined } = {}) => {
     const pictured = uids ? sliceBoard(b, uids) : b;
     const hrefs = new Map();
     for (const item of pictured.items.values()) {
-      if (item.kind !== "image") continue;
-      const data = await dataUrlFor(imageSrc(item.string));
+      const src = pictureSrcOf(item);
+      if (!src) continue;
+      const data = await dataUrlFor(src);
       if (data) hrefs.set(item.uid, data);
     }
-    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs, background, blockText: readBlock });
+    const opts = { dark, imageHrefs: hrefs, background, blockText: readBlock };
+    if (crop) opts.crop = crop;
+    if (padding !== undefined) opts.padding = padding;
+    if (imageInset !== undefined) opts.imageInset = imageInset;
+    const text = boardToSvg(pictured, rects(), opts);
     return dropExternalImages(text);
   };
+
+  // Unit B: cropped PNG snapshot of the board region under an ink item, with the ink strokes on top.
+  // Fails soft (leaves INK_STRING or prior string) when rasterization or upload is unavailable.
+  const INK_SNAPSHOT_DEBOUNCE_MS = 400;
+  const inkSnapTimers = new Map();
+  const inkSnapGen = new Map();
+  const cancelInkSnapshot = (uid) => {
+    const stop = inkSnapTimers.get(uid);
+    if (stop) { stop(); inkSnapTimers.delete(uid); }
+    inkSnapGen.set(uid, (inkSnapGen.get(uid) || 0) + 1);
+  };
+  const inkSnapshotKey = (b, r, uid) => {
+    const item = b?.items.get(uid);
+    const box = r?.get?.(uid);
+    if (!isInkItem(item) || !box) return "";
+    return `${item.color || ""}|${inkKey(item.ink)}|${box.x},${box.y},${box.w},${box.h}`;
+  };
+  const movedInkUids = (b, uids) => {
+    if (!b || !uids?.length) return [];
+    const out = new Set();
+    for (const u of uids) {
+      const it = b.items.get(u);
+      if (isInkItem(it)) out.add(u);
+      else if (it?.type === "section") {
+        for (const d of descendantsOf(b, u)) {
+          if (isInkItem(b.items.get(d))) out.add(d);
+        }
+      }
+    }
+    return [...out];
+  };
+  async function captureInkSnapshot(uid, { fold = true, manual = false } = {}) {
+    if (disposed || !uid) return false;
+    const b0 = board();
+    const item0 = b0?.items.get(uid);
+    if (!isInkItem(item0)) return false;
+    if (isBoardLocked(b0) || isItemLocked(item0, b0)) {
+      if (manual && !disposed) toast(LOCKED_TOAST);
+      return false;
+    }
+    if (typeof host?.uploadFile !== "function") {
+      if (manual && !disposed) toast("Snapshot failed");
+      return false;
+    }
+    const r0 = rects();
+    const box0 = r0.get(uid);
+    if (!box0 || !(box0.w > 0) || !(box0.h > 0)) {
+      if (manual && !disposed) toast("Snapshot failed");
+      return false;
+    }
+    const gen = (inkSnapGen.get(uid) || 0) + 1;
+    inkSnapGen.set(uid, gen);
+    const startKey = inkSnapshotKey(b0, r0, uid);
+    const pad = INK_SNAPSHOT_PAD;
+    const cropBox = { x: box0.x - pad, y: box0.y - pad, w: box0.w + pad * 2, h: box0.h + pad * 2 };
+    const sliced = sliceRegion(b0, r0, cropBox, { topUids: [uid] });
+    try {
+      const dark = root.classList.contains("pxd-root--dark");
+      const svg = await svgOf(sliced, null, { dark, background: null, crop: box0, padding: pad, imageInset: 1 });
+      if (disposed || inkSnapGen.get(uid) !== gen) return false;
+      const blob = await rasterizeSvg(doc, svg, INK_SNAPSHOT_MAX_SIDE);
+      if (!blob || disposed || inkSnapGen.get(uid) !== gen) {
+        if (manual && !disposed) toast("Snapshot failed");
+        return false;
+      }
+      const file = typeof File === "function" ? new File([blob], `ink-sketch-${uid}.png`, { type: "image/png" }) : blob;
+      const url = String(await host.uploadFile(file) || "").trim();
+      if (!url || disposed || inkSnapGen.get(uid) !== gen) {
+        if (manual && !disposed) toast("Snapshot failed");
+        return false;
+      }
+      const b1 = board();
+      const item1 = b1?.items.get(uid);
+      if (!isInkItem(item1) || isBoardLocked(b1) || isItemLocked(item1, b1)) return false;
+      if (inkSnapshotKey(b1, rects(), uid) !== startKey) return false;
+      const ok = await session.setInkSnapshot?.(uid, inkSnapshotString(url), { fold });
+      if (manual && !disposed) toast(ok ? "Snapshot updated" : "Snapshot failed");
+      return Boolean(ok);
+    } catch {
+      if (manual && !disposed) toast("Snapshot failed");
+      return false;
+    }
+  }
+  function scheduleInkSnapshot(uid, { delay = INK_SNAPSHOT_DEBOUNCE_MS, fold = true } = {}) {
+    if (disposed || !uid) return;
+    cancelInkSnapshot(uid);
+    if (!(delay > 0)) {
+      void captureInkSnapshot(uid, { fold, manual: false });
+      return;
+    }
+    const cancel = timers.later(() => {
+      inkSnapTimers.delete(uid);
+      void captureInkSnapshot(uid, { fold, manual: false });
+    }, delay);
+    inkSnapTimers.set(uid, cancel);
+  }
   const pngName = (b) => {
     let pageTitle = "";
     try { pageTitle = host?.pageTitleOf?.(b.uid) || ""; } catch { pageTitle = ""; }
@@ -18458,6 +18644,11 @@ function buildBoardView(onFail, {
       return text;
     },
     async exportPng() { return exportPng(); },
+    refreshInkSnapshot(uid) {
+      if (!uid || disposed) return Promise.resolve(false);
+      cancelInkSnapshot(uid);
+      return captureInkSnapshot(uid, { fold: false, manual: true });
+    },
     refreshPicture() { return savePicture({ turnOn: false }); },
     pictureState() { const p = board()?.picture; return { on: Boolean(p), at: p?.at || "" }; },
     addPage(at = null) { addPage(at); },

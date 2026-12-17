@@ -496,6 +496,7 @@ export function buildMenu(kind, ctx = {}) {
       }
       out.push(...followCardItems(c.follow));
       if (c.canAnnotate) out.push(make("annotate-drawing", "Annotate as drawing"));
+      if (c.isInk) out.push(make("refresh-ink-snapshot", "Refresh snapshot", { disabled: c.canUpload === false || c.itemLocked === true }));
       if (c.canInkDrawing) out.push(make("ink-to-drawing", "Open in Excalidraw"));
       out.push(
         make("send-to", "Send to board…"),
@@ -574,6 +575,7 @@ export function buildMenu(kind, ctx = {}) {
         ];
       }
       return [
+        ...(c.isInk ? [make("refresh-ink-snapshot", "Refresh snapshot", { disabled: c.canUpload === false || c.itemLocked === true })] : []),
         ...(c.canInkDrawing ? [make("ink-to-drawing", "Open in Excalidraw")] : []),
         make("edit", "Edit", { hint: "Enter" }),
         colorMenu(),

@@ -14558,18 +14558,45 @@ function buildBoardView(onFail, {
     }, LONG_PRESS_MS);
     pressWatch = watch;
   };
+  let lastUpEvent = null;
+  let lastCancelEvent = null;
+  const cancelActiveDrag = () => {
+    if (ctl.isGesturing()) ctl.cancel();
+    outlineDropCtl?.cancel?.();
+    hitShield.drop();
+    releaseCapture();
+  };
+  const onWinBlur = () => {
+    if (suspended) return;
+    if (ctl.isGesturing() || outlineDropCtl?.isActive?.()) cancelActiveDrag();
+  };
   const onDocMove = (event) => {
     notePressMove(event);
     if (suspended || !ctl.isGesturing()) return;
+    // Without setPointerCapture, releasing outside the window delivers no pointerup;
+    // the next move arrives with buttons === 0 and must cancel the active drag.
+    if (event.buttons === 0 && (outlineDropCtl?.isActive?.() || (event.pointerType === "mouse" && ctl.gestureKind() === "move"))) {
+      cancelActiveDrag();
+      return;
+    }
     ctl.handle(normalize(event, "pointermove"));
     // Once a drag has moved, its click is gone, so its moves can land on the shield (the document listener reads
     // coordinates only).
     if (ctl.gestureMoved?.() && !outlineDropCtl?.isActive?.()) hitShield.raise();
   };
   const onDocUp = (event) => {
+    if (event && event === lastUpEvent) return;
+    lastUpEvent = event || null;
     endPress(event);
     if (suspended) return;
-    if (!ctl.isGesturing()) return releaseCapture();
+    if ((event?.target === win || event?.clientX < 0 || event?.clientY < 0) && outlineDropCtl?.isActive?.()) {
+      cancelActiveDrag();
+      return;
+    }
+    if (!ctl.isGesturing()) {
+      outlineDropCtl?.cancel?.();
+      return releaseCapture();
+    }
     const panning = ctl.gestureKind() === "pan";
     ctl.handle(normalize(event, "pointerup"));
     if (panning && flag("speed-log", false)) perfLog?.endPan?.();
@@ -14580,10 +14607,14 @@ function buildBoardView(onFail, {
     if (!ctl.isGesturing()) releaseCapture();
   };
   const onDocCancel = (event) => {
+    if (event && event === lastCancelEvent) return;
+    lastCancelEvent = event || null;
     endPress(event);
     if (suspended) return;
     const panning = ctl.gestureKind() === "pan";
     ctl.handle({ type: "pointercancel" });
+    outlineDropCtl?.cancel?.();
+    hitShield.drop();
     if (panning && flag("speed-log", false)) perfLog?.endPan?.();
     releaseCapture();
   };
@@ -14595,6 +14626,9 @@ function buildBoardView(onFail, {
     doc.addEventListener("pointermove", onDocMove, true);
     doc.addEventListener("pointerup", onDocUp, true);
     doc.addEventListener("pointercancel", onDocCancel, true);
+    win?.addEventListener?.("pointerup", onDocUp, true);
+    win?.addEventListener?.("pointercancel", onDocCancel, true);
+    win?.addEventListener?.("blur", onWinBlur);
   };
   const releaseCapture = () => {
     if (!captured) return;
@@ -14602,6 +14636,9 @@ function buildBoardView(onFail, {
     doc.removeEventListener("pointermove", onDocMove, true);
     doc.removeEventListener("pointerup", onDocUp, true);
     doc.removeEventListener("pointercancel", onDocCancel, true);
+    win?.removeEventListener?.("pointerup", onDocUp, true);
+    win?.removeEventListener?.("pointercancel", onDocCancel, true);
+    win?.removeEventListener?.("blur", onWinBlur);
   };
   // Completing a repeating task makes Better Tasks write the next occurrence on a daily or project page, not on
   // the board. Look for it after the click and offer to add it.
@@ -14745,12 +14782,9 @@ function buildBoardView(onFail, {
     if (ev.target.kind === "port" && ev.target.row && ctl.gestureKind() === "connect") itemsR.hideRowPort?.();
     if (flag("speed-log", false) && ctl.gestureKind() === "pan") perfLog?.beginPan?.();
     if (ctl.isGesturing() && !captured) {
-      captured = true;
-      doc.addEventListener("pointermove", onDocMove, true);
-      doc.addEventListener("pointerup", onDocUp, true);
-      doc.addEventListener("pointercancel", onDocCancel, true);
       // No setPointerCapture: capture retargets click/dblclick to the root, which made double-click on a card
-      // create a phantom card and swallowed [[link]] clicks. Document-level listeners already follow the drag.
+      // create a phantom card and swallowed [[link]] clicks. Document/window listeners already follow the drag.
+      armCapture();
     } else if (!ctl.isGesturing() && captured) {
       releaseCapture();
     }
@@ -16404,12 +16438,15 @@ function buildBoardView(onFail, {
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
-    // v3.50: a gesture still running (the sticky "Connect from this block" arrow) owns Escape before the focus
-    // step-back and the keyboard-ownership gates, wherever the pointer is.
-    if (event.key === "Escape" && ctl.isGesturing() && !isTextEntryTarget(event.target)) {
+    // v3.50: a gesture still running (the sticky "Connect from this block" arrow or an active drag/Option-drag,
+    // even when started from an edited card's header) owns Escape before focus step-back and ownership gates.
+    const activeDrag = Boolean(ctl.gestureMoved?.() || outlineDropCtl?.isActive?.());
+    if (event.key === "Escape" && ctl.isGesturing() && (activeDrag || !isTextEntryTarget(event.target))) {
       event.preventDefault();
       event.stopPropagation();
       ctl.escape();
+      outlineDropCtl?.cancel?.();
+      hitShield.drop();
       releaseCapture();
       return;
     }
@@ -17603,6 +17640,8 @@ function buildBoardView(onFail, {
         root,
         boardUid: session.uid,
         host,
+        ownsBlock: (id) => Boolean(id && (id === session.uid || session.hasBlock?.(id))),
+        onRefused: (message) => toast(message || "Drop on a Roam outline"),
         onDrop: (uids, target, opts) => {
           const mark = host?.undoSeq?.() ?? 0;
           Promise.resolve(session.dropToOutline?.(uids, target, opts)).then((res) => {
@@ -18592,6 +18631,9 @@ function buildBoardView(onFail, {
     suspend() {
       if (disposed || suspended) return;
       suspended = true;
+      try { ctl.cancel(); } catch { /* gone */ }
+      try { outlineDropCtl?.cancel?.(); } catch { /* gone */ }
+      try { releaseCapture(); } catch { /* gone */ }
       hitShield.drop();
       try { quicklook.close(); } catch { /* gone */ }
       try { closeStudy(); } catch { /* gone */ }
@@ -19092,6 +19134,9 @@ function buildBoardView(onFail, {
         doc.removeEventListener("pointermove", onDocMove, true);
         doc.removeEventListener("pointerup", onDocUp, true);
         doc.removeEventListener("pointercancel", onDocCancel, true);
+        win?.removeEventListener?.("pointerup", onDocUp, true);
+        win?.removeEventListener?.("pointercancel", onDocCancel, true);
+        win?.removeEventListener?.("blur", onWinBlur);
         doc.removeEventListener("pointermove", onHeightMove, true);
         doc.removeEventListener("pointerup", onHeightUp, true);
       });

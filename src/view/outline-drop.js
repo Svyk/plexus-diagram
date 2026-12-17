@@ -1,7 +1,9 @@
 // Lazy view controller for Option-dragging cards/sections out of a board into any Roam outline
 // (main article, right sidebar, page/zoom view — never inside a Plexus board's own card editors).
 // No setPointerCapture, no pull watches, no graph writes until drop, rAF-throttled hit-testing.
-import { decideOutlinePlacement } from "../model/outline-drop.js";
+import { isDiagramString } from "../discovery.js";
+import { decideOutlinePlacement, isBoardTreeNode, OUTLINE_PARENTS_PULL } from "../model/outline-drop.js";
+import { classifyString } from "../model/schema.js";
 import { blockUidOfInput } from "./cards.js";
 
 export const BADGE_REF = "⌥ Ref";
@@ -10,12 +12,78 @@ export const BADGE_NONE = "Drop on a Roam outline";
 
 const UID_RE = /^[\w-]{1,64}$/;
 const FORBIDDEN_CLOSEST = ".pxd-root, .pxd-portal, .pxd-mount, .pxd-outline-badge, .pxd-outline-line, .pxd-hit-shield, .roam-sidebar-container, .roam-left-sidebar, .rm-topbar, .bp3-overlay, .bp3-portal";
+const BOARD_DOM_SELECTOR = ".rm-diagram, .pxd-mount, .pxd-root, button.rm-xparser-default-diagram, .pxd-outline-native, .rm-diagram-title-panel";
 const OUTLINE_HOST = ".roam-article, #right-sidebar, .rm-right-sidebar, .rm-sidebar-outline, .roam-body-main";
 const INPUT_SELECTOR = ".rm-block__input, textarea[id^='block-input-'], .roam-block[id]";
 const ROW_SCAN_CAP = 64;
 const ROW_SLACK_PX = 8;
+const ANCESTRY_CHECKED_SYM = Symbol.for("pxd.outline.ancestryChecked");
 
 const validUid = (u) => (typeof u === "string" && UID_RE.test(u) ? u : "");
+
+function ownBlockMain(container) {
+  return Array.from(container?.children || []).find((c) => c?.classList?.contains?.("rm-block-main")) || null;
+}
+
+function isBoardRowMain(main) {
+  if (!main) return false;
+  if (main.querySelector?.(BOARD_DOM_SELECTOR)) return true;
+  const input = main.querySelector?.(INPUT_SELECTOR);
+  const text = typeof input?.value === "string" && input.value ? input.value : String(input?.textContent ?? main.textContent ?? "");
+  return classifyString(text).kind === "board";
+}
+
+function hasBoardZoomOrHeader(topContainer) {
+  if (!topContainer) return false;
+  const scope = topContainer.closest?.(".rm-sidebar-window, .rm-sidebar-outline, .rm-zoom-block-wrapper, .roam-article") || topContainer.parentElement;
+  if (!scope) return false;
+  const zooms = scope.querySelectorAll?.(".rm-zoom") || [];
+  for (const zoom of zooms) {
+    if (zoom.closest?.(".pxd-root") || zoom.closest?.(".roam-block-container")) continue;
+    if (zoom.querySelector?.(`.pxd-zoomchip, ${BOARD_DOM_SELECTOR}`)) return true;
+    for (const item of zoom.querySelectorAll?.(".rm-zoom-item") || []) {
+      if (isDiagramString(item.textContent || "")) return true;
+    }
+  }
+  const headers = scope.querySelectorAll?.(".rm-title-display, h1, .window-headers") || [];
+  for (const h of headers) {
+    if (h.closest?.(".pxd-root") || h.closest?.(".roam-block-container")) continue;
+    if (h.querySelector?.(BOARD_DOM_SELECTOR)) return true;
+    if (isDiagramString(h.textContent || "")) return true;
+  }
+  return false;
+}
+
+function isZoomedRootContainer(container) {
+  if (!container) return false;
+  const parent = container.parentElement;
+  if (!parent || parent.classList?.contains?.("rm-block-children")) return false;
+  if (parent.closest?.(".roam-block-container")) return false;
+  if (container.closest?.(".rm-zoom-block-wrapper")) return true;
+  if (container.closest?.(".rm-sidebar-window, .rm-sidebar-outline")) return true;
+  if (parent.querySelector?.(".rm-zoom")) return true;
+  const scope = container.closest?.(".roam-article");
+  if (scope && scope !== parent) {
+    for (const z of scope.querySelectorAll?.(".rm-zoom") || []) {
+      if (!z.closest?.(".pxd-root") && !z.closest?.(".roam-block-container")) return true;
+    }
+  }
+  return false;
+}
+
+function isInsideBoardDom(container, { boardUid = "", known = null, ownsBlock = null } = {}) {
+  let cur = container;
+  let top = container;
+  while (cur) {
+    top = cur;
+    const main = ownBlockMain(cur);
+    const uid = blockUidOfContainer(cur, main, { known });
+    if (uid && ((boardUid && uid === boardUid) || ownsBlock?.(uid))) return true;
+    if (isBoardRowMain(main)) return true;
+    cur = cur.parentElement?.closest?.(".roam-block-container") || null;
+  }
+  return hasBoardZoomOrHeader(top);
+}
 
 function blockUidOfContainer(container, main, { known = null } = {}) {
   const attr = validUid(container?.getAttribute?.("data-block-uid"));
@@ -108,10 +176,11 @@ export function isOutsideBoard({ doc = globalThis.document, root = null, client 
 }
 
 // Hit-tests the Roam outline under client coordinates via document.elementFromPoint.
-// Never matches inside any Plexus board (.pxd-root), topbar, left sidebar, or Blueprint overlay.
+// Never matches inside any Plexus board (.pxd-root), any board block's outline tree, topbar, left sidebar, or Blueprint overlay.
 // Returns { blockUid, position: "before"|"after"|"child", line: { left, top, width } } or null.
-export function resolveOutlineTarget({ doc = globalThis.document, root = null, boardUid = "", client = null, known = null } = {}) {
+export function resolveOutlineTarget({ doc = globalThis.document, root = null, boardUid = "", client = null, known = null, ownsBlock = null } = {}) {
   if (!doc || !client || !Number.isFinite(client.x) || !Number.isFinite(client.y)) return null;
+  if (client.x < 0 || client.y < 0) return null;
   if (typeof doc.elementFromPoint !== "function") return null;
   let el = null;
   try { el = doc.elementFromPoint(client.x, client.y); } catch { el = null; }
@@ -122,19 +191,28 @@ export function resolveOutlineTarget({ doc = globalThis.document, root = null, b
   if (!found) return null;
   const blockUid = blockUidOfContainer(found.container, found.main, { known });
   if (!blockUid) return null;
+  if ((boardUid && blockUid === boardUid) || ownsBlock?.(blockUid)) return null;
+  if (isInsideBoardDom(found.container, { boardUid, known, ownsBlock })) return null;
   const inputEl = found.main.querySelector?.(INPUT_SELECTOR);
   const inputRect = visibleRowRect(inputEl);
   const textLeft = inputRect ? inputRect.left : found.rect.left + 24;
+  const zoomedRoot = isZoomedRootContainer(found.container);
   const placement = decideOutlinePlacement({
     clientX: client.x,
     clientY: client.y,
     rowRect: found.rect,
     textLeft,
     hasOpenChildren: hasVisibleChildren(found.container),
-    forbidChild: Boolean(boardUid && blockUid === boardUid),
+    forbidChild: false,
+    zoomedRoot,
   });
   if (!placement) return null;
-  return { blockUid, position: placement.position, line: placement.line };
+  return {
+    blockUid,
+    position: placement.position,
+    ...(placement.order !== undefined ? { order: placement.order } : {}),
+    line: placement.line,
+  };
 }
 
 // Floating badge + Roam-style drop line controller for Option-drag out of a board.
@@ -144,7 +222,9 @@ export function createOutlineDropCtl({
   root = null,
   boardUid = "",
   host = null,
+  ownsBlock = null,
   onDrop = null,
+  onRefused = null,
 } = {}) {
   let active = false;
   let pending = null;
@@ -204,18 +284,26 @@ export function createOutlineDropCtl({
     paint(pending.client, lastTarget, pending.shift);
   };
 
-  const bindShift = () => {
+  const onWinCancel = () => {
+    if (active) clear();
+  };
+
+  const bindWin = () => {
     if (shiftBound) return;
     shiftBound = true;
     win?.addEventListener?.("keydown", onShiftKey, true);
     win?.addEventListener?.("keyup", onShiftKey, true);
+    win?.addEventListener?.("blur", onWinCancel);
+    win?.addEventListener?.("pointercancel", onWinCancel, true);
   };
 
-  const unbindShift = () => {
+  const unbindWin = () => {
     if (!shiftBound) return;
     shiftBound = false;
     win?.removeEventListener?.("keydown", onShiftKey, true);
     win?.removeEventListener?.("keyup", onShiftKey, true);
+    win?.removeEventListener?.("blur", onWinCancel);
+    win?.removeEventListener?.("pointercancel", onWinCancel, true);
   };
 
   const clear = () => {
@@ -226,18 +314,20 @@ export function createOutlineDropCtl({
       try { win?.cancelAnimationFrame?.(rafId); } catch { /* stub */ }
       rafId = 0;
     }
-    unbindShift();
+    unbindWin();
     try { badgeEl?.remove?.(); } catch { /* gone */ }
     try { lineEl?.remove?.(); } catch { /* gone */ }
     badgeEl = null;
     lineEl = null;
   };
 
+  const hoverKnown = boardUid ? (u) => u === boardUid : null;
+
   const runFrame = () => {
     rafId = 0;
     if (!active || !pending) return;
-    // Zero Roam queries during pointermove: known is resolved only once on drop.
-    lastTarget = resolveOutlineTarget({ doc, root, boardUid, client: pending.client, known: null });
+    // Zero Roam queries during pointermove: graph ancestry is resolved once on drop.
+    lastTarget = resolveOutlineTarget({ doc, root, boardUid, client: pending.client, known: hoverKnown, ownsBlock });
     paint(pending.client, lastTarget, pending.shift);
   };
 
@@ -251,14 +341,18 @@ export function createOutlineDropCtl({
   return {
     isActive: () => active,
     target: () => lastTarget,
-    move({ uids = [], client = null, shift = false } = {}) {
+    move({ uids = [], client = null, shift = false, buttons } = {}) {
+      if (buttons === 0) {
+        if (active) clear();
+        return null;
+      }
       if (!isOutsideBoard({ doc, root, client })) {
         if (active) clear();
         return null;
       }
       active = true;
       pending = { uids, client: { x: client.x, y: client.y }, shift: Boolean(shift) };
-      bindShift();
+      bindWin();
       schedule();
       return { outside: true };
     },
@@ -266,10 +360,19 @@ export function createOutlineDropCtl({
       const finalClient = client || pending?.client || null;
       const finalShift = shift !== undefined ? Boolean(shift) : Boolean(pending?.shift);
       const target = finalClient
-        ? resolveOutlineTarget({ doc, root, boardUid, client: finalClient, known })
+        ? resolveOutlineTarget({ doc, root, boardUid, client: finalClient, known, ownsBlock })
         : lastTarget;
       clear();
       if (!target) return null;
+      if (typeof host?.pullEntity === "function") {
+        let pulled = null;
+        try { pulled = host.pullEntity(OUTLINE_PARENTS_PULL, target.blockUid); } catch { pulled = null; }
+        if (isBoardTreeNode(pulled, boardUid)) {
+          onRefused?.(BADGE_NONE);
+          return null;
+        }
+        target[ANCESTRY_CHECKED_SYM] = target.blockUid;
+      }
       onDrop?.(uids, target, { alias: finalShift });
       return target;
     },

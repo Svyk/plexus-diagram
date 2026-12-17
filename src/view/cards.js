@@ -2269,9 +2269,13 @@ export function createItemRenderer({
     node.setAttribute("data-pxd-table", String(uid));
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
-    node.__pxdTableFit = (nextRect) => fitTableHost(node, fit, fit, nextRect);
+    let liveRect = cardRect;
+    node.__pxdTableFit = (nextRect) => {
+      if (nextRect && typeof nextRect === "object") liveRect = nextRect;
+      return fitTableHost(node, fit, fit, liveRect);
+    };
     node.__pxdMeasureTableH = (w = null) => {
-      const rect = Number(w) > 0 ? { ...(cardRect || {}), w: Number(w) } : cardRect;
+      const rect = Number(w) > 0 ? { ...(liveRect || {}), w: Number(w) } : liveRect;
       fitTableHost(node, fit, fit, rect);
       return Number(node.__pxdScaledH) || 0;
     };
@@ -2298,7 +2302,7 @@ export function createItemRenderer({
       node.__pxdUpgraded = true;
       upgradedTables.add(String(uid));
       const host = node.parentElement || parent;
-      const live = mountTableHost(host, uid, budget, cardRect);
+      const live = mountTableHost(host, uid, budget, liveRect);
       for (const name of String(cls || "").split(/\s+/)) if (name) live.classList.add(name);
       try { host.insertBefore(live, node); } catch { /* stays at the end */ }
       node.remove();
@@ -7471,6 +7475,7 @@ export function createItemRenderer({
         const deepKids = bigBoard() && fastTablesOn() && !upgradedTables.has(String(ref)) ? host?.pullTree?.(ref, STATIC_TABLE_COLS + 1, STATIC_TABLE_PULL) : null;
         const whole = Array.isArray(deepKids) && countTableNodes(deepKids) < STATIC_TABLE_PULL;
         mountTableCard(body, ref, budget, { cardUid: item.uid, kids: whole ? deepKids : null });
+        armLayoutWatch(rec);
         rec.kidCount = 0;
         rec.kidRows = 0;
         const kids = Array.isArray(deepKids) ? deepKids : host?.pullTree?.(ref, 1, 40);
@@ -8744,7 +8749,7 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || item.type !== "card" || item.collapsed || editing?.uid === uid) return null;
     const tableHost = tableHostOf(rec);
-    if (!tableHost || tableHost.classList?.contains?.("pxd-roam-table--grid")) return null;
+    if (!tableHost || tableHost.classList?.contains?.("pxd-roam-table--grid") || tableHost.querySelector?.("[data-roam-grid-uid], .rg-root")) return null;
     const w = Number(width) > 0 ? Number(width) : (Number(rec.rect?.w) || Number(item.w) || 0);
     const scaledH = typeof tableHost.__pxdMeasureTableH === "function"
       ? tableHost.__pxdMeasureTableH(w)

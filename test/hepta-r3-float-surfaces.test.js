@@ -78,6 +78,7 @@ const NOT_FLOATING = {
   "view/read-pane.js": "the reading pane, inside the board root",
   "view/parse-view.js": "Parse Lab popovers, inside the parse view's own root",
   "view/hit-shield.js": "a transparent pointer shield: never takes focus or keys",
+  "view/outline-drop.js": "the Option-drag-out badge and drop line on the body: aria-hidden, pointer-events none, no role, no focus, no keys",
   "view/clipboard-io.js": "a hidden textarea for one copy, removed at once",
   "view/region-open.js": "a hover popover of a region link with no focusable content",
   "view/press-grow.js": "R6 F1b S1: the open's grow panel on the body: pointer-events none, no focus, no keys, gone in a moment",

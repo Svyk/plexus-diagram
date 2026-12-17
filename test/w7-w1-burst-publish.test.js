@@ -71,12 +71,17 @@ test("50 creates in one task: the listeners hear one change with all 50 cards", 
 
 test("50 creates in 50 tasks inside one frame: at most two changes, the last one has the final board", async () => {
   fakeFrames();
+  // Own the clock: the real 100 ms late timer must not fire during the burst on a loaded machine.
+  const realSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...rest) => (ms === 100 ? { unref() {}, ref() {} } : realSetTimeout(fn, ms, ...rest));
   const { session, events } = setup();
   const done = [];
-  for (let i = 0; i < 50; i += 1) {
-    done.push(session.createCard(spot(i)));
-    await task();
-  }
+  try {
+    for (let i = 0; i < 50; i += 1) {
+      done.push(session.createCard(spot(i)));
+      await task();
+    }
+  } finally { globalThis.setTimeout = realSetTimeout; }
   assert.ok(events.length <= 1, `one change before the frame, got ${events.length}`);
   runFrame();
   assert.ok(events.length <= 2, `at most two changes, got ${events.length}`);

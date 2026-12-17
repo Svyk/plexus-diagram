@@ -17565,6 +17565,8 @@ function buildBoardView(onFail, {
         root,
         boardUid: session.uid,
         host,
+        ownsBlock: (id) => Boolean(id && (id === session.uid || session.hasBlock?.(id))),
+        onRefused: (message) => toast(message || "Drop on a Roam outline"),
         onDrop: (uids, target, opts) => {
           const mark = host?.undoSeq?.() ?? 0;
           Promise.resolve(session.dropToOutline?.(uids, target, opts)).then((res) => {

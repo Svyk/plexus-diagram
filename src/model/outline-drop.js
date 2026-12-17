@@ -1,13 +1,37 @@
 // Pure model for Option-dragging board cards/sections into a Roam outline, and Copy as references.
 // No DOM, no host calls. Reuses board reading order (byReadingPosition) and top-level deduplication (topLevelOf).
 import { byReadingPosition, topLevelOf } from "./board.js";
-import { itemLabel, plainText } from "./schema.js";
+import { classifyString, itemLabel, plainText, readPlexus } from "./schema.js";
 
 export const ALIAS_LABEL_MAX = 60;
 // Horizontal offset past a block's text start that nests a drop as first child (clamped for narrow sidebars).
 export const CHILD_INDENT_PX = 48;
+// Single drop-time pull to verify neither the target block nor any ancestor is a Plexus/Roam board.
+export const OUTLINE_PARENTS_PULL = "[:block/uid :block/string :block/props {:block/parents [:block/uid :block/string :block/props]}]";
 const CHILD_LINE_INDENT = 24;
 const MIN_LINE_W = 40;
+
+const isBoardEntity = (entity, boardUid = "") => {
+  if (!entity || typeof entity !== "object") return false;
+  const uid = entity[":block/uid"] ?? entity.uid ?? "";
+  if (boardUid && uid === boardUid) return true;
+  const str = entity[":block/string"] ?? entity.string ?? "";
+  if (typeof str === "string" && classifyString(str).kind === "board") return true;
+  const plexus = readPlexus(entity[":block/props"] ?? entity.props);
+  return plexus?.v === 2;
+};
+
+// True when a pulled target block is a board block or sits inside any board block's tree.
+export function isBoardTreeNode(node, boardUid = "") {
+  if (!node || typeof node !== "object") return false;
+  if (isBoardEntity(node, boardUid)) return true;
+  const parents = node[":block/parents"] ?? node.parents;
+  if (!Array.isArray(parents)) return false;
+  for (const parent of parents) {
+    if (isBoardEntity(parent, boardUid)) return true;
+  }
+  return false;
+}
 
 const cleanBrackets = (s) => String(s ?? "")
   .replace(/[\r\n]+/g, " ")

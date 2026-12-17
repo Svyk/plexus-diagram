@@ -94,7 +94,7 @@ import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
 import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
 import { isShape, shapeDefaultSize } from "./model/shapes.js";
-import { planOutlineDrop } from "./model/outline-drop.js";
+import { isBoardTreeNode, OUTLINE_PARENTS_PULL, planOutlineDrop } from "./model/outline-drop.js";
 import { MIND_PAD, mindLayout, mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
@@ -7720,16 +7720,22 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       return txn((t) => { t.props(uid, withBoardMarker(rawPlexus(uid), false)); });
     },
 
+    // O(1) in-memory check for whether a block uid belongs to this board's block tree (zero Roam queries).
+    hasBlock(id) {
+      return Boolean(id && (id === uid || ix().has(id)));
+    },
+
     // Unit D: Option-drag cards/sections from the board into a Roam outline anywhere on screen.
     // Writes one undo step via host.group (custom undo past MAX_GROUP_WRITES); never modifies or stamps the board.
     async dropToOutline(uids, target, { alias = false } = {}) {
       if (!board || destroyed || gone || !target) return null;
       let parentUid = typeof target.parentUid === "string" ? target.parentUid : "";
       let order = target.order;
+      const blockUid = typeof target.blockUid === "string" ? target.blockUid : "";
+      if (blockUid && (blockUid === uid || rawNode(blockUid))) return null;
       if (!parentUid) {
-        const blockUid = typeof target.blockUid === "string" ? target.blockUid : "";
         if (!blockUid) return null;
-        if (target.position === "child" && blockUid !== uid) {
+        if (target.position === "child") {
           parentUid = blockUid;
           order = 0;
         } else {
@@ -7739,7 +7745,15 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
           order = target.position === "before" ? loc.order : loc.order + 1;
         }
       }
-      if (!parentUid) return null;
+      if (!parentUid || parentUid === uid || rawNode(parentUid)) return null;
+      // FD-1: one pull of target's parents at drop time to refuse dropping into any board's block tree.
+      const checkUid = blockUid || parentUid;
+      const checkedSym = Symbol.for("pxd.outline.ancestryChecked");
+      if (target[checkedSym] !== checkUid && typeof host.pullEntity === "function") {
+        let pulled = null;
+        try { pulled = host.pullEntity(OUTLINE_PARENTS_PULL, checkUid); } catch { pulled = null; }
+        if (isBoardTreeNode(pulled, uid)) return null;
+      }
       if (order === undefined || order === null) order = "last";
       const resolve = (id) => {
         try { return host.blockString?.(id) ?? null; } catch { return null; }

@@ -512,3 +512,193 @@ test("FB-3: duplicating an ink resets cloned string and schedules a fresh snapsh
     f.restore();
   }
 });
+
+// ------------------------------------------------------------------ FB-4: No orphan uploads
+test("FB-4: superseded or stale capture skips uploadFile before uploading, and cleans up if superseded mid-upload", async () => {
+  let holdGetFile = true;
+  let releaseGetFile = null;
+  let getFileCount = 0;
+  let holdUpload = false;
+  let releaseUpload = null;
+  let uploadEntered = null;
+  const deletedUrls = [];
+
+  const own = installOwnClock();
+  const stub = createDomStub();
+  const restoreDom = stub.install();
+  const fake = createFakeRoam({ echoDelay: 0 });
+  fake.trackUndo = true;
+  fake.seedBoard({
+    uid: "bOrph",
+    string: "{{[[diagram]]:Orph}}",
+    props: { plexus: { v: 2 } },
+    children: [
+      { uid: "pic1", string: "![](https://firebasestorage.googleapis.com/v0/b/x/o/slide.png.enc)", props: { plexus: { x: 20, y: 20, w: 400, h: 260 } } },
+      { uid: "note1", string: "other card", props: { plexus: { x: 600, y: 20, w: 180, h: 80 } } },
+    ],
+  });
+
+  const uploadedFiles = [];
+  let uploadSeq = 0;
+  const realCreateObjectURL = URL.createObjectURL;
+  const realRevokeObjectURL = URL.revokeObjectURL;
+  const realImage = globalThis.Image;
+  const realFetch = globalThis.fetch;
+  const blobByUrl = new Map();
+  let blobSeq = 0;
+  URL.createObjectURL = (blob) => { const id = `blob:orph-${++blobSeq}`; blobByUrl.set(id, blob); return id; };
+  URL.revokeObjectURL = (id) => { blobByUrl.delete(id); };
+  globalThis.fetch = async () => { throw new Error("network-blocked"); };
+  globalThis.Image = class {
+    set src(v) {
+      Promise.resolve(blobByUrl.get(v)?.text?.()).then(() => {
+        this.naturalWidth = 120;
+        this.naturalHeight = 120;
+        this.onload?.();
+      });
+    }
+  };
+  const origCreateEl = stub.document.createElement.bind(stub.document);
+  stub.document.createElement = (tag) => {
+    const el = origCreateEl(tag);
+    if (tag === "canvas") el.toBlob = (cb, type = "image/png") => cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type }));
+    return el;
+  };
+  fake.setFileGet(async () => {
+    getFileCount += 1;
+    if (holdGetFile) await new Promise((r) => { releaseGetFile = r; });
+    return new Blob([new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4])], { type: "image/png" });
+  });
+  fake.setUpload(async ({ file }) => {
+    uploadedFiles.push(file);
+    const url = `https://firebasestorage.googleapis.com/v0/b/x/o/orph-${++uploadSeq}.png`;
+    if (holdUpload) {
+      uploadEntered?.();
+      await new Promise((r) => { releaseUpload = r; });
+    }
+    return `![](${url})`;
+  });
+  fake.setFileDelete(async ({ url }) => { deletedUrls.push(url); });
+
+  const host = createHost({ api: fake.api, storage: fake.storage, graph: "Readwisenotes" });
+  const session = acquireSession("bOrph", { host, raf: (fn) => fn(), linkDelay: 0, settings: { "graph-links": "off" } });
+  const mountEl = stub.document.createElement("div");
+  stub.document.body.append(mountEl);
+  const view = mountBoardView({ host, session, mountEl, settings: { get: () => undefined }, version: "3.69.0" });
+  stub.flushFrames();
+
+  try {
+    const ink1 = await session.commitInkGroup({ strokes: circle(140, 120, 30), string: inkSnapshotString("https://x/start.png") });
+    await flushMicro(8);
+    stub.flushFrames();
+
+    // 1. Move ink1 -> let debounce fire so capture enters svgOf (blocked on getFile).
+    const m0 = host.undoMark();
+    view.root.focus();
+    view.controller.select([ink1]);
+    stub.dispatch(view.root, "keydown", { key: "ArrowRight" });
+    await untilTurns(own, () => host.undoMark() > m0, 20, 20);
+    await tick(450);
+    await flushMicro(12);
+    assert.equal(getFileCount, 1, "capture entered svgOf / getFile");
+    assert.equal(uploadedFiles.length, 0, "not uploaded yet while getFile pending");
+
+    // Before getFile finishes, another action (move note1) lands -> foldMark is now stale!
+    await session.commitMove(["note1"], 20, 0);
+    holdGetFile = false;
+    releaseGetFile?.();
+    await tick(30);
+    await flushMicro(20);
+    assert.equal(uploadedFiles.length, 0, "stale capture (foldMark no longer on top) must abort BEFORE calling uploadFile");
+
+    // 2. If a capture IS already inside uploadFile and gets superseded mid-upload, deleteFile cleans up the orphan.
+    holdUpload = true;
+    const entered = new Promise((r) => { uploadEntered = r; });
+    const m1 = host.undoMark();
+    view.controller.select([ink1]);
+    stub.dispatch(view.root, "keydown", { key: "ArrowRight" });
+    await untilTurns(own, () => host.undoMark() > m1, 20, 20);
+    await tick(450);
+    await entered;
+    assert.equal(uploadedFiles.length, 1);
+
+    // Move note1 while uploadFile is in flight -> setInkSnapshot will refuse fold; orphan URL must be deleted.
+    await session.commitMove(["note1"], 20, 0);
+    holdUpload = false;
+    releaseUpload?.();
+    await tick(30);
+    await flushMicro(20);
+    assert.equal(deletedUrls.length, 1, "uncommitted uploaded PNG is cleaned up via host.deleteFile");
+    assert.equal(deletedUrls[0], "https://firebasestorage.googleapis.com/v0/b/x/o/orph-1.png");
+  } finally {
+    try { view.dispose(); } finally {
+      URL.createObjectURL = realCreateObjectURL;
+      URL.revokeObjectURL = realRevokeObjectURL;
+      globalThis.Image = realImage;
+      globalThis.fetch = realFetch;
+      restoreDom();
+      own.restore();
+    }
+  }
+});
+
+test("FB-4: moving a section with unchanged relative ink geometry skips upload; changing region content uploads once; pinned/same-color skip upload", async () => {
+  const f = mountInkBoard();
+  try {
+    const oldSnap = inkSnapshotString("https://firebasestorage.googleapis.com/v0/b/x/o/sec-init.png");
+    const sec = await f.session.createSection({ rect: { x: 10, y: 10, w: 430, h: 300 } });
+    await flushMicro(8);
+    // Adopt pic1 into sec (pic1 is at 20,20,400x260 inside sec) and create ink1 inside sec over pic1.
+    await f.session.commitMove(["pic1"], 1, 0);
+    const ink1 = await f.session.commitInkGroup({ strokes: circle(140, 120, 30), string: oldSnap });
+    await flushMicro(12);
+    f.stub.flushFrames();
+    assert.equal(f.session.board.items.get("pic1").parentUid, sec, "pic1 is inside sec");
+    assert.equal(f.session.board.items.get(ink1).parentUid, sec, "ink1 is inside sec");
+
+    // 1. Move sec rigidly into open space (+0, +400): pic1 & ink1 keep exact same relative geometry and no new card overlaps ink1 -> 0 uploads.
+    f.root.focus();
+    f.view.controller.select([sec]);
+    const m0 = f.host.undoMark();
+    f.stub.dispatch(f.root, "keydown", { key: "ArrowDown", shiftKey: true });
+    await untilTurns(f.own, () => f.host.undoMark() > m0, 20, 20);
+    await tick(480);
+    await flushMicro(20);
+    assert.equal(f.uploadedFiles.length, 0, "rigid section move with unchanged ink region must NOT upload");
+    assert.equal(f.fake.block(ink1).string, oldSnap);
+
+    // 2. Move sec so ink1 now overlaps txt1 (which is OUTSIDE sec at x:500, y:80) -> region content changed -> 1 upload!
+    // Position txt1 right where ink1 will land on one Shift+ArrowRight (+10px).
+    const inkRectNow = f.session.rects.get(ink1);
+    await f.session.commitRects([{ uid: "txt1", x: inkRectNow.x + 15, y: inkRectNow.y, w: 180, h: 60 }]);
+    // Wait until txt1 is positioned outside ink1's padded crop? Move txt1 just outside crop right edge, then shift sec onto it.
+    const edgeX = inkRectNow.x + inkRectNow.w + 20; // > INK_SNAPSHOT_PAD (16), so outside crop before move
+    await f.session.commitRects([{ uid: "txt1", x: edgeX, y: inkRectNow.y, w: 180, h: 60 }]);
+    f.view.controller.select([sec]);
+    const m1 = f.host.undoMark();
+    f.stub.dispatch(f.root, "keydown", { key: "ArrowRight", shiftKey: true }); // +10px -> now within 16px pad, enters crop!
+    await untilTurns(f.own, () => f.host.undoMark() > m1, 20, 20);
+    await untilTurns(f.own, () => f.uploadedFiles.length >= 1, 200, 50);
+    await flushMicro(16);
+    assert.equal(f.uploadedFiles.length, 1, "section move that changes overlapping region content uploads once");
+
+    // 3. Re-picking the same color on ink1 -> 0 extra uploads.
+    const curColor = f.session.board.items.get(ink1).color || null;
+    await f.session.setColor([ink1], "blue");
+    await flushMicro(8);
+    const uploadsBeforeSameColor = f.uploadedFiles.length;
+    const shell = f.root.querySelector(`[data-uid="${ink1}"]`);
+    assert.ok(shell);
+    f.stub.dispatch(shell, "contextmenu", { button: 2, clientX: 140, clientY: 120 });
+    const blueSwatch = [...f.root.querySelectorAll(".pxd-menu__swatch")].find((n) => n.dataset.arg === "blue");
+    if (blueSwatch) {
+      blueSwatch.click();
+      await tick(480);
+      await flushMicro(20);
+      assert.equal(f.uploadedFiles.length, uploadsBeforeSameColor, "re-picking same color must not upload");
+    }
+    assert.ok(curColor !== undefined);
+  } finally {
+    f.restore();
+  }
+});

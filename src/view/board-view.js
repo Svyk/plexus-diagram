@@ -276,7 +276,7 @@ import { cellElementOf, cellUidOf, isTableCard } from "./table-cells.js";
 import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../model/changes.js";
 import { commentTargetUid } from "../model/comments.js";
 import { LOCKED_TOAST, isBoardLocked, isItemLocked, isOwnLocked } from "../model/lock.js";
-import { INK_DEFAULT_WIDTH, INK_SNAPSHOT_MAX_SIDE, INK_SNAPSHOT_PAD, INK_STRING, inkItemHit, inkKey, inkSnapshotString, isInkItem, normalizeInkItem } from "../model/ink.js";
+import { INK_DEFAULT_WIDTH, INK_SNAPSHOT_MAX_SIDE, INK_SNAPSHOT_PAD, INK_STRING, inkItemHit, inkKey, inkSnapshotString, isInkItem, isInkSnapshotString, normalizeInkItem } from "../model/ink.js";
 import { inkDrawingApi } from "../session-ink.js";
 import { createInkLayer } from "./ink-layer.js";
 import { openCardFocusPopover } from "./card-focus-popover.js";
@@ -9671,14 +9671,7 @@ function buildBoardView(onFail, {
         const target = mc.kind === "edge" && edgeUid ? [edgeUid] : uids;
         if (target.length) {
           const inks = mc.kind === "edge" ? [] : target.filter((u) => isInkItem(board()?.items.get(u)));
-          const seqBefore = host?.undoSeq?.() ?? 0;
-          Promise.resolve(session.setColor?.(target, arg === "none" ? null : arg)).then(() => {
-            if (!disposed && inks.length) {
-              const top = host?.undoMark?.() ?? 0;
-              const foldMark = top > seqBefore ? top : 0;
-              if (foldMark) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
-            }
-          });
+          void snapshotInksAfter(inks, () => session.setColor?.(target, arg === "none" ? null : arg));
         }
         break;
       }
@@ -10405,14 +10398,7 @@ function buildBoardView(onFail, {
         const uids = targetUids();
         if (uids.length) {
           const inks = uids.filter((u) => isInkItem(board()?.items.get(u)));
-          const seqBefore = host?.undoSeq?.() ?? 0;
-          Promise.resolve(session.setColor?.(uids, c)).then(() => {
-            if (!disposed && inks.length) {
-              const top = host?.undoMark?.() ?? 0;
-              const foldMark = top > seqBefore ? top : 0;
-              if (foldMark) for (const u of inks) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
-            }
-          });
+          void snapshotInksAfter(inks, () => session.setColor?.(uids, c));
         } else setPending("color", c);
       },
       setHighlightColor: (name) => {
@@ -13679,27 +13665,12 @@ function buildBoardView(onFail, {
     updateEdge: (uid, patch) => session.updateEdge?.(uid, patch),
     commitMove: (uids, dx, dy) => {
       const moved = (dx || dy) ? movedInkUids(board(), uids) : [];
-      const seqBefore = host?.undoSeq?.() ?? 0;
-      return Promise.resolve(session.commitMove?.(uids, dx, dy)).then((res) => {
-        if (!disposed && moved.length) {
-          const top = host?.undoMark?.() ?? 0;
-          const foldMark = top > seqBefore ? top : 0;
-          if (foldMark) for (const u of moved) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
-        }
-        return res;
-      });
+      return snapshotInksAfter(moved, () => session.commitMove?.(uids, dx, dy), { directUids: uids });
     },
     commitRects: (list) => {
-      const resized = (list || []).map((r) => r?.uid).filter((u) => isInkItem(board()?.items.get(u)));
-      const seqBefore = host?.undoSeq?.() ?? 0;
-      return Promise.resolve(session.commitRects?.(list)).then((res) => {
-        if (!disposed && resized.length) {
-          const top = host?.undoMark?.() ?? 0;
-          const foldMark = top > seqBefore ? top : 0;
-          if (foldMark) for (const u of resized) scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
-        }
-        return res;
-      });
+      const ids = (list || []).map((r) => r?.uid).filter(Boolean);
+      const resized = ids.filter((u) => isInkItem(board()?.items.get(u)));
+      return snapshotInksAfter(resized, () => session.commitRects?.(list), { directUids: ids });
     },
     imageAspectOf: (uid) => itemsR.imageAspectOf?.(uid) || null,
     tableFitHeightOf: (uid, w) => itemsR.tableFitHeightOf?.(uid, w) ?? null,
@@ -18188,6 +18159,66 @@ function buildBoardView(onFail, {
     if (!isInkItem(item) || !box) return "";
     return `${item.color || ""}|${inkKey(item.ink)}|${box.x},${box.y},${box.w},${box.h}`;
   };
+  // Relative signature of the ink and every item intersecting its padded crop box, so a rigid section move whose
+  // ink/card geometry did not change produces the same key and skips re-uploading an identical PNG.
+  const inkRegionKey = (b, r, uid) => {
+    const item = b?.items.get(uid);
+    const box = r?.get?.(uid);
+    if (!isInkItem(item) || !box) return "";
+    const pad = INK_SNAPSHOT_PAD;
+    const cropBox = { x: box.x - pad, y: box.y - pad, w: box.w + pad * 2, h: box.h + pad * 2 };
+    const sliced = sliceRegion(b, r, cropBox, { topUids: [uid] });
+    const parts = [`${item.color || ""}|${inkKey(item.ink)}|${Math.round(box.w * 10)},${Math.round(box.h * 10)}`];
+    for (const id of sliced.order) {
+      if (id === uid) continue;
+      const it = sliced.items.get(id);
+      const ir = r.get(id);
+      if (!it || !ir) continue;
+      const rx = Math.round((ir.x - box.x) * 10);
+      const ry = Math.round((ir.y - box.y) * 10);
+      const rw = Math.round(ir.w * 10);
+      const rh = Math.round(ir.h * 10);
+      const body = isInkItem(it) ? inkKey(it.ink) : String(it.string ?? "");
+      parts.push(`${id}:${rx},${ry},${rw},${rh}:${it.color || ""}:${body}`);
+    }
+    return parts.join("\n");
+  };
+  const snapshotInksAfter = (inks, run, { directUids = null } = {}) => {
+    if (!inks?.length) return run();
+    const b0 = board();
+    const r0 = rects();
+    const beforeRegion = new Map();
+    const beforeSnap = new Map();
+    const direct = directUids ? new Set(directUids) : null;
+    for (const u of inks) {
+      const it = b0?.items.get(u);
+      if (!isInkItem(it) || it.pinned || isItemLocked(it, b0)) continue;
+      beforeRegion.set(u, inkRegionKey(b0, r0, u));
+      beforeSnap.set(u, inkSnapshotKey(b0, r0, u));
+    }
+    if (!beforeRegion.size) return run();
+    const seqBefore = host?.undoSeq?.() ?? 0;
+    return Promise.resolve(run()).then((res) => {
+      if (!disposed) {
+        const top = host?.undoMark?.() ?? 0;
+        const foldMark = top > seqBefore ? top : 0;
+        if (foldMark) {
+          const b1 = board();
+          const r1 = rects();
+          for (const [u, prevRegion] of beforeRegion) {
+            const it1 = b1?.items.get(u);
+            if (!isInkItem(it1) || it1.pinned || isItemLocked(it1, b1)) continue;
+            const regionChanged = inkRegionKey(b1, r1, u) !== prevRegion;
+            const directNeedsInitial = (!direct || direct.has(u)) && !isInkSnapshotString(it1.string) && inkSnapshotKey(b1, r1, u) !== beforeSnap.get(u);
+            if (regionChanged || directNeedsInitial) {
+              scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
+            }
+          }
+        }
+      }
+      return res;
+    });
+  };
   const movedInkUids = (b, uids) => {
     if (!b || !uids?.length) return [];
     const out = new Set();
@@ -18267,29 +18298,51 @@ function buildBoardView(onFail, {
     const gen = (inkSnapGen.get(uid) || 0) + 1;
     inkSnapGen.set(uid, gen);
     const startKey = inkSnapshotKey(b0, r0, uid);
+    const startRegion = inkRegionKey(b0, r0, uid);
+    const isFresh = () => {
+      if (disposed || inkSnapGen.get(uid) !== gen) return false;
+      const cur = board();
+      const it = cur?.items.get(uid);
+      if (!isInkItem(it) || isBoardLocked(cur) || isItemLocked(it, cur)) return false;
+      if (fold && it.pinned) return false;
+      if (typeof host?.blockExists === "function" && host.blockExists(uid) === false) return false;
+      const rNow = rects();
+      if (inkSnapshotKey(cur, rNow, uid) !== startKey) return false;
+      if (inkRegionKey(cur, rNow, uid) !== startRegion) return false;
+      if (fold && foldMark != null && typeof host?.undoTopIs === "function" && !host.undoTopIs(foldMark)) return false;
+      return true;
+    };
+    const dropUpload = async (url) => {
+      if (!url) return;
+      try { await host?.deleteFile?.(url); } catch { /* best effort */ }
+    };
+    if (!isFresh()) return false;
     const pad = INK_SNAPSHOT_PAD;
     const cropBox = { x: box0.x - pad, y: box0.y - pad, w: box0.w + pad * 2, h: box0.h + pad * 2 };
     const sliced = sliceRegion(b0, r0, cropBox, { topUids: [uid] });
     try {
       const dark = root.classList.contains("pxd-root--dark");
       const svg = await svgOf(sliced, null, { dark, background: null, crop: box0, padding: pad, imageInset: 1 });
-      if (disposed || inkSnapGen.get(uid) !== gen) return false;
+      if (!isFresh()) return false;
       const blob = await rasterizeSvg(doc, svg, INK_SNAPSHOT_MAX_SIDE);
-      if (!blob || disposed || inkSnapGen.get(uid) !== gen) {
+      if (!blob) {
         if (manual && !disposed) toast("Snapshot failed");
         return false;
       }
+      // Recheck staleness BEFORE uploading so superseded captures never leave orphan PNGs in Roam storage.
+      if (!isFresh()) return false;
       const file = typeof File === "function" ? new File([blob], `ink-sketch-${uid}.png`, { type: "image/png" }) : blob;
       const url = String(await host.uploadFile(file) || "").trim();
-      if (!url || disposed || inkSnapGen.get(uid) !== gen) {
+      if (!url) {
         if (manual && !disposed) toast("Snapshot failed");
         return false;
       }
-      const b1 = board();
-      const item1 = b1?.items.get(uid);
-      if (!isInkItem(item1) || isBoardLocked(b1) || isItemLocked(item1, b1)) return false;
-      if (inkSnapshotKey(b1, rects(), uid) !== startKey) return false;
+      if (!isFresh()) {
+        await dropUpload(url);
+        return false;
+      }
       const ok = await session.setInkSnapshot?.(uid, inkSnapshotString(url), { fold, foldMark });
+      if (!ok) await dropUpload(url);
       if (manual && !disposed) toast(ok ? "Snapshot updated" : "Snapshot failed");
       return Boolean(ok);
     } catch {

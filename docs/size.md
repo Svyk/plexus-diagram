@@ -1,24 +1,31 @@
 # Bundle size
 
-Measured 2026-12-11. The size gate fails when an artifact is at or over its budget. 1 KB = 1024 bytes.
+Measured 2026-12-16. The size gate fails when an artifact is at or over its budget. 1 KB = 1024 bytes.
 
 | artifact | bytes | budget |
 | --- | ---: | --- |
-| extension.js | 3116790 | 921600 (900 KB) |
-| extension.css | 330969 | 92160 (90 KB) |
+| extension.js | 3853727 | 921600 (900 KB) |
+| extension.css | 354033 | 92160 (90 KB) |
 
-Start code in extension.js: 2384001 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
+Start code in extension.js: 2767668 bytes. The rest of the file is the pieces below, kept as deflated text and only inflated and evaluated on first use. Roam Depot publishes extension.js and extension.css alone and remote code is ruled out, so pieces cannot leave the file, and extension.js cannot reach its budget.
 
 | piece | code bytes | CSS bytes | stored bytes |
 | --- | ---: | ---: | ---: |
-| changelog | 195603 | 0 | 94848 |
-| parse | 546028 | 20959 | 275724 |
-| read | 86317 | 18724 | 45884 |
-| ai | 110612 | 13590 | 61592 |
-| views | 46177 | 6755 | 25800 |
-| io | 12888 | 0 | 7472 |
-| tools | 204245 | 59448 | 107896 |
-| atlas | 206513 | 32399 | 111628 |
+| changelog | 234784 | 0 | 114340 |
+| parse | 546338 | 20959 | 275916 |
+| clip | 17798 | 2432 | 11188 |
+| print | 34085 | 1324 | 19324 |
+| chute | 5168 | 1615 | 3944 |
+| outline | 11576 | 877 | 7008 |
+| lift | 204459 | 5108 | 112916 |
+| hlact | 20166 | 838 | 12784 |
+| read | 292751 | 50371 | 157128 |
+| ai | 110636 | 13590 | 61608 |
+| views | 84997 | 14486 | 45516 |
+| thumb | 4360 | 0 | 2780 |
+| io | 12923 | 0 | 7496 |
+| tools | 229224 | 66573 | 120968 |
+| atlas | 246592 | 37334 | 130248 |
 
 Regenerate with `node scripts/size-report.mjs --write docs/size.md`.
 
@@ -26,19 +33,19 @@ Regenerate with `node scripts/size-report.mjs --write docs/size.md`.
 
 | bytes | module |
 | ---: | --- |
-| 733080 | `<stdin>` |
-| 339090 | `src/view/board-view.js` |
-| 219987 | `src/view/cards.js` |
-| 144168 | `src/host/roam.js` |
-| 121269 | `src/session.js` |
-| 114996 | `src/feature.js` |
-| 69746 | `src/view/chrome.js` |
-| 36973 | `src/view/edges.js` |
-| 34673 | `src/view/interactions.js` |
-| 32832 | `src/settings.js` |
-| 29794 | `src/view/tooltip-text.js` |
-| 28599 | `src/model/board.js` |
-| 23091 | `src/host/image-index.js` |
-| 22536 | `src/view/page-chips.js` |
-| 21638 | `src/view/menu-model.js` |
+| 1086452 | `<stdin>` |
+| 396506 | `src/view/board-view.js` |
+| 244753 | `src/view/cards.js` |
+| 155257 | `src/host/roam.js` |
+| 153732 | `src/session.js` |
+| 118925 | `src/feature.js` |
+| 73516 | `src/view/chrome.js` |
+| 39292 | `src/view/edges.js` |
+| 36909 | `src/view/tooltip-text.js` |
+| 36167 | `src/view/interactions.js` |
+| 35183 | `src/settings.js` |
+| 29418 | `src/model/board.js` |
+| 27508 | `src/host/image-index.js` |
+| 24356 | `src/view/menu-model.js` |
+| 22524 | `src/view/page-chips.js` |
 

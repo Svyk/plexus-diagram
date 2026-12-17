@@ -293,9 +293,11 @@ export function createInteractions({ actions, settings } = {}) {
     const moved = Boolean(state.gesture?.moved);
     const ghosted = Boolean(state.gesture?.rowDrop);
     const chuted = Boolean(state.gesture?.chute);
+    const outlined = Boolean(state.gesture?.outline);
     state.gesture = null;
     if (ghosted) call("rowDropGhost", null);
     if (chuted) call("chuteDragOver", null);
+    if (outlined) call("outlineDragCancel");
     call("showMarquee", null);
     call("showLasso", null);
     call("showRegionPen", null);
@@ -697,6 +699,14 @@ export function createInteractions({ actions, settings } = {}) {
       g.dx = dx;
       g.dy = dy;
       if (g.dup) {
+        const out = call("outlineDragMove", { uids: g.uids, client: ev.client || null, shift: Boolean(ev.shift) });
+        if (out?.outside) {
+          g.outline = true;
+          call("showGhosts", null);
+          call("showGuides", []);
+          return;
+        }
+        g.outline = false;
         const r0 = rects();
         call("showGhosts", g.uids.map((u) => r0?.get(u)).filter(Boolean).map((q) => ({ x: q.x + dx, y: q.y + dy, w: q.w, h: q.h })));
       } else if (g.uids.length) {
@@ -943,7 +953,10 @@ export function createInteractions({ actions, settings } = {}) {
       }
       case "move":
         if (g.moved && g.lockedBlocked) break;
-        if (g.moved && g.dup) {
+        if (g.moved && g.dup && g.outline) {
+          g.outline = false;
+          call("outlineDragDrop", { uids: g.uids, client: ev.client || null, shift: Boolean(ev.shift) });
+        } else if (g.moved && g.dup) {
           call("duplicateItems", g.uids, { dx: g.dx || 0, dy: g.dy || 0, asRef: Boolean(g.asRef) });
         } else if (g.moved && g.chute) {
           // DC: the held cards go back where they started; the chute moves them into its section in one step.

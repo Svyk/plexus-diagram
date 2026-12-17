@@ -43,7 +43,7 @@ test("M1-a: the Add part is grouped in Heptabase's order with Roam's words, each
   assert.deepEqual(byId(menu, "add-section").children.map((i) => i.id), ["new-section", "new-lane-h", "new-lane-v"]);
   assert.deepEqual(byId(menu, "fold-menu").children.map((i) => i.id), ["fold-all", "unfold-all"]);
   assert.deepEqual(top(byId(menu, "board-sub").children), ["background", "bg-image", "ref-arrows", "views", "highlights", "hl-actions", "snapshots", "save-template"]);
-  assert.deepEqual(top(byId(menu, "export").children), ["print", "print-poster", "lift-photo", "export-svg", "export-png", "export-canvas", "copy-outline", "import-canvas"]);
+  assert.deepEqual(top(byId(menu, "export").children), ["print", "print-poster", "lift-photo", "export-svg", "export-png", "export-canvas", "copy-outline", "copy-refs", "import-canvas"]);
 });
 
 test("M1-a: Shape lists the built-in shapes without a gallery, and names the gallery when one is wired", () => {

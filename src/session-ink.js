@@ -32,7 +32,7 @@ extendSession((session, api) => {
 
   Object.assign(session, {
     // strokes: [{ points: [{ x, y, p }] }] in world units. Returns the new item's uid, or null (nothing to draw, locked).
-    commitInkGroup({ strokes, color = "", width } = {}) {
+    commitInkGroup({ strokes, color = "", width, string } = {}) {
       if (locked()) {
         api.emit("toast", { message: LOCKED_TOAST });
         return Promise.resolve(null);
@@ -56,12 +56,32 @@ extendSession((session, api) => {
         const rel = toRelative(b, parent, { x: rect.x, y: rect.y }, r);
         const id = t.create({
           parent,
-          string: INK_STRING,
+          string: typeof string === "string" && string.trim() ? string.trim() : INK_STRING,
           plexus: serializeItemLayout({ type: "text", x: api.round1(rel.x), y: api.round1(rel.y), w: rect.w, h: rect.h, fixedH: true, ink }),
         });
         api.applyFit(t, [id]);
         return id;
       }).then((id) => id || null);
+    },
+
+    // Updates an ink item's text-side string (e.g. `![Ink sketch](url)`). `fold: true` folds this follow-up write into
+    // `foldMark` (or the ink's own last undo entry) only while that entry is still on top, so one Cmd+Z reverts both
+    // together without ever folding into an unrelated later action.
+    setInkSnapshot(uid, string, { fold = false, foldMark = null } = {}) {
+      const b = board();
+      const item = b?.items.get(uid);
+      if (!item?.ink) return Promise.resolve(false);
+      if (locked() || isItemLocked(item, b)) return Promise.resolve(false);
+      if (fold && item.pinned) return Promise.resolve(false);
+      const next = typeof string === "string" && string.trim() ? string.trim() : INK_STRING;
+      if (item.string === next) return Promise.resolve(true);
+      if (typeof api.writeInkSnapshot === "function") {
+        return api.writeInkSnapshot(uid, next, { fold, foldMark });
+      }
+      return api.txn((t) => {
+        t.string(uid, next);
+        return true;
+      }, fold ? { fold: true, foldMark, label: "ink-snapshot" } : null).then((ok) => Boolean(ok));
     },
 
     // The ink items among uids that may go: not pinned, not locked, on an unlocked board.

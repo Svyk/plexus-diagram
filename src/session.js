@@ -11,6 +11,7 @@ const LIFT_CAP = 4000;
 const PHOTO_KEYS_CAP = 40;
 import { PIN_REFS_PULL, clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
+import { INK_STRING } from "./model/ink.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
 import { edgeMayTarget, endpointKindOf, imageSourceOf, regionCaption } from "./model/endpoints.js";
@@ -93,6 +94,7 @@ import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
 import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
 import { isShape, shapeDefaultSize } from "./model/shapes.js";
+import { isBoardTreeNode, OUTLINE_PARENTS_PULL, planOutlineDrop } from "./model/outline-drop.js";
 import { MIND_PAD, mindLayout, mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
@@ -579,6 +581,7 @@ function contentSig(nodes) {
 // A typed string can stay on the item. A string that changes what the card is has to go through buildBoard.
 function canPatchString(item, string) {
   if (item.type === "section") return true;
+  if (item.type === "text" && item.ink) return true;
   if (item.type === "text") return classifyString(string).kind === "note";
   if (item.kind !== "note") return false;
   return classifyString(string).kind === "note";
@@ -586,7 +589,11 @@ function canPatchString(item, string) {
 
 function writeItemString(item, string) {
   item.string = string;
-  item.title = item.type === "section" ? firstLine(string) : isQueryString(string) ? "Query" : firstLine(string);
+  item.title = item.type === "section"
+    ? firstLine(string)
+    : item.type === "text" && item.ink
+      ? INK_STRING
+      : isQueryString(string) ? "Query" : firstLine(string);
 }
 
 function unknownKeys(plexus, known) {
@@ -2843,7 +2850,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   }
 
   // One user operation is one Roam undo step: the host groups the writes of a transaction.
-  const grouped = (fn) => (host.group ? host.group(fn) : fn());
+  const grouped = (fn, opts) => (host.group ? host.group(fn, opts) : fn());
 
   // A virtual board is stamped with the board marker by its first write, in the same group as that write.
   // The props op merges into any props op the transaction already holds for the board (coalesce keeps the last one).
@@ -2965,22 +2972,106 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     }
     for (const op of list) for (const [f, v] of fieldsOf(op)) ledger.expect(op.uid, f, v);
     publishSoon();
+    const touchedInks = [];
+    for (const op of list) {
+      if (op.op !== "create" && op.op !== "props" && op.op !== "move") continue;
+      const it = board?.items.get(op.uid);
+      if (it?.ink) touchedInks.push(op.uid);
+      else if (it?.type === "section") {
+        for (const d of descendantsOf(board, op.uid)) {
+          if (board.items.get(d)?.ink) touchedInks.push(d);
+        }
+      }
+    }
     // A drag's inverse is installed only past the native chunk size. Smaller moves stay native so one Cmd+Z still
     // walks them with data.undo(). Fold and the other callers pass no `when` and stay one custom entry at any size.
-    const active = custom && (custom.when !== "over-native-limit" || writes > MAX_GROUP_WRITES) ? custom : null;
+    const active = custom && typeof custom.undo === "function" && typeof custom.redo === "function"
+      && (custom.when !== "over-native-limit" || writes > MAX_GROUP_WRITES) ? custom : null;
     if (active) active.forward = list;
-    return queue.run(() => grouped(async () => {
-      if (active) host.setCustomUndo?.(active);
-      try {
-        // A custom entry cannot be suspended: closing the chunk here would push the inverse before the later writes.
-        return await execute(runList, { hold: true, suspend: !active });
-      } catch (err) {
-        // The inverse covers the whole list, but only part of it ran: close as a native chunk of what did.
-        if (active) host.setCustomUndo?.(null);
-        throw err;
+    const groupOpts = !active && custom?.fold
+      ? { label: custom.label || "", fold: true, ...(custom.foldMark != null ? { foldMark: custom.foldMark } : {}) }
+      : undefined;
+    return queue.run(async () => {
+      const out = await grouped(async () => {
+        if (active) host.setCustomUndo?.(active);
+        try {
+          // A custom entry cannot be suspended: closing the chunk here would push the inverse before the later writes.
+          return await execute(runList, { hold: true, suspend: !active });
+        } catch (err) {
+          // The inverse covers the whole list, but only part of it ran: close as a native chunk of what did.
+          if (active) host.setCustomUndo?.(null);
+          throw err;
+        }
+      }, groupOpts);
+      if (touchedInks.length) {
+        const mark = host.undoMark?.() || 0;
+        if (mark) for (const id of touchedInks) inkUndoMarks.set(id, mark);
       }
+      return out;
     // A tool call (asUser with a limit) gets the failure: an agent must not read a reverted change as done.
-    })).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
+    }).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
+  }
+
+  // Last undo mark that created, moved, resized, or recolored each ink item, for scoped snapshot folding.
+  const inkUndoMarks = new Map();
+
+  // Writes an ink block's snapshot string inside the serialized write queue.
+  // When `fold: true`, folds only into `foldMark` (or the ink's own last undo mark) via `host.foldWrite` so it never
+  // folds into an unrelated later action and keeps >45-card custom-undo moves as a single Cmd+Z.
+  function writeInkSnapshot(id, next, { fold = false, foldMark = null } = {}) {
+    if (!board || destroyed || gone) return Promise.resolve(false);
+    return queue.run(async () => {
+      if (!board || destroyed || gone) return false;
+      const item = board.items.get(id);
+      if (!item?.ink || isBoardLocked(board) || isItemLocked(item, board)) return false;
+      if (fold && item.pinned) return false;
+      const node = rawNode(id);
+      if (!node || !readPlexus(node[PROPS])?.ink) return false;
+      // Recheck the live graph right before writing: an undo, delete, or inkToDrawing may have already modified or
+      // removed the block in Roam before repull updates `board.items`.
+      if (typeof host.blockExists === "function" && host.blockExists(id) === false) return false;
+      if (typeof host.blockProps === "function") {
+        try {
+          const live = host.blockProps(id);
+          if (live === null || (live && !readPlexus(live.props)?.ink)) return false;
+        } catch { /* host without blockProps */ }
+      }
+      const prev = typeof node[STR] === "string" ? node[STR] : item.string;
+      if (prev === next) return true;
+
+      const applyModel = (str) => {
+        rawString(id, str);
+        const it = board?.items.get(id);
+        if (it) writeItemString(it, str);
+        ledger.expect(id, "string", str);
+        publishSoon();
+      };
+      const doWrite = async () => {
+        await execute([{ op: "string", uid: id, string: next }], { hold: true, suspend: false });
+      };
+
+      if (fold) {
+        const targetMark = foldMark != null ? foldMark : (inkUndoMarks.get(id) ?? null);
+        if (typeof host.foldWrite === "function") {
+          const folded = await host.foldWrite(doWrite, {
+            foldMark: targetMark,
+            label: "ink-snapshot",
+            undo: async () => { await execute([{ op: "string", uid: id, string: prev }]); },
+            redo: async () => { await execute([{ op: "string", uid: id, string: next }]); },
+          });
+          if (!folded) return false;
+          applyModel(next);
+          return true;
+        }
+        await grouped(doWrite, { label: "ink-snapshot", fold: true, ...(targetMark != null ? { foldMark: targetMark } : {}) });
+        applyModel(next);
+        return true;
+      }
+
+      await grouped(doWrite, "ink-snapshot");
+      applyModel(next);
+      return true;
+    }).catch((err) => { handleFailure(err); return false; });
   }
 
   // R6 M1-d/e: one undo entry for an insert that may pass Roam's native chunk (an upload pick, a calendar). Small
@@ -7711,6 +7802,90 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
       return txn((t) => { t.props(uid, withBoardMarker(rawPlexus(uid), false)); });
     },
 
+    // O(1) in-memory check for whether a block uid belongs to this board's block tree (zero Roam queries).
+    hasBlock(id) {
+      return Boolean(id && (id === uid || ix().has(id)));
+    },
+
+    // Unit D: Option-drag cards/sections from the board into a Roam outline anywhere on screen.
+    // Writes one undo step via host.group (custom undo past MAX_GROUP_WRITES); never modifies or stamps the board.
+    async dropToOutline(uids, target, { alias = false } = {}) {
+      if (!board || destroyed || gone || !target) return null;
+      let parentUid = typeof target.parentUid === "string" ? target.parentUid : "";
+      let order = target.order;
+      const blockUid = typeof target.blockUid === "string" ? target.blockUid : "";
+      if (blockUid && (blockUid === uid || rawNode(blockUid))) return null;
+      if (!parentUid) {
+        if (!blockUid) return null;
+        if (target.position === "child") {
+          parentUid = blockUid;
+          order = target.order === "last" || Number.isInteger(target.order) ? target.order : 0;
+        } else if (target.zoomedRoot) {
+          parentUid = blockUid;
+          order = target.position === "after" ? "last" : 0;
+        } else {
+          const loc = host.blockLocation?.(blockUid);
+          if (!loc?.parentUid) return null;
+          parentUid = loc.parentUid;
+          order = target.position === "before" ? loc.order : loc.order + 1;
+        }
+      }
+      if (!parentUid || parentUid === uid || rawNode(parentUid)) return null;
+      // FD-1: one pull of target's parents at drop time to refuse dropping into any board's block tree.
+      const checkUid = blockUid || parentUid;
+      const checkedSym = Symbol.for("pxd.outline.ancestryChecked");
+      if (target[checkedSym] !== checkUid && typeof host.pullEntity === "function") {
+        let pulled = null;
+        try { pulled = host.pullEntity(OUTLINE_PARENTS_PULL, checkUid); } catch { pulled = null; }
+        if (isBoardTreeNode(pulled, uid)) return null;
+      }
+      if (order === undefined || order === null) order = "last";
+      const resolve = (id) => {
+        try { return host.blockString?.(id) ?? null; } catch { return null; }
+      };
+      const plan = planOutlineDrop(board, rects, uids, { alias: Boolean(alias), resolve });
+      if (!plan.nodes.length) return null;
+      if (!bulkAllowed(plan.count)) return null;
+      const ops = [];
+      const created = [];
+      const emitOps = (nodes, parent, startOrder) => {
+        nodes.forEach((node, idx) => {
+          const newUid = host.generateUid();
+          const ord = typeof startOrder === "number" ? startOrder + idx : startOrder;
+          ops.push({ op: "create", uid: newUid, parent, order: ord, string: node.string });
+          created.push(newUid);
+          if (node.children?.length) emitOps(node.children, newUid, 0);
+        });
+      };
+      emitOps(plan.nodes, parentUid, order);
+      const custom = {
+        when: "over-native-limit",
+        forward: ops,
+        async undo() {
+          await execute([...created].reverse().map((id) => ({ op: "delete", uid: id })));
+        },
+        async redo() {
+          await execute(ops);
+        },
+      };
+      const active = ops.length > MAX_GROUP_WRITES ? custom : null;
+      try {
+        await queue.run(() => grouped(async () => {
+          if (active) host.setCustomUndo?.(active);
+          try {
+            await execute(ops, { hold: true, suspend: !active });
+          } catch (err) {
+            if (active) host.setCustomUndo?.(null);
+            throw err;
+          }
+        }));
+      } catch (err) {
+        handleFailure(err);
+        return null;
+      }
+      return { created, count: created.length, parentUid, order };
+    },
+
     // A second mount of this board. The watch stays up when it is already live.
     retain() {
       if (destroyed) return;
@@ -7876,6 +8051,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     host,
     settings,
     txn,
+    writeInkSnapshot,
     bulkAllowed,
     rawNode,
     ix,

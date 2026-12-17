@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.70.0 — 2026-12-16
+
+Board to outline, ink snapshots and resize fixes. Cards, a selection or a whole section now go from the board into any Roam outline as references, a pen drawing leaves a picture of what it circled in its block so the text side shows it, and pictures and tables follow the card as soon as you resize them.
+
+- **Board to outline.** Hold Option and drag a card, a selection or a section out of the board onto any Roam outline, on the page or in the right sidebar, and it drops references in reading order, nested by section, with a drop line and a badge while you drag. Hold Option and Shift to drop aliases instead (`[first words](((uid)))`, up to 60 characters, markup stripped). Page cards drop as `[[Page]]`; pen strokes and drop chutes are skipped. A drop into a board's own outline is refused, so a board never ends up holding references to itself. One undo takes back the whole drop. Escape, switching away from the window, or letting go anywhere but on a Roam outline cancels it and writes nothing. **Copy as references** in the Export menu and the board menu copies the same nested list to the clipboard.
+- **Ink snapshots.** Finishing a pen drawing saves a picture of the circled area, the cards and pictures under it plus the strokes, into the ink block as `![Ink sketch](…)`, so outlines, linked references and arrow blocks show what was circled. The board keeps drawing the strokes. The snapshot goes in with the drawing, so one undo takes back both; moving, resizing or recolouring the ink refreshes it a moment later, and undo, redo or deleting the ink cancels a refresh that has not run. A snapshot nobody needs any more is not uploaded, and one superseded while uploading is removed. Older drawings get **Refresh snapshot** in the ink card's menu. Copy as outline, Markdown export and the AI board reader still say `Ink sketch`, and duplicating an ink makes a fresh snapshot for the copy. Encrypted graphs work too.
+- **Pictures resize right away.** A picture you paste, drop or upload into a card, including on an encrypted graph, follows the card on the first resize without a reload, and a card that becomes a picture after you edit it counts as one at once.
+- **Tables resize right away.** A new Roam Grid or plain table card follows the card's size on the first resize, in width and height, without a reload.
+- **Pictures, tables and PDFs stay visible while you type.** Typing in another card no longer blanks picture cards, Roam Grid tables or PDF readers on the board.
+
 ## 3.69.0 — 2026-12-16
 
 Margin notes. A note sits beside the passage it is about and links, with a label, to one or more highlights. The note is an ordinary Roam block and each link an ordinary attribute on it (`contradicts:: ((highlight))`), so the graph holds all of it and reads without the plugin. Margins in the PDF, web and EPUB readers; arrows that end on highlighted words; print an article, a book chapter or a Roam page as text and lift the marked-up paper back; drop chutes that send cards to a far section.

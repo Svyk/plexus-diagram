@@ -71,7 +71,7 @@ import { PDF_MARK, uidFromMark } from "../model/pdf-drag.js";
 import { createCoverStore } from "../host/cover-store.js";
 import { chipsForPdf } from "../model/pdf-chips.js";
 import { expandDateHighlights, highlightRows, placeHighlights } from "../model/highlight-pick.js";
-import { extractBlockImages, isDailyTitle, libraryQuickItem, parsePageRange } from "../model/library.js";
+import { extractBlockImages, isDailyTitle, isEncryptedUploadUrl, libraryQuickItem, parsePageRange } from "../model/library.js";
 import { highlightLensTag, lensBright, lensCatalog, tagsForCard } from "../model/lens.js";
 import { HALO_PULL_LIGHT, company, haloRefs, headerText, readHaloPull } from "../model/halo.js";
 import { openHaloPopover } from "./halo-pop.js";
@@ -120,7 +120,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToRefOutline, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard, sliceRegion } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -167,6 +167,7 @@ import { mountGallery } from "./gallery-view.js";
 import { openStudyModal } from "./study-modal.js";
 import { registerBoardCommands } from "./command-sheet.js";
 import { createChuteCtl } from "./chute-view.js";
+import { createOutlineDropCtl } from "./outline-drop.js";
 import { chuteAtPoint, chuteSendPlan, chuteToast } from "../model/chute.js";
 import { pageRefsChanged } from "../model/attr-model.js";
 import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
@@ -275,7 +276,7 @@ import { cellElementOf, cellUidOf, isTableCard } from "./table-cells.js";
 import { CHANGE_CAP, changedSince, changedToggle, createVisitStore } from "../model/changes.js";
 import { commentTargetUid } from "../model/comments.js";
 import { LOCKED_TOAST, isBoardLocked, isItemLocked, isOwnLocked } from "../model/lock.js";
-import { INK_DEFAULT_WIDTH, inkItemHit } from "../model/ink.js";
+import { INK_DEFAULT_WIDTH, INK_SNAPSHOT_MAX_SIDE, INK_SNAPSHOT_PAD, INK_STRING, inkItemHit, inkKey, inkSnapshotString, isInkItem, isInkSnapshotString, normalizeInkItem } from "../model/ink.js";
 import { inkDrawingApi } from "../session-ink.js";
 import { createInkLayer } from "./ink-layer.js";
 import { openCardFocusPopover } from "./card-focus-popover.js";
@@ -7437,11 +7438,12 @@ function buildBoardView(onFail, {
   const UNDO_GONE = "Can't undo that: it was undone already or a later change came after it.";
   const changeUndo = (after) => {
     const s = session;
-    if (typeof s?.undoMark !== "function" || typeof s?.undoChange !== "function") return { label: "Undo", run: () => { ctl.flush?.(); s?.undo?.(); } };
+    if (typeof s?.undoMark !== "function" || typeof s?.undoChange !== "function") return { label: "Undo", run: () => { cancelAllInkSnapshots(); ctl.flush?.(); s?.undo?.(); } };
     const mark = s.undoMark(after);
     return {
       label: "Undo",
       run: () => {
+        cancelAllInkSnapshots();
         ctl.flush?.();
         Promise.resolve(s.undoChange(mark)).then((ok) => { if (ok === false && !disposed) chrome.toast.show({ message: UNDO_GONE }); }, () => {});
       },
@@ -8005,9 +8007,22 @@ function buildBoardView(onFail, {
     const r = await session.writeToGraph?.(selection.edge);
     chrome.toast.show({ message: writeToGraphMessage(r) });
   };
+  const scheduleCreatedInks = (res, seqBefore) => {
+    if (disposed || !Array.isArray(res) || !res.length) return;
+    const inks = movedInkUids(board(), res);
+    if (!inks.length) return;
+    const top = host?.undoMark?.() ?? 0;
+    const foldMark = top > seqBefore ? top : 0;
+    if (!foldMark) return;
+    for (const u of inks) scheduleInkSnapshot(u, { delay: 0, fold: true, foldMark });
+  };
   const duplicate = (uids, { dx = 24, dy = 24, asRef = false } = {}) => {
     if (!uids.length) return;
-    Promise.resolve(session.duplicateItems?.(uids, { dx, dy, asRef })).then(afterCreate("Duplicated")).catch(() => {});
+    const seqBefore = host?.undoSeq?.() ?? 0;
+    Promise.resolve(session.duplicateItems?.(uids, { dx, dy, asRef })).then((res) => {
+      afterCreate("Duplicated")(res);
+      if (!asRef) scheduleCreatedInks(res, seqBefore);
+    }).catch(() => {});
   };
   const expandOutline = (uid, patch) => {
     const preset = patch ? writeMindPreset(storage, patch) : readMindPreset(storage);
@@ -8423,7 +8438,11 @@ function buildBoardView(onFail, {
     void writeClipboard({ text: payload.text, mime: PLEXUS_MIME, data: payload.mime }).then((ok) => { if (!disposed) toast(ok ? "Copied" : "Copy failed"); });
   };
   const pastePlexus = (data, { clone = false } = {}, at = pastePoint()) => {
-    Promise.resolve(session.pasteItems?.(data, { x: at.x, y: at.y, mode: clone ? "clone" : "refs" })).then(afterCreate("Pasted")).catch(() => {});
+    const seqBefore = host?.undoSeq?.() ?? 0;
+    Promise.resolve(session.pasteItems?.(data, { x: at.x, y: at.y, mode: clone ? "clone" : "refs" })).then((res) => {
+      afterCreate("Pasted")(res);
+      if (clone) scheduleCreatedInks(res, seqBefore);
+    }).catch(() => {});
   };
   const pasteEntries = (entries, at = pastePoint()) => {
     Promise.resolve(session.pasteText?.(entries, { x: at.x, y: at.y })).then((res) => {
@@ -8709,7 +8728,7 @@ function buildBoardView(onFail, {
           || (item.kind === "block" && (itemsR.blocksForCard?.(item.uid)?.length > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
           || (item.kind === "note" && ((item.content?.length || 0) > 0 || (Array.isArray(item.focus) && item.focus.length > 0)))
         ));
-        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && (liftOffers.has(item.uid) || liftSheetsHere()), isHighlight: item?.kind === "highlight", hlRun: hlRulesNow().length > 0 && isHlCard(item), clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), printText: Boolean(textPrintSpec(item)), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+        return { ...(task ? { statusTags, status: task.status || "" } : {}), ...tearRow, itemLocked: isOwnLocked(item), canFocusBlocks, highlightCount, follow, item, resolve: pictureResolver(host), records: imgIndex?.records || null, imageVectors: imageVectorsOn(), regions: imageRegionRows(item?.content), canMakeTask: item?.type === "card" && item?.kind === "note" && !isTaskString(item.string) && !isQueryString(queryText), isBoard: item?.kind === "board", isShortcut: Boolean(item && (item.shortcut || (item.kind === "block" && boardTargetOf(item.uid)))), canComment: Boolean(commentTargetUid(item)) && typeof host?.addComment === "function", canDesk: Boolean(deskTargetOf(item)) && typeof host?.addToDesk === "function", isPdf: item?.kind === "pdf", videoUid: videoUidOfItem(item), isImage: item?.kind === "image", liftOffer: item?.kind === "image" && (liftOffers.has(item.uid) || liftSheetsHere()), isHighlight: item?.kind === "highlight", hlRun: hlRulesNow().length > 0 && isHlCard(item), clipOf: item ? (session.clipOfCard?.(item.uid) || "") : "", canSetExtent: offersExtent(item), ...(() => { const st = epubStateOf(item); return st ? { isEpub: st.kind === "book", isEpubHighlight: st.kind === "highlight" } : {}; })(), isWeb: isWebItem(item), printText: Boolean(textPrintSpec(item)), webFetched: isWebItem(item) && (item.content || []).some((c) => String(c?.[":block/string"] ?? c?.string ?? "").trim() === "Readable text"), officeFile, hasParse: Boolean(pdfUrl) && readParsedUrls(storage).has(pdfUrl), inlineReader: item?.kind === "pdf" && itemsR.inlineUid?.() === item?.uid, collapsed: Boolean(item?.collapsed), pinned: Boolean(item?.pinned), hasOutline: NOTE_KINDS.includes(item?.kind), canMind: item?.type === "card" && (item?.kind === "note" || item?.kind === "block") && !item?.tableUid, isMind: Boolean(item?.mind), mindDir: item?.mind?.dir || "", mindNode: item?.mind ? (lastMenuRowUid || mindSel?.node || item.uid) : "", canSpread: item?.kind === "note" || item?.kind === "block", isQuery: isQueryString(queryText), filtering: Boolean(item) && filterCard === item.uid, canExpand, mindPreset: readMindPreset(storage), compass: compassOpen, interop: interopOn, compassExpand, canAnnotate: item?.kind === "image" && typeof plexusApi?.create === "function", isInk: isInkItem(item), canUpload: typeof host?.uploadFile === "function", canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       }
       case "section": {
         const members = item && b ? [item.uid, ...descendantsOf(b, item.uid)] : [];
@@ -8733,7 +8752,7 @@ function buildBoardView(onFail, {
           ...(item?.look === "lane" ? { lane: { bound: item.laneAttr || null, fields: session.laneFieldsFor?.(item.uid) ?? laneFields(tableRows(b)), fresh: item.laneAttr ? (session.laneNewValues?.(item.uid) ?? []) : [] } } : {}),
         };
       }
-      case "text": return { item, chute: item?.chute || null, pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
+      case "text": return { item, chute: item?.chute || null, isInk: isInkItem(item), canUpload: typeof host?.uploadFile === "function", pinned: Boolean(item?.pinned), itemLocked: isOwnLocked(item), canInkDrawing: Boolean(item?.ink) && inkDrawingApi() !== null, trails: trailRows(b), landmark: item?.landmark === true, landmarkSize: item?.size || "M" };
       case "edge": { const e = uid ? b?.edges.get(uid) : null; return { item: e, dir: e?.dir, route: e?.route, dash: e?.dash, blockEnd: Boolean(e?.fromBlock || e?.toBlock) }; }
       case "multi": {
         const items = selection.items.map((u) => b?.items.get(u)).filter(Boolean);
@@ -9445,6 +9464,7 @@ function buildBoardView(onFail, {
         break;
       }
       case "copy-outline": void view.copyOutline(); break;
+      case "copy-refs": void view.copyRefOutline(); break;
       case "plexus-commands": onOpenCommands?.(); break;
       case "open-outline": openBoardOutline(); break;
       case "edit": if (item) { if (item.kind === "board") itemsR.renameBoard(item.uid); else void enterEdit(item.uid); } break;
@@ -9615,7 +9635,18 @@ function buildBoardView(onFail, {
         })();
         break;
       }
-      case "ink-to-drawing": if (item?.ink) void session.inkToDrawing?.(item.uid); break;
+      case "refresh-ink-snapshot":
+        if (isInkItem(item)) {
+          cancelInkSnapshot(item.uid);
+          void captureInkSnapshot(item.uid, { fold: false, manual: true });
+        }
+        break;
+      case "ink-to-drawing":
+        if (item?.ink) {
+          cancelInkSnapshot(item.uid);
+          void session.inkToDrawing?.(item.uid);
+        }
+        break;
       case "open-video": {
         const vid = videoUidOfItem(item);
         let own = item?.string || "";
@@ -9636,7 +9667,14 @@ function buildBoardView(onFail, {
       }
       case "duplicate": duplicate(uids); break;
       case "duplicate-ref": duplicate(uids, { asRef: true }); break;
-      case "color": { const target = mc.kind === "edge" && edgeUid ? [edgeUid] : uids; if (target.length) void session.setColor?.(target, arg === "none" ? null : arg); break; }
+      case "color": {
+        const target = mc.kind === "edge" && edgeUid ? [edgeUid] : uids;
+        if (target.length) {
+          const inks = mc.kind === "edge" ? [] : target.filter((u) => isInkItem(board()?.items.get(u)));
+          void snapshotInksAfter(inks, () => session.setColor?.(target, arg === "none" ? null : arg));
+        }
+        break;
+      }
       case "show-as-card": if (item) void session.setLook?.(item.uid, "card"); break;
       case "show-as-block": if (item) void session.setLook?.(item.uid, "block"); break;
       case "fold": setFolded(uids, true); break;
@@ -10358,8 +10396,10 @@ function buildBoardView(onFail, {
       openOutline: () => openBoardOutline(),
       setColor: (c) => {
         const uids = targetUids();
-        if (uids.length) void session.setColor?.(uids, c);
-        else setPending("color", c);
+        if (uids.length) {
+          const inks = uids.filter((u) => isInkItem(board()?.items.get(u)));
+          void snapshotInksAfter(inks, () => session.setColor?.(uids, c));
+        } else setPending("color", c);
       },
       setHighlightColor: (name) => {
         const it = singleItem() || barCard();
@@ -13536,6 +13576,14 @@ function buildBoardView(onFail, {
     cancelPreview: () => resetGrown(),
     showGhosts: (list) => edgesR.setGhosts(list),
     duplicateItems: (uids, opts) => duplicate(uids, opts),
+    outlineDragMove: (p) => {
+      if (!outlineDropCtl && !isPointOutsideBoard(p?.client)) return null;
+      const res = outlineDrop()?.move(p) || null;
+      if (res?.outside) hitShield.drop();
+      return res;
+    },
+    outlineDragDrop: (p) => outlineDropCtl?.drop(p),
+    outlineDragCancel: () => outlineDropCtl?.cancel(),
     openMenu: ({ kind, uid, screen, world }) => {
       const at = screen || { x: 0, y: 0 };
       return openMenuAt(kind, uid, { x: rootRect.left + at.x, y: rootRect.top + at.y }, world || screenToWorld(vp, at));
@@ -13615,8 +13663,15 @@ function buildBoardView(onFail, {
     childEndOf: (edgeUid) => childEndOf(edgeUid),
     openOutside: (uid) => openOutside(uid),
     updateEdge: (uid, patch) => session.updateEdge?.(uid, patch),
-    commitMove: (uids, dx, dy) => session.commitMove?.(uids, dx, dy),
-    commitRects: (list) => session.commitRects?.(list),
+    commitMove: (uids, dx, dy) => {
+      const moved = (dx || dy) ? movedInkUids(board(), uids) : [];
+      return snapshotInksAfter(moved, () => session.commitMove?.(uids, dx, dy), { directUids: uids });
+    },
+    commitRects: (list) => {
+      const ids = (list || []).map((r) => r?.uid).filter(Boolean);
+      const resized = ids.filter((u) => isInkItem(board()?.items.get(u)));
+      return snapshotInksAfter(resized, () => session.commitRects?.(list), { directUids: ids });
+    },
     imageAspectOf: (uid) => itemsR.imageAspectOf?.(uid) || null,
     tableFitHeightOf: (uid, w) => itemsR.tableFitHeightOf?.(uid, w) ?? null,
     highlightFitHeightOf: (uid, w) => itemsR.highlightFitHeightOf?.(uid, w) ?? null,
@@ -13674,14 +13729,20 @@ function buildBoardView(onFail, {
     historyForward: () => onHistoryForward?.(),
     wrapInSection: (uids) => session.wrapInSection?.(uids),
     deleteItems: (uids, opts) => {
+      const cancelDeletingInks = () => {
+        for (const u of movedInkUids(board(), uids)) cancelInkSnapshot(u);
+      };
       const lost = cutting ? { count: 0 } : regionsLostBy(uids);
-      if (!lost.count) return session.deleteItems?.(uids, opts);
+      if (!lost.count) {
+        cancelDeletingInks();
+        return session.deleteItems?.(uids, opts);
+      }
       const noun = lost.count === 1 ? "region" : "regions";
       return new Promise((resolve) => {
         closeRegionDelete();
         regionDelete = openRegionDeleteDialog(doc, {
           message: `This image has ${lost.count} ${noun}. Deleting it breaks every reference to ${lost.count === 1 ? "it" : "them"}. Delete anyway?`,
-          onDelete: () => { closeRegionDelete(); resolve(session.deleteItems?.(uids, opts)); },
+          onDelete: () => { cancelDeletingInks(); closeRegionDelete(); resolve(session.deleteItems?.(uids, opts)); },
           onOpen: () => { try { host?.openInSidebar?.(lost.first, "mentions"); } catch { /* sidebar missing */ } },
           onCancel: () => { closeRegionDelete(); resolve(null); },
         });
@@ -13767,6 +13828,7 @@ function buildBoardView(onFail, {
     // Fix R4 + L5-C: typed text still waiting for Roam's save lands first, and any stale Plexus focus (e.g. render-page-…)
     // is resynced before undo/redo runs, so Roam never applies undo to a dead editor window instead of the board action.
     undo: () => {
+      cancelAllInkSnapshots();
       ctl.flush?.();
       const p = itemsR?.flushPending?.();
       const run = () => {
@@ -13776,6 +13838,7 @@ function buildBoardView(onFail, {
       return Promise.resolve(p ? p.then(run) : run()).finally(() => itemsR?.refreshShown?.());
     },
     redo: () => {
+      cancelAllInkSnapshots();
       ctl.flush?.();
       const p = itemsR?.flushPending?.();
       const run = () => {
@@ -14078,9 +14141,31 @@ function buildBoardView(onFail, {
         const p = worldToScreen(vp, w);
         return { x: p.x + rootRect.left, y: p.y + rootRect.top };
       },
-      onCommit: (group) => session.commitInkGroup?.(group),
+      onCommit: async (group) => {
+        if (disposing || disposed) return session.commitInkGroup?.(group);
+        const b0 = board();
+        if (!b0 || isBoardLocked(b0)) return session.commitInkGroup?.(group);
+        const made = normalizeInkItem(group?.strokes, { color: group?.color, width: group?.width });
+        if (!made) return session.commitInkGroup?.(group);
+        const parent0 = containerAt(b0, { x: made.rect.x + made.rect.w / 2, y: made.rect.y + made.rect.h / 2 }, { rects: rects() });
+        const parentItem = parent0 && parent0 !== b0.uid ? b0.items.get(parent0) : null;
+        if (parentItem && isItemLocked(parentItem, b0)) return session.commitInkGroup?.(group);
+        const snapshot = await captureNewInkSnapshot(made);
+        if (disposing || disposed) {
+          if (snapshot?.url) { try { await host?.deleteFile?.(snapshot.url); } catch { /* best effort */ } }
+          return null;
+        }
+        const uid = await session.commitInkGroup?.({ ...group, ...(snapshot?.string ? { string: snapshot.string } : {}) });
+        if (!uid && snapshot?.url) {
+          try { await host?.deleteFile?.(snapshot.url); } catch { /* best effort */ }
+        }
+        return uid;
+      },
       eraseCandidates: (trail, radius) => inkHitsAt(trail, radius),
-      onErase: (uids) => { void session.eraseInk?.(uids); },
+      onErase: (uids) => {
+        for (const u of uids || []) cancelInkSnapshot(u);
+        void session.eraseInk?.(uids);
+      },
       markErasing: (uids) => markInkErase(uids),
       isLocked: () => isBoardLocked(board()),
       onLocked: () => toast(LOCKED_TOAST),
@@ -14473,18 +14558,45 @@ function buildBoardView(onFail, {
     }, LONG_PRESS_MS);
     pressWatch = watch;
   };
+  let lastUpEvent = null;
+  let lastCancelEvent = null;
+  const cancelActiveDrag = () => {
+    if (ctl.isGesturing()) ctl.cancel();
+    outlineDropCtl?.cancel?.();
+    hitShield.drop();
+    releaseCapture();
+  };
+  const onWinBlur = () => {
+    if (suspended) return;
+    if (ctl.isGesturing() || outlineDropCtl?.isActive?.()) cancelActiveDrag();
+  };
   const onDocMove = (event) => {
     notePressMove(event);
     if (suspended || !ctl.isGesturing()) return;
+    // Without setPointerCapture, releasing outside the window delivers no pointerup;
+    // the next move arrives with buttons === 0 and must cancel the active drag.
+    if (event.buttons === 0 && (outlineDropCtl?.isActive?.() || (event.pointerType === "mouse" && ctl.gestureKind() === "move"))) {
+      cancelActiveDrag();
+      return;
+    }
     ctl.handle(normalize(event, "pointermove"));
     // Once a drag has moved, its click is gone, so its moves can land on the shield (the document listener reads
     // coordinates only).
-    if (ctl.gestureMoved?.()) hitShield.raise();
+    if (ctl.gestureMoved?.() && !outlineDropCtl?.isActive?.()) hitShield.raise();
   };
   const onDocUp = (event) => {
+    if (event && event === lastUpEvent) return;
+    lastUpEvent = event || null;
     endPress(event);
     if (suspended) return;
-    if (!ctl.isGesturing()) return releaseCapture();
+    if ((event?.target === win || event?.clientX < 0 || event?.clientY < 0) && outlineDropCtl?.isActive?.()) {
+      cancelActiveDrag();
+      return;
+    }
+    if (!ctl.isGesturing()) {
+      outlineDropCtl?.cancel?.();
+      return releaseCapture();
+    }
     const panning = ctl.gestureKind() === "pan";
     ctl.handle(normalize(event, "pointerup"));
     if (panning && flag("speed-log", false)) perfLog?.endPan?.();
@@ -14495,10 +14607,14 @@ function buildBoardView(onFail, {
     if (!ctl.isGesturing()) releaseCapture();
   };
   const onDocCancel = (event) => {
+    if (event && event === lastCancelEvent) return;
+    lastCancelEvent = event || null;
     endPress(event);
     if (suspended) return;
     const panning = ctl.gestureKind() === "pan";
     ctl.handle({ type: "pointercancel" });
+    outlineDropCtl?.cancel?.();
+    hitShield.drop();
     if (panning && flag("speed-log", false)) perfLog?.endPan?.();
     releaseCapture();
   };
@@ -14510,6 +14626,9 @@ function buildBoardView(onFail, {
     doc.addEventListener("pointermove", onDocMove, true);
     doc.addEventListener("pointerup", onDocUp, true);
     doc.addEventListener("pointercancel", onDocCancel, true);
+    win?.addEventListener?.("pointerup", onDocUp, true);
+    win?.addEventListener?.("pointercancel", onDocCancel, true);
+    win?.addEventListener?.("blur", onWinBlur);
   };
   const releaseCapture = () => {
     if (!captured) return;
@@ -14517,6 +14636,9 @@ function buildBoardView(onFail, {
     doc.removeEventListener("pointermove", onDocMove, true);
     doc.removeEventListener("pointerup", onDocUp, true);
     doc.removeEventListener("pointercancel", onDocCancel, true);
+    win?.removeEventListener?.("pointerup", onDocUp, true);
+    win?.removeEventListener?.("pointercancel", onDocCancel, true);
+    win?.removeEventListener?.("blur", onWinBlur);
   };
   // Completing a repeating task makes Better Tasks write the next occurrence on a daily or project page, not on
   // the board. Look for it after the click and offer to add it.
@@ -14654,18 +14776,15 @@ function buildBoardView(onFail, {
     // An image must keep its click so Roam can open the viewer. A ref is opened from pointerup.
     if (!(editingUid && ev.target.kind === "item" && ev.target.uid === editingUid && ev.target.part !== "header")) {
       event.stopPropagation();
-      if (native !== "image" && ev.target.kind !== "label" && ev.target.kind !== "section-title") event.preventDefault();
+      if ((native !== "image" || ev.alt) && ev.target.kind !== "label" && (ev.target.kind !== "section-title" || ev.alt)) event.preventDefault();
     }
     ctl.handle(ev);
     if (ev.target.kind === "port" && ev.target.row && ctl.gestureKind() === "connect") itemsR.hideRowPort?.();
     if (flag("speed-log", false) && ctl.gestureKind() === "pan") perfLog?.beginPan?.();
     if (ctl.isGesturing() && !captured) {
-      captured = true;
-      doc.addEventListener("pointermove", onDocMove, true);
-      doc.addEventListener("pointerup", onDocUp, true);
-      doc.addEventListener("pointercancel", onDocCancel, true);
       // No setPointerCapture: capture retargets click/dblclick to the root, which made double-click on a card
-      // create a phantom card and swallowed [[link]] clicks. Document-level listeners already follow the drag.
+      // create a phantom card and swallowed [[link]] clicks. Document/window listeners already follow the drag.
+      armCapture();
     } else if (!ctl.isGesturing() && captured) {
       releaseCapture();
     }
@@ -16319,12 +16438,15 @@ function buildBoardView(onFail, {
     if (event.key === "Enter") swallowEnterUp = false;
     if (event.key === "Tab") swallowTabUp = false;
     if (typeAhead.take(event)) return;
-    // v3.50: a gesture still running (the sticky "Connect from this block" arrow) owns Escape before the focus
-    // step-back and the keyboard-ownership gates, wherever the pointer is.
-    if (event.key === "Escape" && ctl.isGesturing() && !isTextEntryTarget(event.target)) {
+    // v3.50: a gesture still running (the sticky "Connect from this block" arrow or an active drag/Option-drag,
+    // even when started from an edited card's header) owns Escape before focus step-back and ownership gates.
+    const activeDrag = Boolean(ctl.gestureMoved?.() || outlineDropCtl?.isActive?.());
+    if (event.key === "Escape" && ctl.isGesturing() && (activeDrag || !isTextEntryTarget(event.target))) {
       event.preventDefault();
       event.stopPropagation();
       ctl.escape();
+      outlineDropCtl?.cancel?.();
+      hitShield.drop();
       releaseCapture();
       return;
     }
@@ -17495,6 +17617,46 @@ function buildBoardView(onFail, {
   };
   let edgeSlicing = false;
 
+  // ------------------------------------------------------------ outline drop (Unit D)
+  // Lazy piece: inflated only when an Option-drag actually leaves the board.
+  let outlineDropCtl = null;
+  const isPointOutsideBoard = (pt) => {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
+    const r = root?.getBoundingClientRect?.();
+    const inRect = Boolean(r && r.width > 0 && r.height > 0 && pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom);
+    if (!inRect) return true;
+    if (typeof doc?.elementFromPoint !== "function") return false;
+    let el = null;
+    try { el = doc.elementFromPoint(pt.x, pt.y); } catch { el = null; }
+    if (!el) return false;
+    if (el === root || root.contains?.(el) || el.classList?.contains?.("pxd-hit-shield")) return false;
+    return true;
+  };
+  const outlineDrop = () => {
+    if (!outlineDropCtl && !disposed) {
+      outlineDropCtl = createOutlineDropCtl({
+        doc,
+        win,
+        root,
+        boardUid: session.uid,
+        host,
+        ownsBlock: (id) => Boolean(id && (id === session.uid || session.hasBlock?.(id))),
+        onRefused: (message) => toast(message || "Drop on a Roam outline"),
+        onDrop: (uids, target, opts) => {
+          const mark = host?.undoSeq?.() ?? 0;
+          Promise.resolve(session.dropToOutline?.(uids, target, opts)).then((res) => {
+            if (disposed || !res?.count) return;
+            const noun = opts?.alias ? (res.count === 1 ? "alias" : "aliases") : (res.count === 1 ? "reference" : "references");
+            const top = host?.undoMark?.() ?? 0;
+            const canUndo = top > mark && typeof host?.undoTopIs === "function";
+            toast(`Dropped ${res.count} ${noun}`, canUndo ? { action: "Undo", onAction: () => { if (host.undoTopIs(top)) void session.undo?.(); } } : undefined);
+          }).catch(() => {});
+        },
+      });
+    }
+    return outlineDropCtl;
+  };
+
   // ------------------------------------------------------------ drop chutes (DC)
   // Built on first use, on a board that has a chute: a board without one does no chute work.
   let chuteCtl = null;
@@ -17905,23 +18067,63 @@ function buildBoardView(onFail, {
     const d = String(date.getDate()).padStart(2, "0");
     return `${y}-${m}-${d}`;
   };
-  const blobToDataUrl = (blob) => new Promise((resolve) => {
+  const blobToDataUrl = async (blob) => {
+    if (!blob) return "";
     const Reader = globalThis.FileReader;
-    if (typeof Reader !== "function" || !blob) { resolve(""); return; }
-    const reader = new Reader();
-    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
-    reader.onerror = () => resolve("");
-    try { reader.readAsDataURL(blob); } catch { resolve(""); }
-  });
+    if (typeof Reader === "function") {
+      return new Promise((resolve) => {
+        const reader = new Reader();
+        reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+        reader.onerror = () => resolve("");
+        try { reader.readAsDataURL(blob); } catch { resolve(""); }
+      });
+    }
+    if (typeof blob.arrayBuffer === "function" && typeof globalThis.btoa === "function") {
+      try {
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 1) bin += String.fromCharCode(bytes[i]);
+        return `data:${blob.type || "application/octet-stream"};base64,${globalThis.btoa(bin)}`;
+      } catch { return ""; }
+    }
+    return "";
+  };
   const dataUrlFor = async (src) => {
     if (typeof src !== "string" || !src) return "";
     if (src.startsWith("data:")) return src;
-    if (typeof host?.getFile !== "function") return "";
-    try {
-      const file = await host.getFile(src);
-      const data = await blobToDataUrl(file);
-      return data.startsWith("data:") ? data : "";
-    } catch { return ""; }
+    const enc = isEncryptedUploadUrl(src);
+    if (typeof host?.getFile === "function") {
+      try {
+        const file = await host.getFile(src);
+        const data = await blobToDataUrl(file);
+        if (data.startsWith("data:")) return data;
+      } catch { /* try next for non-enc */ }
+    }
+    // Encrypted (.enc) files decrypt only through host.getFile — never fetch or proxy them, never persist readable bytes.
+    if (enc) return "";
+    const winFetch = doc.defaultView?.fetch?.bind?.(doc.defaultView) || globalThis.fetch?.bind?.(globalThis);
+    if (typeof winFetch === "function") {
+      try {
+        const res = await winFetch(src, { mode: "cors" });
+        if (res?.ok) {
+          const data = await blobToDataUrl(await res.blob());
+          if (data.startsWith("data:")) return data;
+        }
+      } catch { /* CORS blocked */ }
+    }
+    if (readSetting("image-proxy-read") === true) {
+      const proxyUrl = host?.corsProxyUrl?.() || "";
+      if (proxyUrl && isProxyableUrl(src) && typeof winFetch === "function") {
+        try {
+          const got = await fetchViaProxy(src, { proxyUrl, fetch: winFetch });
+          if (got?.ok && got.blob) {
+            const data = await blobToDataUrl(got.blob);
+            if (data.startsWith("data:")) return data;
+          }
+        } catch { /* fail soft */ }
+      }
+    }
+    return "";
   };
   // R7 X1-a. What the export draws under the board: the canvas as it shows now (computed, so a board's own tone or
   // colour, the default tone, Flat grey and Follow Roam all come out as painted), or "transparent" by setting.
@@ -17951,17 +18153,255 @@ function buildBoardView(onFail, {
       major: bgPattern === "grid" ? tokenColor("var(--pxd-grid-major-line, var(--pxd-border-strong))", "") : "",
     };
   };
-  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground() } = {}) => {
+  const pictureSrcOf = (item) => {
+    if (item.kind === "image") return imageSrc(item.string);
+    if (item.kind === "block" && item.target?.uid && !item.kids) {
+      const raw = readBlock(item.target.uid);
+      if (typeof raw === "string" && classifyString(raw).kind === "image") return imageSrc(raw);
+    }
+    return "";
+  };
+  const svgOf = async (b, uids = null, { dark = root.classList.contains("pxd-root--dark"), background = exportBackground(), crop = null, padding = undefined, imageInset = undefined, rectsMap = null } = {}) => {
     const pictured = uids ? sliceBoard(b, uids) : b;
     const hrefs = new Map();
     for (const item of pictured.items.values()) {
-      if (item.kind !== "image") continue;
-      const data = await dataUrlFor(imageSrc(item.string));
+      const src = pictureSrcOf(item);
+      if (!src) continue;
+      const data = await dataUrlFor(src);
       if (data) hrefs.set(item.uid, data);
     }
-    const text = boardToSvg(pictured, rects(), { dark, imageHrefs: hrefs, background, blockText: readBlock });
+    const opts = { dark, imageHrefs: hrefs, background, blockText: readBlock };
+    if (crop) opts.crop = crop;
+    if (padding !== undefined) opts.padding = padding;
+    if (imageInset !== undefined) opts.imageInset = imageInset;
+    const text = boardToSvg(pictured, rectsMap || rects(), opts);
     return dropExternalImages(text);
   };
+
+  // Unit B: cropped PNG snapshot of the board region under an ink item, with the ink strokes on top.
+  // Fails soft (leaves INK_STRING or prior string) when rasterization or upload is unavailable.
+  const INK_SNAPSHOT_DEBOUNCE_MS = 400;
+  const inkSnapTimers = new Map();
+  const inkSnapGen = new Map();
+  const cancelInkSnapshot = (uid) => {
+    const stop = inkSnapTimers.get(uid);
+    if (stop) { stop(); inkSnapTimers.delete(uid); }
+    inkSnapGen.set(uid, (inkSnapGen.get(uid) || 0) + 1);
+  };
+  const cancelAllInkSnapshots = () => {
+    for (const u of [...inkSnapTimers.keys()]) cancelInkSnapshot(u);
+    for (const u of [...inkSnapGen.keys()]) cancelInkSnapshot(u);
+  };
+  const inkSnapshotKey = (b, r, uid) => {
+    const item = b?.items.get(uid);
+    const box = r?.get?.(uid);
+    if (!isInkItem(item) || !box) return "";
+    return `${item.color || ""}|${inkKey(item.ink)}|${box.x},${box.y},${box.w},${box.h}`;
+  };
+  // Relative signature of the ink and every item intersecting its padded crop box, so a rigid section move whose
+  // ink/card geometry did not change produces the same key and skips re-uploading an identical PNG.
+  const inkRegionKey = (b, r, uid) => {
+    const item = b?.items.get(uid);
+    const box = r?.get?.(uid);
+    if (!isInkItem(item) || !box) return "";
+    const pad = INK_SNAPSHOT_PAD;
+    const cropBox = { x: box.x - pad, y: box.y - pad, w: box.w + pad * 2, h: box.h + pad * 2 };
+    const sliced = sliceRegion(b, r, cropBox, { topUids: [uid] });
+    const parts = [`${item.color || ""}|${inkKey(item.ink)}|${Math.round(box.w * 10)},${Math.round(box.h * 10)}`];
+    for (const id of sliced.order) {
+      if (id === uid) continue;
+      const it = sliced.items.get(id);
+      const ir = r.get(id);
+      if (!it || !ir) continue;
+      const rx = Math.round((ir.x - box.x) * 10);
+      const ry = Math.round((ir.y - box.y) * 10);
+      const rw = Math.round(ir.w * 10);
+      const rh = Math.round(ir.h * 10);
+      const body = isInkItem(it) ? inkKey(it.ink) : String(it.string ?? "");
+      parts.push(`${id}:${rx},${ry},${rw},${rh}:${it.color || ""}:${body}`);
+    }
+    return parts.join("\n");
+  };
+  const snapshotInksAfter = (inks, run, { directUids = null } = {}) => {
+    if (!inks?.length) return run();
+    const b0 = board();
+    const r0 = rects();
+    const beforeRegion = new Map();
+    const beforeSnap = new Map();
+    const direct = directUids ? new Set(directUids) : null;
+    for (const u of inks) {
+      const it = b0?.items.get(u);
+      if (!isInkItem(it) || it.pinned || isItemLocked(it, b0)) continue;
+      beforeRegion.set(u, inkRegionKey(b0, r0, u));
+      beforeSnap.set(u, inkSnapshotKey(b0, r0, u));
+    }
+    if (!beforeRegion.size) return run();
+    const seqBefore = host?.undoSeq?.() ?? 0;
+    return Promise.resolve(run()).then((res) => {
+      if (!disposed) {
+        const top = host?.undoMark?.() ?? 0;
+        const foldMark = top > seqBefore ? top : 0;
+        if (foldMark) {
+          const b1 = board();
+          const r1 = rects();
+          for (const [u, prevRegion] of beforeRegion) {
+            const it1 = b1?.items.get(u);
+            if (!isInkItem(it1) || it1.pinned || isItemLocked(it1, b1)) continue;
+            const regionChanged = inkRegionKey(b1, r1, u) !== prevRegion;
+            const directNeedsInitial = (!direct || direct.has(u)) && !isInkSnapshotString(it1.string) && inkSnapshotKey(b1, r1, u) !== beforeSnap.get(u);
+            if (regionChanged || directNeedsInitial) {
+              scheduleInkSnapshot(u, { delay: INK_SNAPSHOT_DEBOUNCE_MS, fold: true, foldMark });
+            }
+          }
+        }
+      }
+      return res;
+    });
+  };
+  const movedInkUids = (b, uids) => {
+    if (!b || !uids?.length) return [];
+    const out = new Set();
+    for (const u of uids) {
+      const it = b.items.get(u);
+      if (isInkItem(it)) out.add(u);
+      else if (it?.type === "section") {
+        for (const d of descendantsOf(b, u)) {
+          if (isInkItem(b.items.get(d))) out.add(d);
+        }
+      }
+    }
+    return [...out];
+  };
+  async function captureNewInkSnapshot(made) {
+    if (disposing || disposed || !made) return null;
+    if (typeof host?.uploadFile !== "function") return null;
+    const b0 = board();
+    const r0 = rects();
+    const box0 = made.rect;
+    if (!b0 || !box0 || !(box0.w > 0) || !(box0.h > 0)) return null;
+    const tempUid = "__pxd-pending-ink__";
+    const tempItem = {
+      uid: tempUid,
+      type: "text",
+      kind: "text",
+      x: box0.x,
+      y: box0.y,
+      w: box0.w,
+      h: box0.h,
+      color: made.ink?.color || "",
+      ink: made.ink,
+      string: INK_STRING,
+      title: INK_STRING,
+    };
+    const items = new Map(b0.items);
+    items.set(tempUid, tempItem);
+    const synthBoard = { ...b0, items, order: [...(b0.order || []), tempUid] };
+    const synthRects = new Map(r0);
+    synthRects.set(tempUid, box0);
+    const pad = INK_SNAPSHOT_PAD;
+    const cropBox = { x: box0.x - pad, y: box0.y - pad, w: box0.w + pad * 2, h: box0.h + pad * 2 };
+    const sliced = sliceRegion(synthBoard, synthRects, cropBox, { topUids: [tempUid] });
+    try {
+      const dark = root.classList.contains("pxd-root--dark");
+      const svg = await svgOf(sliced, null, { dark, background: null, crop: box0, padding: pad, imageInset: 1, rectsMap: synthRects });
+      if (disposing || disposed) return null;
+      const blob = await rasterizeSvg(doc, svg, INK_SNAPSHOT_MAX_SIDE);
+      if (!blob || disposing || disposed) return null;
+      const file = typeof File === "function" ? new File([blob], "ink-sketch.png", { type: "image/png" }) : blob;
+      const url = String(await host.uploadFile(file) || "").trim();
+      if (!url) return null;
+      return { url, string: inkSnapshotString(url) };
+    } catch {
+      return null;
+    }
+  }
+  async function captureInkSnapshot(uid, { fold = true, foldMark = null, manual = false } = {}) {
+    if (disposed || !uid) return false;
+    const b0 = board();
+    const item0 = b0?.items.get(uid);
+    if (!isInkItem(item0)) return false;
+    if (isBoardLocked(b0) || isItemLocked(item0, b0)) {
+      if (manual && !disposed) toast(LOCKED_TOAST);
+      return false;
+    }
+    if (typeof host?.uploadFile !== "function") {
+      if (manual && !disposed) toast("Snapshot failed");
+      return false;
+    }
+    const r0 = rects();
+    const box0 = r0.get(uid);
+    if (!box0 || !(box0.w > 0) || !(box0.h > 0)) {
+      if (manual && !disposed) toast("Snapshot failed");
+      return false;
+    }
+    const gen = (inkSnapGen.get(uid) || 0) + 1;
+    inkSnapGen.set(uid, gen);
+    const startKey = inkSnapshotKey(b0, r0, uid);
+    const startRegion = inkRegionKey(b0, r0, uid);
+    const isFresh = () => {
+      if (disposed || inkSnapGen.get(uid) !== gen) return false;
+      const cur = board();
+      const it = cur?.items.get(uid);
+      if (!isInkItem(it) || isBoardLocked(cur) || isItemLocked(it, cur)) return false;
+      if (fold && it.pinned) return false;
+      if (typeof host?.blockExists === "function" && host.blockExists(uid) === false) return false;
+      const rNow = rects();
+      if (inkSnapshotKey(cur, rNow, uid) !== startKey) return false;
+      if (inkRegionKey(cur, rNow, uid) !== startRegion) return false;
+      if (fold && foldMark != null && typeof host?.undoTopIs === "function" && !host.undoTopIs(foldMark)) return false;
+      return true;
+    };
+    const dropUpload = async (url) => {
+      if (!url) return;
+      try { await host?.deleteFile?.(url); } catch { /* best effort */ }
+    };
+    if (!isFresh()) return false;
+    const pad = INK_SNAPSHOT_PAD;
+    const cropBox = { x: box0.x - pad, y: box0.y - pad, w: box0.w + pad * 2, h: box0.h + pad * 2 };
+    const sliced = sliceRegion(b0, r0, cropBox, { topUids: [uid] });
+    try {
+      const dark = root.classList.contains("pxd-root--dark");
+      const svg = await svgOf(sliced, null, { dark, background: null, crop: box0, padding: pad, imageInset: 1 });
+      if (!isFresh()) return false;
+      const blob = await rasterizeSvg(doc, svg, INK_SNAPSHOT_MAX_SIDE);
+      if (!blob) {
+        if (manual && !disposed) toast("Snapshot failed");
+        return false;
+      }
+      // Recheck staleness BEFORE uploading so superseded captures never leave orphan PNGs in Roam storage.
+      if (!isFresh()) return false;
+      const file = typeof File === "function" ? new File([blob], `ink-sketch-${uid}.png`, { type: "image/png" }) : blob;
+      const url = String(await host.uploadFile(file) || "").trim();
+      if (!url) {
+        if (manual && !disposed) toast("Snapshot failed");
+        return false;
+      }
+      if (!isFresh()) {
+        await dropUpload(url);
+        return false;
+      }
+      const ok = await session.setInkSnapshot?.(uid, inkSnapshotString(url), { fold, foldMark });
+      if (!ok) await dropUpload(url);
+      if (manual && !disposed) toast(ok ? "Snapshot updated" : "Snapshot failed");
+      return Boolean(ok);
+    } catch {
+      if (manual && !disposed) toast("Snapshot failed");
+      return false;
+    }
+  }
+  function scheduleInkSnapshot(uid, { delay = INK_SNAPSHOT_DEBOUNCE_MS, fold = true, foldMark = null } = {}) {
+    if (disposed || !uid) return;
+    cancelInkSnapshot(uid);
+    if (!(delay > 0)) {
+      void captureInkSnapshot(uid, { fold, foldMark, manual: false });
+      return;
+    }
+    const cancel = timers.later(() => {
+      inkSnapTimers.delete(uid);
+      void captureInkSnapshot(uid, { fold, foldMark, manual: false });
+    }, delay);
+    inkSnapTimers.set(uid, cancel);
+  }
   const pngName = (b) => {
     let pageTitle = "";
     try { pageTitle = host?.pageTitleOf?.(b.uid) || ""; } catch { pageTitle = ""; }
@@ -18191,6 +18631,9 @@ function buildBoardView(onFail, {
     suspend() {
       if (disposed || suspended) return;
       suspended = true;
+      try { ctl.cancel(); } catch { /* gone */ }
+      try { outlineDropCtl?.cancel?.(); } catch { /* gone */ }
+      try { releaseCapture(); } catch { /* gone */ }
       hitShield.drop();
       try { quicklook.close(); } catch { /* gone */ }
       try { closeStudy(); } catch { /* gone */ }
@@ -18208,6 +18651,7 @@ function buildBoardView(onFail, {
       if (outsideQuiet) { outsideQuiet(); outsideQuiet = null; }
       if (coverWarmWait) { coverWarmWait(); coverWarmWait = null; }
       cancelImgEnqueue();
+      cancelAllInkSnapshots();
       abortViewClip();
       textDownload = null;
       try { imgIndex?.stop?.(); } catch { /* gone */ }
@@ -18458,6 +18902,11 @@ function buildBoardView(onFail, {
       return text;
     },
     async exportPng() { return exportPng(); },
+    refreshInkSnapshot(uid) {
+      if (!uid || disposed) return Promise.resolve(false);
+      cancelInkSnapshot(uid);
+      return captureInkSnapshot(uid, { fold: false, manual: true });
+    },
     refreshPicture() { return savePicture({ turnOn: false }); },
     pictureState() { const p = board()?.picture; return { on: Boolean(p), at: p?.at || "" }; },
     addPage(at = null) { addPage(at); },
@@ -18487,6 +18936,14 @@ function buildBoardView(onFail, {
       const text = boardToMarkdown(b, rects(), { blockTexts, blockKids });
       const ok = await writeClipboard({ text });
       if (!disposed) toast(ok ? "Outline copied" : "Copy failed");
+      return text;
+    },
+    async copyRefOutline() {
+      const b = board();
+      if (!b) return "";
+      const text = boardToRefOutline(b, rects(), { resolve: (u) => host?.blockString?.(u) ?? null });
+      const ok = await writeClipboard({ text });
+      if (!disposed) toast(ok ? "References copied" : "Copy failed");
       return text;
     },
     repaintThumb(uid) { return disposed ? false : itemsR.repaintThumb?.(uid) === true; },
@@ -18603,6 +19060,7 @@ function buildBoardView(onFail, {
       try { chuteCtl?.dispose(); } catch { /* gone */ }
       chuteCtl = null;
       disposed = true;
+      cancelAllInkSnapshots();
       imgDetailsEpoch += 1;
       try { imgDetailsWake?.(); } catch { /* gone */ }
       try { offDerived?.(); } catch { /* gone */ }
@@ -18676,6 +19134,9 @@ function buildBoardView(onFail, {
         doc.removeEventListener("pointermove", onDocMove, true);
         doc.removeEventListener("pointerup", onDocUp, true);
         doc.removeEventListener("pointercancel", onDocCancel, true);
+        win?.removeEventListener?.("pointerup", onDocUp, true);
+        win?.removeEventListener?.("pointercancel", onDocCancel, true);
+        win?.removeEventListener?.("blur", onWinBlur);
         doc.removeEventListener("pointermove", onHeightMove, true);
         doc.removeEventListener("pointerup", onHeightUp, true);
       });
@@ -18691,6 +19152,7 @@ function buildBoardView(onFail, {
       step(() => badgeTimer?.());
       step(() => menu.dispose());
       step(() => { tearOff?.dispose(); tearOff = null; });
+      step(() => { outlineDropCtl?.dispose?.(); outlineDropCtl = null; });
       step(() => quicklook.dispose());
       step(() => presenter.dispose());
       step(() => clip.dispose());

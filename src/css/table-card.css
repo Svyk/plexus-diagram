@@ -135,11 +135,11 @@
   min-height: 0;
   height: 100%;
 }
-.pxd-root .pxd-roam-table--grid :is(.pxd-rs__live, .rm-api-render--block, .roam-block-container, .rm-block-main, .rm-block__input, .dont-focus-block, .dont-focus-block > span) {
+.pxd-root .pxd-roam-table--grid :is(.pxd-rs__live, .rm-api-render--block, .roam-block-container, .rm-block, .rm-block-ref, .rm-block-main, .rm-block__input, .rm-block__input > span, .dont-focus-block, .dont-focus-block > span) {
   height: 100%;
   min-height: 0;
 }
-.pxd-root .pxd-roam-table--grid :is(.dont-focus-block, .dont-focus-block > span) {
+.pxd-root .pxd-roam-table--grid :is(.rm-block__input > span, .dont-focus-block, .dont-focus-block > span) {
   display: block;
 }
 .pxd-root .pxd-roam-table--grid .rg-root {
@@ -155,6 +155,18 @@
   max-height: none;
   flex: 1 1 auto;
   min-height: 0;
+}
+/* Inside a board table card, beat Roam Grid's late-loaded stylesheet, --rg-max-width cap, and inline-block range defaults. */
+.pxd-root .pxd-item.pxd-item--roam-table .pxd-roam-table--grid .rg-root {
+  width: 100% !important;
+  height: 100% !important;
+  max-width: none !important;
+  min-width: 0 !important;
+  margin: 0 !important;
+}
+.pxd-root .pxd-item.pxd-item--roam-table .pxd-roam-table--grid .rg-viewport {
+  max-height: none !important;
+  min-height: 0 !important;
 }
 
 /* Caption edit. The generic editing rule lifts the header to an 8px strip, which

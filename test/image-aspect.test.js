@@ -949,8 +949,14 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
   });
   // A card's content mounts in a later idle slice: tick and flush (bounded) until its picture is there.
   const imgOf = async (text) => {
-    for (let k = 0; k < 40 && !imgsByText.has(text); k += 1) { await tick(5); await f.flush(); }
+    const t0 = Date.now();
+    while (!imgsByText.has(text) && Date.now() - t0 < 5000) { await tick(5); await f.flush(); }
     return imgsByText.get(text);
+  };
+  // Waits on a condition (flushing frames and idle slices), bounded by real time so load cannot fail it.
+  const until = async (ok, ms = 5000) => {
+    const t0 = Date.now();
+    while (!ok() && Date.now() - t0 < ms) { await tick(5); await f.flush(); }
   };
   try {
     await f.flush();
@@ -980,6 +986,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     await f.flush();
 
     const expectedTall = imageCardSize(1170, 2532, 280);
+    await until(() => f.root.querySelector(`[data-uid="${tallUid}"]`)?.style.height === `${expectedTall.h}px`);
     assert.equal(session.board.items.get(tallUid).w, expectedTall.w);
     assert.equal(session.board.items.get(tallUid).h, expectedTall.h);
     assert.equal(session.rects.get(tallUid).w, expectedTall.w);
@@ -1051,7 +1058,7 @@ test("WO-8 #1: unsized lone-picture card auto-fits once on image load; skips exi
     assert.equal(fake.writesLog().length, 0, "never writes while gesturing/dragging");
 
     f.stub.dispatch(f.stub.document, "pointerup", { button: 0, pointerId: 1, clientX: 700, clientY: 500 });
-    await tick(10);
+    await until(() => session.board.items.get(dragUid).h === expectedHeight(400, 300));
     assert.equal(session.board.items.get(dragUid).h, expectedHeight(400, 300), "fits once after gesture ends");
     assert.equal(fake.writesLog().length, 0, "deferred auto-fit adds no Roam write");
   } finally {

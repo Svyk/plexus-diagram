@@ -692,6 +692,9 @@ function kidRowsOf(list, depth = 1, budget = { n: 0 }) {
 }
 
 function cardContentKey(item, live = false, pdfOpen = false, chipSig = "", coverSig = "") {
+  if (item.type === "text" && item.ink) {
+    return ["ink", item.color || "", inkKey(item.ink), item.lift?.layer || ""].join("\u0001");
+  }
   if (isSticky(item)) {
     return ["sticky", live ? "live" : item.string, item.min ? "m" : "", item.fontSize || "", item.textColor || "", item.align || ""].join("\u0001");
   }
@@ -2167,6 +2170,8 @@ export function createItemRenderer({
     rec.hlHoverOff = null;
     try { rec.imgFitOff?.(); } catch { /* already off */ }
     rec.imgFitOff = null;
+    try { rec.imgMediaOff?.(); } catch { /* already off */ }
+    rec.imgMediaOff = null;
     rec.pdfReader = null;
     if (rec.roots?.length) {
       unmountRootNodes(rec.roots);
@@ -2267,9 +2272,13 @@ export function createItemRenderer({
     node.setAttribute("data-pxd-table", String(uid));
     node.setAttribute("data-pxd-table-uid", String(uid));
     const fit = el("div", "pxd-roam-table__fit", node);
-    node.__pxdTableFit = (nextRect) => fitTableHost(node, fit, fit, nextRect);
+    let liveRect = cardRect;
+    node.__pxdTableFit = (nextRect) => {
+      if (nextRect && typeof nextRect === "object") liveRect = nextRect;
+      return fitTableHost(node, fit, fit, liveRect);
+    };
     node.__pxdMeasureTableH = (w = null) => {
-      const rect = Number(w) > 0 ? { ...(cardRect || {}), w: Number(w) } : cardRect;
+      const rect = Number(w) > 0 ? { ...(liveRect || {}), w: Number(w) } : liveRect;
       fitTableHost(node, fit, fit, rect);
       return Number(node.__pxdScaledH) || 0;
     };
@@ -2296,7 +2305,7 @@ export function createItemRenderer({
       node.__pxdUpgraded = true;
       upgradedTables.add(String(uid));
       const host = node.parentElement || parent;
-      const live = mountTableHost(host, uid, budget, cardRect);
+      const live = mountTableHost(host, uid, budget, liveRect);
       for (const name of String(cls || "").split(/\s+/)) if (name) live.classList.add(name);
       try { host.insertBefore(live, node); } catch { /* stays at the end */ }
       node.remove();
@@ -3016,6 +3025,7 @@ export function createItemRenderer({
     if (sizeChanged) {
       const tableHost = tableHostOf(rec);
       if (tableHost && typeof tableHost.__pxdTableFit === "function") tableHost.__pxdTableFit({ w: shown.w, h: nextH });
+      syncLoneImageMedia(rec);
     }
   };
 
@@ -7341,6 +7351,7 @@ export function createItemRenderer({
           media.replaceChildren();
           const fallback = renderRoot(media, item.string, "pxd-rs", item.uid);
           rec.roots.push(fallback);
+          watchLoneImageMedia(rec, item, media, { observe: true });
           watchLoneImageAutoFit(rec, item, media);
         }, { once: true });
         img.src = fastImg.url;
@@ -7349,6 +7360,7 @@ export function createItemRenderer({
         budget.roots.push(renderRoot(media, item.string, "pxd-rs", item.uid));
       }
       syncEndpointHits(rec, item.content);
+      watchLoneImageMedia(rec, item, media, { observe: !fastImg });
       watchLoneImageAutoFit(rec, item, media);
     } else if (item.kind === "board") {
       mountBoardBody(body, item, { cardEl: rec.el, headerEl: rec.header });
@@ -7466,6 +7478,7 @@ export function createItemRenderer({
         const deepKids = bigBoard() && fastTablesOn() && !upgradedTables.has(String(ref)) ? host?.pullTree?.(ref, STATIC_TABLE_COLS + 1, STATIC_TABLE_PULL) : null;
         const whole = Array.isArray(deepKids) && countTableNodes(deepKids) < STATIC_TABLE_PULL;
         mountTableCard(body, ref, budget, { cardUid: item.uid, kids: whole ? deepKids : null });
+        armLayoutWatch(rec);
         rec.kidCount = 0;
         rec.kidRows = 0;
         const kids = Array.isArray(deepKids) ? deepKids : host?.pullTree?.(ref, 1, 40);
@@ -7481,7 +7494,10 @@ export function createItemRenderer({
           const node = renderRoot(parent, refString, imageRef ? "pxd-rs" : "pxd-rs pxd-item__string", ref);
           if (before && node && node.parentNode === into && before !== node) into.insertBefore(node, before);
           rec.blockStringNode = node;
-          if (imageRef && !item.kids) watchLoneImageAutoFit(rec, item, parent);
+          if (imageRef && !item.kids) {
+            watchLoneImageMedia(rec, item, parent, { observe: true });
+            watchLoneImageAutoFit(rec, item, parent);
+          }
           return node;
         };
         if (typeof refString === "string" && refString.trim() && !focusWait) budget.roots.push(putString(body));
@@ -8180,13 +8196,50 @@ export function createItemRenderer({
     if ((live.childNodes?.length || live.children?.length || 0) > 0) return true;
     return String(live.textContent || "").trim().length > 0;
   };
-  // R5 E1: never clone-freeze a root whose async React/Roam render is still empty, whose <img> has not decoded yet,
-  // or whose subtree carries a <canvas>/<iframe>/<video>/<object> (cloneNode blanks canvas bitmaps and reloads iframes).
+  // R5 E1 + C: never clone-freeze a root whose async React/Roam render is still empty, whose <img> has not decoded
+  // yet or uses a blob: URL (Roam revokes .enc blob URLs, so cloneNode blanks them), picture/highlight media roots,
+  // Roam Grid tables (mounted or hidden under roam-grid-prepaint-guard while hydrating), inline PDF readers/live
+  // embeds, or subtrees carrying <canvas>/<iframe>/<video>/<object>.
+  const isBlobUrl = (u) => /^blob:/i.test(String(u || "").trim());
   const canFreezeRoot = (node) => {
     if (!rootHasContent(node)) return false;
-    if (node.querySelector?.("canvas, iframe, video, object")) return false;
-    for (const img of node.querySelectorAll?.("img") || []) {
+    if (
+      node.classList?.contains?.("pxd-pdf-reader")
+      || node.classList?.contains?.("pxd-embed-live")
+      || node.classList?.contains?.("pxd-roam-table--grid")
+      || node.parentElement?.classList?.contains?.("pxd-item__media")
+      || node.parentElement?.classList?.contains?.("pxd-highlight-media")
+    ) return false;
+    if (node.querySelector?.("canvas, iframe, video, object, .rg-root, [data-roam-grid-uid], .pxd-pdf-reader, .pxd-embed-live, .rm-pdf-container, .rm-pdf-viewer-container, .PdfHighlighter")) return false;
+    const rmTables = node.querySelectorAll?.(".rm-table") || [];
+    if (rmTables.length) {
+      const view = doc?.defaultView;
+      for (const tbl of rmTables) {
+        if (tbl.classList?.contains?.("rg-native-hidden")) return false;
+        const vis = tbl.style?.visibility || "";
+        const disp = tbl.style?.display || "";
+        if (vis === "hidden" || disp === "none") return false;
+        if (typeof view?.getComputedStyle === "function") {
+          try {
+            const cs = view.getComputedStyle(tbl);
+            if (cs?.visibility === "hidden" || cs?.display === "none") return false;
+          } catch { /* stub */ }
+        }
+      }
+    }
+    const imgs = node.querySelectorAll?.("img") || [];
+    for (const img of imgs) {
+      const attrSrc = String(img.getAttribute?.("src") || "").trim();
+      const propSrc = String(img.src || "").trim();
+      const curSrc = String(img.currentSrc || "").trim();
+      if (isBlobUrl(attrSrc) || isBlobUrl(propSrc) || isBlobUrl(curSrc)) return false;
+      if (!attrSrc && !propSrc && !curSrc) return false;
       if (img.complete === false || (img.complete === true && Number(img.naturalWidth) === 0)) return false;
+    }
+    if (!imgs.length && node.querySelector?.(".rm-inline-img__resize, .rm-encrypted-image")) return false;
+    for (const svgImg of node.querySelectorAll?.("image") || []) {
+      const href = String(svgImg.getAttribute?.("href") || svgImg.getAttribute?.("xlink:href") || "").trim();
+      if (isBlobUrl(href)) return false;
     }
     return true;
   };
@@ -8736,7 +8789,7 @@ export function createItemRenderer({
     const item = lastBoard?.items.get(uid);
     if (!rec || !item || item.type !== "card" || item.collapsed || editing?.uid === uid) return null;
     const tableHost = tableHostOf(rec);
-    if (!tableHost || tableHost.classList?.contains?.("pxd-roam-table--grid")) return null;
+    if (!tableHost || tableHost.classList?.contains?.("pxd-roam-table--grid") || tableHost.querySelector?.("[data-roam-grid-uid], .rg-root")) return null;
     const w = Number(width) > 0 ? Number(width) : (Number(rec.rect?.w) || Number(item.w) || 0);
     const scaledH = typeof tableHost.__pxdMeasureTableH === "function"
       ? tableHost.__pxdMeasureTableH(w)
@@ -8819,6 +8872,96 @@ export function createItemRenderer({
     if (st && saved) { st.flex = saved.flex; st.height = saved.height; }
     const h = (Number(rec.header?.offsetHeight) || 0) + natural;
     return h > 0 ? h : null;
+  };
+
+  const setStyleImportant = (st, prop, camel, value) => {
+    if (!st) return;
+    if (typeof st.getPropertyValue === "function" && typeof st.getPropertyPriority === "function") {
+      if (st.getPropertyValue(prop) === value && st.getPropertyPriority(prop) === "important") return;
+      st.setProperty(prop, value, "important");
+      return;
+    }
+    if (st[prop] === value && (!camel || st[camel] === value)) return;
+    if (typeof st.setProperty === "function") st.setProperty(prop, value, "important");
+    else st[prop] = value;
+    if (camel) st[camel] = value;
+  };
+  const syncLoneImageMedia = (rec, item = null) => {
+    if (!rec?.body || editing?.uid === rec.uid) return;
+    if (rec.body.classList?.contains?.(SOURCE_BODY)) return;
+    const lone = rec.el?.classList?.contains?.("pxd-item--lone-image")
+      || Boolean(item && isLoneImageCard(rec, item));
+    if (!lone) return;
+    const media = rec.body.querySelector?.(".pxd-item__media");
+    if (!media) return;
+    const img = media.querySelector?.("img.rm-inline-img") || media.querySelector?.("img");
+    if (!img) return;
+    for (let cur = img.parentElement; cur && cur !== media; cur = cur.parentElement) {
+      const st = cur.style;
+      if (!st) continue;
+      setStyleImportant(st, "display", "display", "block");
+      setStyleImportant(st, "width", "width", "100%");
+      setStyleImportant(st, "height", "height", "100%");
+      setStyleImportant(st, "max-width", "maxWidth", "100%");
+      setStyleImportant(st, "max-height", "maxHeight", "100%");
+      setStyleImportant(st, "min-width", "minWidth", "0");
+      setStyleImportant(st, "min-height", "minHeight", "0");
+    }
+    if (img.hasAttribute?.("width")) img.removeAttribute("width");
+    if (img.hasAttribute?.("height")) img.removeAttribute("height");
+    const ist = img.style;
+    if (ist) {
+      setStyleImportant(ist, "display", "display", "block");
+      setStyleImportant(ist, "width", "width", "100%");
+      setStyleImportant(ist, "height", "height", "100%");
+      setStyleImportant(ist, "max-width", "maxWidth", "100%");
+      setStyleImportant(ist, "max-height", "maxHeight", "none");
+      setStyleImportant(ist, "min-width", "minWidth", "0");
+      setStyleImportant(ist, "min-height", "minHeight", "0");
+      setStyleImportant(ist, "object-fit", "objectFit", "contain");
+      setStyleImportant(ist, "object-position", "objectPosition", "center");
+      const tf = typeof ist.getPropertyValue === "function" ? ist.getPropertyValue("transform") : ist.transform;
+      if (tf && tf !== "none") {
+        if (typeof ist.removeProperty === "function") ist.removeProperty("transform");
+        else ist.transform = "";
+      }
+    }
+  };
+  const dropImageMediaWatch = (rec) => {
+    try { rec?.imgMediaOff?.(); } catch { /* already off */ }
+    if (rec) rec.imgMediaOff = null;
+  };
+  const watchLoneImageMedia = (rec, item, media, { observe = true } = {}) => {
+    dropImageMediaWatch(rec);
+    if (!media || !item || !isLoneImageCard(rec, item)) return;
+    const uid = item.uid;
+    syncLoneImageMedia(rec, item);
+    const offs = [];
+    const onLoad = (event) => {
+      const target = event?.target;
+      if (target && String(target.tagName || "").toLowerCase() !== "img") return;
+      if (disposed || shells.get(uid) !== rec) return;
+      syncLoneImageMedia(rec, item);
+      Promise.resolve().then(() => {
+        if (!disposed && shells.get(uid) === rec) syncLoneImageMedia(rec, item);
+      });
+    };
+    media.addEventListener?.("load", onLoad, true);
+    offs.push(() => media.removeEventListener?.("load", onLoad, true));
+    if (observe) {
+      const MO = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
+      if (typeof MO === "function") {
+        const mo = new MO(() => {
+          if (disposed || shells.get(uid) !== rec) return;
+          syncLoneImageMedia(rec, item);
+        });
+        try {
+          mo.observe(media, { childList: true, subtree: true });
+          offs.push(() => { try { mo.disconnect(); } catch { /* already off */ } });
+        } catch { /* stub */ }
+      }
+    }
+    rec.imgMediaOff = () => { for (const fn of offs) { try { fn(); } catch { /* already off */ } } };
   };
 
   // One-shot auto-fit for a lone-picture card created in this session without known picture dimensions.
@@ -10798,13 +10941,21 @@ export function createItemRenderer({
     if (!silent && !disposed) {
       const baseLive = lastBoard?.items.get(uid) || item;
       const live = baseLive && flush.rootString != null && e.targetUid === uid && !e.focusUid
-        ? { ...baseLive, string: flush.rootString }
+        ? (() => {
+            const next = { ...baseLive, string: flush.rootString };
+            if (next.type === "card" && !next.content?.length) {
+              const nextKind = classifyString(flush.rootString).kind;
+              if (nextKind === "image" || (next.kind === "image" && nextKind === "note")) next.kind = nextKind;
+            }
+            return next;
+          })()
         : baseLive;
       if (live && live !== baseLive && baseLive.string !== live.string) shownTyped.set(uid, live.string);
       else shownTyped.delete(uid);
       if (live && shells.has(uid)) {
         mountContent(rec, live);
         paintShell(rec, live);
+        syncLoneImageMedia(rec, live);
         mounted.set(uid, now());
         renderBadges(rec);
         if (editScroll > 0 && rec.body) {

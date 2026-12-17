@@ -1412,6 +1412,16 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   // Debug only. The undo group that just closed, and how many create/update/move/delete writes it held.
   const closeChunk = (chunk) => {
     if (!(chunk.n || chunk.created?.length)) return;
+    if (chunk.fold && !chunk.custom && undoLog.length) {
+      const top = undoLog[undoLog.length - 1];
+      const markOk = chunk.foldMark == null ? true : top.change === chunk.foldMark;
+      if (markOk && (!top.custom || nativeCustom(top)) && groupSpan(top) + groupSpan(chunk) <= MAX_GROUP_WRITES) {
+        top.n = (top.n || 0) + (chunk.n || 0);
+        if (chunk.created?.length) top.created = [...(top.created || []), ...chunk.created];
+        for (const k of chunk.kinds || []) if (!top.kinds.includes(k)) top.kinds.push(k);
+        return;
+      }
+    }
     if (!chunk.change) chunk.change = ++changeSeq;
     undoLog.push(chunk);
     if (undoLog.length > UNDO_LOG_MAX) undoLog.shift();
@@ -5231,10 +5241,18 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     // Runs fn (a serialized write sequence) as one undo step. Groups do not nest; the write queue serializes callers.
-    // An optional label names the group in stats.lastAction. Otherwise the label is the write kinds in that group.
-    async group(fn, label) {
+    // An optional label (or `{ label, fold, foldMark }`) names the group in stats.lastAction; `fold: true` folds a
+    // follow-up write into the top native undo entry only when `foldMark` matches (or is omitted) and fits MAX_GROUP_WRITES.
+    async group(fn, labelOrOpts) {
       if (openGroup) return fn();
-      openGroup = { n: 0, kinds: [], label: typeof label === "string" ? label : "" };
+      const opts = labelOrOpts && typeof labelOrOpts === "object" ? labelOrOpts : null;
+      const label = typeof labelOrOpts === "string" ? labelOrOpts : (typeof opts?.label === "string" ? opts.label : "");
+      openGroup = {
+        n: 0,
+        kinds: [],
+        label,
+        ...(opts?.fold ? { fold: true, ...(opts.foldMark != null ? { foldMark: opts.foldMark } : {}) } : {}),
+      };
       try {
         return await fn();
       } finally {
@@ -5242,6 +5260,44 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
         openGroup = null;
         closeChunk(g);
       }
+    },
+
+    // Runs a single follow-up write folded into the top undo entry identified by `foldMark` (never into an unrelated
+    // later entry, never when redoLog is non-empty). For a non-native custom top entry (e.g. a >45-card drag), executes
+    // silently and chains `undo`/`redo` onto `top.custom` so one Cmd+Z still reverts everything together.
+    async foldWrite(fn, { foldMark = null, label = "", undo = null, redo = null } = {}) {
+      if (openGroup || !undoLog.length || redoLog.length) return false;
+      const top = undoLog[undoLog.length - 1];
+      if (foldMark != null && top.change !== foldMark) return false;
+      if ((!top.custom || nativeCustom(top)) && groupSpan(top) + 1 <= MAX_GROUP_WRITES) {
+        await host.group(fn, { label, fold: true, foldMark: top.change });
+        return true;
+      }
+      if (top.custom && !nativeCustom(top) && typeof undo === "function" && typeof redo === "function") {
+        silent = true;
+        try {
+          await fn();
+        } finally {
+          silent = false;
+          lastWriteAt = Date.now();
+        }
+        const prevCustom = top.custom;
+        const prevUndo = prevCustom.undo;
+        const prevRedo = prevCustom.redo;
+        top.custom = {
+          ...prevCustom,
+          async undo() {
+            await undo();
+            await prevUndo();
+          },
+          async redo() {
+            await prevRedo();
+            await redo();
+          },
+        };
+        return true;
+      }
+      return false;
     },
 
     // Closes the open group as a chunk now and returns a function that opens a fresh one with the same label. A long

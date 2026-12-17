@@ -23,7 +23,25 @@ export const INK_MAX_POINTS = 2000;
 // The widest stroke an ink item stores (world units in its box).
 export const INK_MAX_WIDTH = 64;
 export const INK_STRING = "Ink sketch";
+export const INK_SNAPSHOT_PAD = 16;
+export const INK_SNAPSHOT_MAX_SIDE = 1024;
 export const INK_ERASER_RADIUS = 10;
+
+// True when a board item is a pen drawing (by plexus props, never by comparing its block string).
+export function isInkItem(item) {
+  return Boolean(item && item.type === "text" && item.ink);
+}
+
+// Roam image markdown for an ink item's text-side snapshot; falls back to INK_STRING when no URL is available.
+export function inkSnapshotString(url) {
+  const src = String(url ?? "").trim();
+  return src ? `![${INK_STRING}](${src})` : INK_STRING;
+}
+
+// True when a block string is a standalone ink snapshot image markdown (`![Ink sketch](<url>)`).
+export function isInkSnapshotString(s) {
+  return /^!\[Ink sketch\]\([^\s]+\)$/.test(String(s ?? "").trim());
+}
 // Pressure scales the half width between 0.4x and 1.6x: 0.5 (a mouse) draws the chosen width.
 const P_MIN = 0.4;
 const P_SPAN = 1.2;

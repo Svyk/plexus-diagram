@@ -138,7 +138,9 @@ export function formatRefOutline(nodes) {
 
 // Decides where a pointer over a Roam block row drops: "before" (top half), "after" (bottom half left),
 // or "child" (bottom half indented right, or whenever the block already shows expanded children).
-// Returns { position, line: { left, top, width } } in client coordinates, or null for an invalid rect.
+// On a zoomed root row (zoomedRoot: true), before/after map to first/last child of the zoomed block
+// so drops never land outside the zoomed view in its hidden parent.
+// Returns { position, order?, line: { left, top, width } } in client coordinates, or null for an invalid rect.
 export function decideOutlinePlacement({
   clientX = 0,
   clientY = 0,
@@ -146,10 +148,20 @@ export function decideOutlinePlacement({
   textLeft = null,
   hasOpenChildren = false,
   forbidChild = false,
+  zoomedRoot = false,
 } = {}) {
   if (!rowRect || !(rowRect.height > 0) || !(rowRect.width > 0)) return null;
   const baseLeft = Number.isFinite(textLeft) ? textLeft : rowRect.left + 24;
   const midY = rowRect.top + rowRect.height * 0.5;
+  const childLeft = Math.min(baseLeft + CHILD_LINE_INDENT, Math.max(baseLeft, rowRect.right - MIN_LINE_W));
+  const childLine = { left: childLeft, top: rowRect.bottom, width: Math.max(MIN_LINE_W, rowRect.right - childLeft) };
+  if (zoomedRoot) {
+    if (forbidChild) return null;
+    if (clientY < midY) return { position: "child", order: 0, line: childLine };
+    const indentX = Math.min(baseLeft + CHILD_INDENT_PX, rowRect.left + rowRect.width * 0.5);
+    const asFirstChild = Boolean(hasOpenChildren) || clientX >= indentX;
+    return { position: "child", order: asFirstChild ? 0 : "last", line: childLine };
+  }
   if (clientY < midY) {
     return {
       position: "before",
@@ -159,10 +171,9 @@ export function decideOutlinePlacement({
   const indentX = Math.min(baseLeft + CHILD_INDENT_PX, rowRect.left + rowRect.width * 0.5);
   const asChild = !forbidChild && (Boolean(hasOpenChildren) || clientX >= indentX);
   if (asChild) {
-    const childLeft = Math.min(baseLeft + CHILD_LINE_INDENT, Math.max(baseLeft, rowRect.right - MIN_LINE_W));
     return {
       position: "child",
-      line: { left: childLeft, top: rowRect.bottom, width: Math.max(MIN_LINE_W, rowRect.right - childLeft) },
+      line: childLine,
     };
   }
   return {

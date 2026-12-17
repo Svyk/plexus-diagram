@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
 import { createHost } from "../src/host/roam.js";
+import { decideOutlinePlacement } from "../src/model/outline-drop.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { BADGE_NONE, createOutlineDropCtl, resolveOutlineTarget } from "../src/view/outline-drop.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -245,4 +246,143 @@ test("FD-1: resolveOutlineTarget & ctl refuse board trees in DOM without Roam qu
   assert.equal(refused, 1, "onRefused called");
   const parentPulls = fake.pullLog.filter((p) => p.pattern.includes(":block/parents"));
   assert.equal(parentPulls.length, 1, "exactly one :block/parents pull at drop time");
+});
+
+test("FD-2: zoomed root row in main article and sidebar block window inserts as first/last child, never into hidden parent", async () => {
+  const { fake, session } = setupBoards();
+  fake.seedPage({
+    title: "Hidden Parent Page",
+    uid: "pgHidden1",
+    children: [
+      { uid: "hidSibA01", string: "Hidden sibling A" },
+      {
+        uid: "zoomRoot1",
+        string: "Zoomed heading",
+        children: [
+          { uid: "zoomKid01", string: "Existing child 1" },
+          { uid: "zoomKid02", string: "Existing child 2" },
+        ],
+      },
+      { uid: "hidSibB01", string: "Hidden sibling B" },
+    ],
+  });
+  fake.clearLog();
+
+  // Pure placement: zoomedRoot turns top-half (before) into first child (order 0) and bottom-left (after) into last child (order "last").
+  const rowRect = { left: 100, top: 200, right: 600, bottom: 230, width: 500, height: 30 };
+  const topPlace = decideOutlinePlacement({ clientX: 140, clientY: 205, rowRect, textLeft: 124, zoomedRoot: true });
+  assert.equal(topPlace?.position, "child");
+  assert.equal(topPlace?.order, 0);
+  assert.equal(topPlace?.line.top, 230);
+  assert.ok(topPlace.line.left > 124, "drop line is indented for zoomed root first child");
+
+  const botLeftPlace = decideOutlinePlacement({ clientX: 130, clientY: 224, rowRect, textLeft: 124, hasOpenChildren: false, zoomedRoot: true });
+  assert.equal(botLeftPlace?.position, "child");
+  assert.equal(botLeftPlace?.order, "last");
+  assert.ok(botLeftPlace.line.left > 124, "drop line is indented for zoomed root last child");
+
+  // Main zoomed view DOM (.roam-article > .rm-zoom-block-wrapper > [.rm-zoom, .roam-block-container]).
+  const stub = createDomStub();
+  const { document: doc } = stub;
+  const root = doc.createElement("div");
+  root.className = "pxd-root";
+  root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 300, bottom: 200, width: 300, height: 200 });
+  doc.body.append(root);
+
+  const article = doc.createElement("div");
+  article.className = "roam-article";
+  const zoomWrap = doc.createElement("div");
+  zoomWrap.className = "rm-zoom-block-wrapper";
+  const zoomBar = doc.createElement("div");
+  zoomBar.className = "rm-zoom";
+  const crumb = doc.createElement("div");
+  crumb.className = "rm-zoom-item";
+  crumb.textContent = "Hidden Parent Page";
+  zoomBar.append(crumb);
+  zoomWrap.append(zoomBar);
+  const mainZoomed = makeOutlineBlock(doc, zoomWrap, {
+    uid: "zoomRoot1",
+    rect: { left: 40, top: 260, right: 540, bottom: 290, width: 500, height: 30 },
+    inputLeft: 64,
+    text: "Zoomed heading",
+    children: [{
+      uid: "zoomKid01",
+      rect: { left: 64, top: 296, right: 540, bottom: 326, width: 476, height: 30 },
+      inputLeft: 88,
+      text: "Existing child 1",
+    }],
+  });
+  const zoomedChildInput = mainZoomed.container.querySelector('[data-block-uid="zoomKid01"] .rm-block__input');
+  article.append(zoomWrap);
+  doc.body.append(article);
+
+  // Sidebar block window DOM (#right-sidebar > .rm-sidebar-window > [.rm-zoom, .roam-block-container]).
+  const sidebar = doc.createElement("div");
+  sidebar.id = "right-sidebar";
+  const sideWin = doc.createElement("div");
+  sideWin.className = "rm-sidebar-window";
+  const sideZoom = doc.createElement("div");
+  sideZoom.className = "rm-zoom";
+  sideWin.append(sideZoom);
+  const sideZoomed = makeOutlineBlock(doc, sideWin, {
+    uid: "zoomRoot1",
+    rect: { left: 560, top: 60, right: 780, bottom: 90, width: 220, height: 30 },
+    inputLeft: 584,
+    text: "Zoomed heading",
+  });
+  sidebar.append(sideWin);
+  doc.body.append(sidebar);
+
+  let hitEl = null;
+  doc.elementFromPoint = () => hitEl;
+
+  // Main zoomed root: top half -> first child (order 0); bottom-left on a root with no visible children -> last child;
+  // child inside .rm-block-children still supports normal "before"/"after".
+  hitEl = zoomedChildInput;
+  const kidBefore = resolveOutlineTarget({ doc, root, boardUid: "boardFD01", client: { x: 96, y: 302 } });
+  assert.equal(kidBefore?.blockUid, "zoomKid01");
+  assert.equal(kidBefore?.position, "before");
+
+  // Main zoomed root with collapsed/no visible children (mainZoomed has a visible child, so collapse its kids wrapper for the "after" check).
+  hitEl = mainZoomed.input;
+  const tBefore = resolveOutlineTarget({ doc, root, boardUid: "boardFD01", client: { x: 80, y: 266 } });
+  assert.equal(tBefore?.blockUid, "zoomRoot1");
+  assert.equal(tBefore?.position, "child");
+  assert.equal(tBefore?.order, 0);
+
+  mainZoomed.container.querySelector(".rm-block-children").remove();
+  const tAfter = resolveOutlineTarget({ doc, root, boardUid: "boardFD01", client: { x: 70, y: 284 } });
+  assert.equal(tAfter?.blockUid, "zoomRoot1");
+  assert.equal(tAfter?.position, "child");
+  assert.equal(tAfter?.order, "last");
+
+  // Sidebar zoomed root: top half -> first child; bottom-left -> last child.
+  hitEl = sideZoomed.input;
+  const sBefore = resolveOutlineTarget({ doc, root, boardUid: "boardFD01", client: { x: 590, y: 66 } });
+  assert.equal(sBefore?.position, "child");
+  assert.equal(sBefore?.order, 0);
+
+  const sAfter = resolveOutlineTarget({ doc, root, boardUid: "boardFD01", client: { x: 590, y: 84 } });
+  assert.equal(sAfter?.position, "child");
+  assert.equal(sAfter?.order, "last");
+
+  // End-to-end session writes: before -> order 0 under zoomRoot1, after -> last under zoomRoot1, hidden parent untouched!
+  await session.dropToOutline(["cardFD001"], tBefore);
+  assert.deepEqual(fake.children("pgHidden1"), ["hidSibA01", "zoomRoot1", "hidSibB01"], "hidden parent untouched");
+  assert.deepEqual(
+    fake.children("zoomRoot1").map((u) => fake.block(u).string),
+    ["((cardFD001))", "Existing child 1", "Existing child 2"],
+  );
+
+  await session.dropToOutline(["secCard01"], tAfter);
+  assert.deepEqual(fake.children("pgHidden1"), ["hidSibA01", "zoomRoot1", "hidSibB01"], "hidden parent still untouched");
+  assert.deepEqual(
+    fake.children("zoomRoot1").map((u) => fake.block(u).string),
+    ["((cardFD001))", "Existing child 1", "Existing child 2", "((secCard01))"],
+  );
+
+  // Direct session.dropToOutline with zoomedRoot: true and position "before"/"after" also inserts first/last child.
+  await session.dropToOutline(["cardFD001"], { blockUid: "zoomRoot1", position: "after", zoomedRoot: true });
+  assert.equal(fake.children("pgHidden1").length, 3);
+  assert.equal(fake.block(fake.children("zoomRoot1").at(-1)).string, "((cardFD001))");
 });

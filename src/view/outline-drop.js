@@ -54,6 +54,23 @@ function hasBoardZoomOrHeader(topContainer) {
   return false;
 }
 
+function isZoomedRootContainer(container) {
+  if (!container) return false;
+  const parent = container.parentElement;
+  if (!parent || parent.classList?.contains?.("rm-block-children")) return false;
+  if (parent.closest?.(".roam-block-container")) return false;
+  if (container.closest?.(".rm-zoom-block-wrapper")) return true;
+  if (container.closest?.(".rm-sidebar-window, .rm-sidebar-outline")) return true;
+  if (parent.querySelector?.(".rm-zoom")) return true;
+  const scope = container.closest?.(".roam-article");
+  if (scope && scope !== parent) {
+    for (const z of scope.querySelectorAll?.(".rm-zoom") || []) {
+      if (!z.closest?.(".pxd-root") && !z.closest?.(".roam-block-container")) return true;
+    }
+  }
+  return false;
+}
+
 function isInsideBoardDom(container, { boardUid = "", known = null, ownsBlock = null } = {}) {
   let cur = container;
   let top = container;
@@ -178,6 +195,7 @@ export function resolveOutlineTarget({ doc = globalThis.document, root = null, b
   const inputEl = found.main.querySelector?.(INPUT_SELECTOR);
   const inputRect = visibleRowRect(inputEl);
   const textLeft = inputRect ? inputRect.left : found.rect.left + 24;
+  const zoomedRoot = isZoomedRootContainer(found.container);
   const placement = decideOutlinePlacement({
     clientX: client.x,
     clientY: client.y,
@@ -185,9 +203,15 @@ export function resolveOutlineTarget({ doc = globalThis.document, root = null, b
     textLeft,
     hasOpenChildren: hasVisibleChildren(found.container),
     forbidChild: false,
+    zoomedRoot,
   });
   if (!placement) return null;
-  return { blockUid, position: placement.position, line: placement.line };
+  return {
+    blockUid,
+    position: placement.position,
+    ...(placement.order !== undefined ? { order: placement.order } : {}),
+    line: placement.line,
+  };
 }
 
 // Floating badge + Roam-style drop line controller for Option-drag out of a board.

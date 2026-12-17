@@ -7737,7 +7737,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         if (!blockUid) return null;
         if (target.position === "child") {
           parentUid = blockUid;
-          order = 0;
+          order = target.order === "last" || Number.isInteger(target.order) ? target.order : 0;
+        } else if (target.zoomedRoot) {
+          parentUid = blockUid;
+          order = target.position === "after" ? "last" : 0;
         } else {
           const loc = host.blockLocation?.(blockUid);
           if (!loc?.parentUid) return null;

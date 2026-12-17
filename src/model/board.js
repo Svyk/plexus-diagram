@@ -255,7 +255,7 @@ export function buildBoard(pulled, { defaults, resolve, plexusApi, propsOf, know
       else if (isQueryString(cstring)) title = "Query";
       else if (isRoamTableString(cstring)) title = kids.length ? rowsCaption(kids.length) : "Table";
       else if (tableKid) title = firstLine(cstring) || rowsCaption(sortedChildren(tableKid).length);
-      else if (type === "text" && layout.ink) title = firstLine(cstring) || INK_STRING;
+      else if (type === "text" && layout.ink) title = INK_STRING;
       else title = firstLine(cstring);
       let regionDrawing;
       let highlight;

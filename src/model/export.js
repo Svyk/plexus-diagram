@@ -5,7 +5,7 @@ import { PALETTE, UNTITLED_BOARD, classifyString, firstLine, itemLabel, parseBoa
 import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./shapes.js";
 import { mindBranchColor, mindLinkPath, nodeLines, resolveBlockRefs } from "./mind-tree.js";
 import { embedRefUid } from "./shortcut.js";
-import { inkFit, inkSvgPaths } from "./ink.js";
+import { INK_STRING, inkFit, inkSvgPaths, isInkSnapshotString } from "./ink.js";
 import { formatRefOutline, planOutlineDrop } from "./outline-drop.js";
 
 export { resolveBlockRefs };
@@ -52,6 +52,7 @@ const esc = (s) => String(s ?? "")
   .replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 const n1 = (n) => Math.round(n * 10) / 10;
 export const titleOf = (item) => {
+  if (item?.ink) return INK_STRING;
   if (item.title) return item.title;
   if (item.kind === "image") return "Image";
   return item.string || "Untitled";
@@ -578,7 +579,11 @@ export function boardToMarkdown(board, rects, { blockTexts = null, blockKids = n
     }
     refs = refTable(strings, blockTexts);
   }
-  const lookup = (uid) => (refs?.has(uid) ? refs.get(uid) : null);
+  const lookup = (uid) => {
+    if (board?.items?.get?.(uid)?.ink) return INK_STRING;
+    const v = refs?.has(uid) ? refs.get(uid) : null;
+    return typeof v === "string" && isInkSnapshotString(v) ? INK_STRING : v;
+  };
   const md = (s) => {
     const t = String(s ?? "");
     if (!refs || !t.includes("((")) return t;
@@ -601,6 +606,7 @@ export function boardToMarkdown(board, rects, { blockTexts = null, blockKids = n
   // as every card prints its first line, and the rest of that block goes under it (walk); a title read from a string
   // with refs in it is read again with the refs filled in.
   const shown = (item) => {
+    if (item?.ink) return INK_STRING;
     if (!item || !refs) return titleOf(item);
     const string = String(item.string ?? "");
     const whole = wholeOf(item);

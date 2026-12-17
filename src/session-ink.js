@@ -65,18 +65,23 @@ extendSession((session, api) => {
     },
 
     // Updates an ink item's text-side string (e.g. `![Ink sketch](url)`). `fold: true` folds this follow-up write into
-    // the top undo entry so one Cmd+Z removes a newly committed ink (or reverts an ink move/edit) in a single press.
-    setInkSnapshot(uid, string, { fold = false } = {}) {
+    // `foldMark` (or the ink's own last undo entry) only while that entry is still on top, so one Cmd+Z reverts both
+    // together without ever folding into an unrelated later action.
+    setInkSnapshot(uid, string, { fold = false, foldMark = null } = {}) {
       const b = board();
       const item = b?.items.get(uid);
       if (!item?.ink) return Promise.resolve(false);
       if (locked() || isItemLocked(item, b)) return Promise.resolve(false);
+      if (fold && item.pinned) return Promise.resolve(false);
       const next = typeof string === "string" && string.trim() ? string.trim() : INK_STRING;
       if (item.string === next) return Promise.resolve(true);
+      if (typeof api.writeInkSnapshot === "function") {
+        return api.writeInkSnapshot(uid, next, { fold, foldMark });
+      }
       return api.txn((t) => {
         t.string(uid, next);
         return true;
-      }, fold ? { fold: true, label: "ink-snapshot" } : null).then((ok) => Boolean(ok));
+      }, fold ? { fold: true, foldMark, label: "ink-snapshot" } : null).then((ok) => Boolean(ok));
     },
 
     // The ink items among uids that may go: not pinned, not locked, on an unlocked board.

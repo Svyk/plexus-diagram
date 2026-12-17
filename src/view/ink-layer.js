@@ -123,6 +123,11 @@ export function createInkLayer({
     cancelCommit = null;
   };
 
+  const syncLayerHidden = () => {
+    el.hidden = !armed && !committing.length;
+    el.style.pointerEvents = armed ? "" : "none";
+  };
+
   // The group's strokes stay drawn until the write resolves: the card then draws them.
   const commitNow = () => {
     clearCommitTimer();
@@ -130,11 +135,13 @@ export function createInkLayer({
     group = null;
     if (!done || !done.strokes.length) return Promise.resolve(null);
     committing.push(done);
+    syncLayerHidden();
     const strokes = done.strokes.map((s) => ({ points: s.points }));
     let out;
     try { out = Promise.resolve(onCommit({ strokes, color: done.color, width: done.width })); } catch (err) { out = Promise.reject(err); }
     const drop = () => {
       committing = committing.filter((c) => c !== done);
+      syncLayerHidden();
       raf(() => { for (const s of done.strokes) s.node.remove(); });
     };
     return out.then((v) => { drop(); return v; }, () => { drop(); return null; });
@@ -304,7 +311,6 @@ export function createInkLayer({
       const next = Boolean(on) && !disposed;
       if (next === armed) return;
       armed = next;
-      el.hidden = !armed;
       root?.classList?.toggle?.("pxd-root--inking", armed);
       if (!armed) {
         setListeners(false);
@@ -312,7 +318,9 @@ export function createInkLayer({
         void commitNow();
         eraser = false;
         paintMode();
+        syncLayerHidden();
       } else {
+        syncLayerHidden();
         setListeners(true);
         refreshBox();
         lastCam = "";

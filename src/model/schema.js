@@ -2,7 +2,7 @@ import { trim, trimEnd } from "../text-fast.js";
 import { isShape } from "./shapes.js";
 import { isContainerString, parseRegion } from "./regions.js";
 import { attrName } from "./attr-model.js";
-import { INK_STRING, readInk, writeInk } from "./ink.js";
+import { INK_STRING, isInkSnapshotString, readInk, writeInk } from "./ink.js";
 
 export const PLEXUS_KEY = "plexus";
 export const SCHEMA_VERSION = 2;
@@ -576,13 +576,14 @@ export function firstLine(s) {
 // Text to show for a card outside the canvas. Ref cards use the first line of the block they point at,
 // image cards their alt text, so lists and graphs never show "((uid))" or markdown.
 export function itemLabel(item, resolve) {
+  if (item?.ink) return INK_STRING;
   const own = trim(String(item?.title ?? ""));
   if (own) return own;
-  if (item?.ink) return INK_STRING;
   if (item?.kind === "block" && item.target?.uid) {
     let text = null;
     try { text = typeof resolve === "function" ? resolve(item.target.uid) : null; } catch { text = null; }
     if (typeof text === "string") {
+      if (isInkSnapshotString(text)) return INK_STRING;
       if (classifyString(text).kind === "board") return parseBoardTitle(text) || "Untitled board";
       const line = firstLine(text);
       if (line) return line;

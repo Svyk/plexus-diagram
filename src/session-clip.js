@@ -8,6 +8,7 @@ import { SECTION_TITLE, linkedCardsLayout, withTitle } from "./model/linked-card
 import { isOldTableCard } from "./model/table-captions.js";
 import { wrapTableNode } from "./model/roam-table.js";
 import { isContainerString, parseRegion } from "./model/regions.js";
+import { INK_STRING } from "./model/ink.js";
 import { MIND_GAPS, branchColor, normalizeMindPreset } from "./model/mindmap.js";
 import {
   DEFAULT_SIZES,
@@ -123,7 +124,8 @@ extendSession((session, api) => {
         delete plexus.pinned;
         const fresh = pick(id);
         uidMap.set(id, fresh);
-        t.create({ parent, uid: fresh, string: node[STR] ?? "", plexus });
+        const isInk = Boolean(item.type === "text" && item.ink);
+        t.create({ parent, uid: fresh, string: isInk ? INK_STRING : (node[STR] ?? ""), plexus });
         if (item.kind === "image") cloneRegions(t, node, id, fresh);
         tops.push(fresh);
         continue;
@@ -143,10 +145,11 @@ extendSession((session, api) => {
             if (uidMap.has(plexus.to)) plexus.to = uidMap.get(plexus.to);
           }
         }
+        const isInk = Boolean(plexus?.type === "text" && plexus.ink);
         t.create({
           parent: c.parent,
           uid: c.uid,
-          string: c.string,
+          string: isInk ? INK_STRING : c.string,
           plexus: plexus && Object.keys(plexus).length ? plexus : undefined,
           order: c.order,
           open: c.open === false ? false : undefined,

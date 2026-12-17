@@ -180,6 +180,7 @@ export function isOutsideBoard({ doc = globalThis.document, root = null, client 
 // Returns { blockUid, position: "before"|"after"|"child", line: { left, top, width } } or null.
 export function resolveOutlineTarget({ doc = globalThis.document, root = null, boardUid = "", client = null, known = null, ownsBlock = null } = {}) {
   if (!doc || !client || !Number.isFinite(client.x) || !Number.isFinite(client.y)) return null;
+  if (client.x < 0 || client.y < 0) return null;
   if (typeof doc.elementFromPoint !== "function") return null;
   let el = null;
   try { el = doc.elementFromPoint(client.x, client.y); } catch { el = null; }
@@ -283,18 +284,26 @@ export function createOutlineDropCtl({
     paint(pending.client, lastTarget, pending.shift);
   };
 
-  const bindShift = () => {
+  const onWinCancel = () => {
+    if (active) clear();
+  };
+
+  const bindWin = () => {
     if (shiftBound) return;
     shiftBound = true;
     win?.addEventListener?.("keydown", onShiftKey, true);
     win?.addEventListener?.("keyup", onShiftKey, true);
+    win?.addEventListener?.("blur", onWinCancel);
+    win?.addEventListener?.("pointercancel", onWinCancel, true);
   };
 
-  const unbindShift = () => {
+  const unbindWin = () => {
     if (!shiftBound) return;
     shiftBound = false;
     win?.removeEventListener?.("keydown", onShiftKey, true);
     win?.removeEventListener?.("keyup", onShiftKey, true);
+    win?.removeEventListener?.("blur", onWinCancel);
+    win?.removeEventListener?.("pointercancel", onWinCancel, true);
   };
 
   const clear = () => {
@@ -305,7 +314,7 @@ export function createOutlineDropCtl({
       try { win?.cancelAnimationFrame?.(rafId); } catch { /* stub */ }
       rafId = 0;
     }
-    unbindShift();
+    unbindWin();
     try { badgeEl?.remove?.(); } catch { /* gone */ }
     try { lineEl?.remove?.(); } catch { /* gone */ }
     badgeEl = null;
@@ -332,14 +341,18 @@ export function createOutlineDropCtl({
   return {
     isActive: () => active,
     target: () => lastTarget,
-    move({ uids = [], client = null, shift = false } = {}) {
+    move({ uids = [], client = null, shift = false, buttons } = {}) {
+      if (buttons === 0) {
+        if (active) clear();
+        return null;
+      }
       if (!isOutsideBoard({ doc, root, client })) {
         if (active) clear();
         return null;
       }
       active = true;
       pending = { uids, client: { x: client.x, y: client.y }, shift: Boolean(shift) };
-      bindShift();
+      bindWin();
       schedule();
       return { outside: true };
     },

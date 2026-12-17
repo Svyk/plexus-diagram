@@ -5,9 +5,10 @@ import test, { afterEach } from "node:test";
 import { createHost } from "../src/host/roam.js";
 import { decideOutlinePlacement, itemRefText } from "../src/model/outline-drop.js";
 import { acquireSession, resetSessions } from "../src/session.js";
-import { BADGE_NONE, createOutlineDropCtl, resolveOutlineTarget } from "../src/view/outline-drop.js";
+import { BADGE_NONE, BADGE_REF, createOutlineDropCtl, resolveOutlineTarget } from "../src/view/outline-drop.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
 import { createFakeRoam } from "./fixtures/fake-roam.js";
+import { mount as mountWith, tick } from "./fixtures/ux4-b.js";
 
 afterEach(() => resetSessions());
 
@@ -521,4 +522,165 @@ test("FD-3: alias labels sanitize Roam syntax, never manufacture ((/)), and give
   );
   const longLabel = extractLabel(longBold);
   assert.ok(longLabel.length <= 60, `expected <= 60 chars, got ${longLabel.length}`);
+});
+
+test("FD-4: suspend, dispose, window blur, outside pointerup/pointercancel, buttons===0 move, and Escape from edited header cancel Option-drag cleanly", async () => {
+  const setupBoard = async () => {
+    const f = mountWith({
+      cards: [{ uid: "cardAA001", string: "Alpha card", plexus: { x: 0, y: 0, w: 200, h: 100 } }],
+      session: {
+        dropToOutline: (...args) => {
+          f.mutations.push(["dropToOutline", ...args]);
+          return Promise.resolve({ created: ["new000001"], count: 1, parentUid: "pg1", order: 0 });
+        },
+      },
+    });
+    f.stub.flushFrames();
+    await tick();
+    f.view.root.getBoundingClientRect = () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400 });
+    const article = f.stub.document.createElement("div");
+    article.className = "roam-article";
+    f.stub.document.body.append(article);
+    const outBlk = makeOutlineBlock(f.stub.document, article, {
+      uid: "outBlk001",
+      rect: { left: 40, top: 460, right: 600, bottom: 490, width: 560, height: 30 },
+      inputLeft: 64,
+    });
+    f.stub.document.elementFromPoint = (x, y) => (y >= 460 && x >= 0 ? outBlk.input : f.view.root);
+    const alpha = f.view.root.querySelector('.pxd-item[data-uid="cardAA001"]');
+    const startDrag = (targetEl = alpha) => {
+      targetEl.dispatchEvent({
+        type: "pointerdown", target: targetEl, clientX: 50, clientY: 12,
+        button: 0, buttons: 1, altKey: true, shiftKey: false, pointerId: 1, pointerType: "mouse",
+        preventDefault() {}, stopPropagation() {},
+      });
+      f.stub.document.dispatchEvent({
+        type: "pointermove", target: outBlk.input, clientX: 80, clientY: 482,
+        button: 0, buttons: 1, altKey: true, shiftKey: false, pointerId: 1, pointerType: "mouse",
+      });
+      f.stub.flushFrames();
+      assert.equal(f.stub.document.body.querySelector(".pxd-outline-badge")?.textContent, BADGE_REF);
+    };
+    const keyCounts = () => ({
+      down: f.stub.window.listeners.get("keydown")?.size || 0,
+      up: f.stub.window.listeners.get("keyup")?.size || 0,
+    });
+    const assertClean = (baseKeys, label) => {
+      assert.equal(Boolean(f.stub.document.body.querySelector(".pxd-outline-badge")), false, `${label}: badge removed`);
+      assert.equal(Boolean(f.stub.document.body.querySelector(".pxd-outline-line")), false, `${label}: line removed`);
+      assert.deepEqual(keyCounts(), baseKeys, `${label}: shift key listeners removed`);
+      // A subsequent click/release over the outline must never write.
+      f.stub.document.dispatchEvent({
+        type: "pointerup", target: outBlk.input, clientX: 80, clientY: 482,
+        button: 0, buttons: 0, altKey: false, shiftKey: false, pointerId: 1, pointerType: "mouse",
+      });
+      assert.equal(f.mutations.filter((m) => m[0] === "dropToOutline").length, 0, `${label}: no unintended drop`);
+    };
+    return { f, outBlk, alpha, startDrag, keyCounts, assertClean };
+  };
+
+  // 1. suspend() mid-drag cancels and cleans up badge, line, and Shift key listeners.
+  {
+    const { f, startDrag, keyCounts, assertClean } = await setupBoard();
+    try {
+      const baseKeys = keyCounts();
+      startDrag();
+      assert.ok(keyCounts().down > baseKeys.down, "shift keydown bound while dragging");
+      f.view.suspend();
+      assertClean(baseKeys, "suspend");
+    } finally {
+      f.view.dispose();
+      f.restore();
+    }
+  }
+
+  // 2. window blur mid-drag cancels and prevents drop on next click.
+  {
+    const { f, startDrag, keyCounts, assertClean } = await setupBoard();
+    try {
+      const baseKeys = keyCounts();
+      startDrag();
+      f.stub.dispatch(f.stub.window, "blur");
+      assertClean(baseKeys, "window blur");
+    } finally {
+      f.view.dispose();
+      f.restore();
+    }
+  }
+
+  // 3. pointerup outside the window (target === window) and pointercancel on window both cancel.
+  {
+    const { f, startDrag, keyCounts, assertClean } = await setupBoard();
+    try {
+      const baseKeys = keyCounts();
+      startDrag();
+      f.stub.window.dispatchEvent({
+        type: "pointerup", target: f.stub.window, clientX: -10, clientY: -10,
+        button: 0, buttons: 0, altKey: true, shiftKey: false, pointerId: 1, pointerType: "mouse",
+      });
+      assertClean(baseKeys, "outside pointerup");
+
+      startDrag();
+      f.stub.window.dispatchEvent({
+        type: "pointercancel", target: f.stub.window, clientX: -10, clientY: -10,
+        pointerId: 1, pointerType: "mouse",
+      });
+      assertClean(baseKeys, "outside pointercancel");
+    } finally {
+      f.view.dispose();
+      f.restore();
+    }
+  }
+
+  // 4. pointermove with buttons === 0 cancels the Option-drag.
+  {
+    const { f, outBlk, startDrag, keyCounts, assertClean } = await setupBoard();
+    try {
+      const baseKeys = keyCounts();
+      startDrag();
+      f.stub.document.dispatchEvent({
+        type: "pointermove", target: outBlk.input, clientX: 90, clientY: 482,
+        button: 0, buttons: 0, altKey: false, shiftKey: false, pointerId: 1, pointerType: "mouse",
+      });
+      assertClean(baseKeys, "buttons===0 move");
+    } finally {
+      f.view.dispose();
+      f.restore();
+    }
+  }
+
+  // 5. Escape cancels even when the drag started from an edited card's header (focus in textarea).
+  {
+    const { f, alpha, startDrag, keyCounts, assertClean } = await setupBoard();
+    try {
+      const baseKeys = keyCounts();
+      const ta = f.stub.document.createElement("textarea");
+      ta.className = "rm-block-input";
+      alpha.append(ta);
+      f.stub.document.activeElement = ta;
+      const bar = alpha.querySelector(".pxd-item__bar") || alpha;
+      startDrag(bar);
+      f.stub.dispatch(ta, "keydown", { key: "Escape" });
+      assertClean(baseKeys, "Escape from edited header");
+    } finally {
+      f.view.dispose();
+      f.restore();
+    }
+  }
+
+  // 6. board dispose() mid-drag cleans up badge, line, and key listeners.
+  {
+    const { f, startDrag, keyCounts } = await setupBoard();
+    try {
+      const baseKeys = keyCounts();
+      startDrag();
+      f.view.dispose();
+      assert.equal(Boolean(f.stub.document.body.querySelector(".pxd-outline-badge")), false, "dispose: badge removed");
+      assert.equal(Boolean(f.stub.document.body.querySelector(".pxd-outline-line")), false, "dispose: line removed");
+      assert.ok(keyCounts().down <= baseKeys.down, "dispose: no leaked keydown listeners");
+      assert.ok(keyCounts().up <= baseKeys.up, "dispose: no leaked keyup listeners");
+    } finally {
+      f.restore();
+    }
+  }
 });

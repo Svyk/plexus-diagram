@@ -1412,6 +1412,15 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
   // Debug only. The undo group that just closed, and how many create/update/move/delete writes it held.
   const closeChunk = (chunk) => {
     if (!(chunk.n || chunk.created?.length)) return;
+    if (chunk.fold && !chunk.custom && undoLog.length) {
+      const top = undoLog[undoLog.length - 1];
+      if ((!top.custom || nativeCustom(top)) && groupSpan(top) + groupSpan(chunk) <= MAX_GROUP_WRITES) {
+        top.n = (top.n || 0) + (chunk.n || 0);
+        if (chunk.created?.length) top.created = [...(top.created || []), ...chunk.created];
+        for (const k of chunk.kinds || []) if (!top.kinds.includes(k)) top.kinds.push(k);
+        return;
+      }
+    }
     if (!chunk.change) chunk.change = ++changeSeq;
     undoLog.push(chunk);
     if (undoLog.length > UNDO_LOG_MAX) undoLog.shift();
@@ -5231,10 +5240,13 @@ export function createHost({ api = globalThis.roamAlphaAPI, storage = globalThis
     },
 
     // Runs fn (a serialized write sequence) as one undo step. Groups do not nest; the write queue serializes callers.
-    // An optional label names the group in stats.lastAction. Otherwise the label is the write kinds in that group.
-    async group(fn, label) {
+    // An optional label (or `{ label, fold }`) names the group in stats.lastAction; `fold: true` folds a follow-up write
+    // (such as an async ink snapshot string) into the top native undo entry so one Cmd+Z reverts both together.
+    async group(fn, labelOrOpts) {
       if (openGroup) return fn();
-      openGroup = { n: 0, kinds: [], label: typeof label === "string" ? label : "" };
+      const opts = labelOrOpts && typeof labelOrOpts === "object" ? labelOrOpts : null;
+      const label = typeof labelOrOpts === "string" ? labelOrOpts : (typeof opts?.label === "string" ? opts.label : "");
+      openGroup = { n: 0, kinds: [], label, ...(opts?.fold ? { fold: true } : {}) };
       try {
         return await fn();
       } finally {

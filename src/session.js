@@ -11,6 +11,7 @@ const LIFT_CAP = 4000;
 const PHOTO_KEYS_CAP = 40;
 import { PIN_REFS_PULL, clipCardSize, clippingOfString, extentPosition } from "./model/clipping.js";
 import { imagePolyString, imageRegionString } from "./model/image-region.js";
+import { INK_STRING } from "./model/ink.js";
 import { IMAGE_CARD_MIN_W, isLoneImageString } from "./model/image-aspect.js";
 import { renameRegionCaption } from "./model/region-menu.js";
 import { edgeMayTarget, endpointKindOf, imageSourceOf, regionCaption } from "./model/endpoints.js";
@@ -579,6 +580,7 @@ function contentSig(nodes) {
 // A typed string can stay on the item. A string that changes what the card is has to go through buildBoard.
 function canPatchString(item, string) {
   if (item.type === "section") return true;
+  if (item.type === "text" && item.ink) return true;
   if (item.type === "text") return classifyString(string).kind === "note";
   if (item.kind !== "note") return false;
   return classifyString(string).kind === "note";
@@ -586,7 +588,11 @@ function canPatchString(item, string) {
 
 function writeItemString(item, string) {
   item.string = string;
-  item.title = item.type === "section" ? firstLine(string) : isQueryString(string) ? "Query" : firstLine(string);
+  item.title = item.type === "section"
+    ? firstLine(string)
+    : item.type === "text" && item.ink
+      ? (firstLine(string) || INK_STRING)
+      : isQueryString(string) ? "Query" : firstLine(string);
 }
 
 function unknownKeys(plexus, known) {
@@ -2843,7 +2849,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
   }
 
   // One user operation is one Roam undo step: the host groups the writes of a transaction.
-  const grouped = (fn) => (host.group ? host.group(fn) : fn());
+  const grouped = (fn, opts) => (host.group ? host.group(fn, opts) : fn());
 
   // A virtual board is stamped with the board marker by its first write, in the same group as that write.
   // The props op merges into any props op the transaction already holds for the board (coalesce keeps the last one).
@@ -2967,8 +2973,10 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
     publishSoon();
     // A drag's inverse is installed only past the native chunk size. Smaller moves stay native so one Cmd+Z still
     // walks them with data.undo(). Fold and the other callers pass no `when` and stay one custom entry at any size.
-    const active = custom && (custom.when !== "over-native-limit" || writes > MAX_GROUP_WRITES) ? custom : null;
+    const active = custom && typeof custom.undo === "function" && typeof custom.redo === "function"
+      && (custom.when !== "over-native-limit" || writes > MAX_GROUP_WRITES) ? custom : null;
     if (active) active.forward = list;
+    const groupOpts = !active && custom?.fold ? { label: custom.label || "", fold: true } : undefined;
     return queue.run(() => grouped(async () => {
       if (active) host.setCustomUndo?.(active);
       try {
@@ -2980,7 +2988,7 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
         throw err;
       }
     // A tool call (asUser with a limit) gets the failure: an agent must not read a reverted change as done.
-    })).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
+    }, groupOpts)).then(() => result, (err) => { handleFailure(err); if (limit) throw err; return result; });
   }
 
   // R6 M1-d/e: one undo entry for an insert that may pass Roam's native chunk (an upload pick, a calendar). Small

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test, { afterEach } from "node:test";
 
 import { createHost } from "../src/host/roam.js";
-import { decideOutlinePlacement } from "../src/model/outline-drop.js";
+import { decideOutlinePlacement, itemRefText } from "../src/model/outline-drop.js";
 import { acquireSession, resetSessions } from "../src/session.js";
 import { BADGE_NONE, createOutlineDropCtl, resolveOutlineTarget } from "../src/view/outline-drop.js";
 import { createDomStub } from "./fixtures/dom-stub.js";
@@ -385,4 +385,140 @@ test("FD-2: zoomed root row in main article and sidebar block window inserts as 
   await session.dropToOutline(["cardFD001"], { blockUid: "zoomRoot1", position: "after", zoomedRoot: true });
   assert.equal(fake.children("pgHidden1").length, 3);
   assert.equal(fake.block(fake.children("zoomRoot1").at(-1)).string, "((cardFD001))");
+});
+
+test("FD-3: alias labels sanitize Roam syntax, never manufacture ((/)), and give clean fallbacks for Query/component cards", () => {
+  const extractLabel = (aliasStr) => {
+    const m = /^\[([^\]]+)\]\((?:\(\([^()]+\)\)|\[\[[\s\S]+\]\])\)$/.exec(aliasStr);
+    assert.ok(m, `valid alias syntax: ${aliasStr}`);
+    const label = m[1];
+    assert.equal(/[[\]()`{}\r\n]|\*\*|__|\^\^|~~/.test(label), false, `no Roam syntax left in label: ${JSON.stringify(label)}`);
+    return label;
+  };
+
+  // Nested [[...]] in page title must become plain words, never ((...)).
+  const nestedPage = itemRefText(
+    { uid: "p1", type: "card", kind: "page", string: "[[Notes [[2026]]]]", target: { kind: "page", title: "Notes [[2026]]" } },
+    { alias: true },
+  );
+  assert.equal(nestedPage, "[Notes 2026]([[Notes [[2026]]]])");
+  extractLabel(nestedPage);
+
+  // Page title made solely of brackets must never fall back to raw unescaped title inside [...].
+  const bracketPage = itemRefText(
+    { uid: "p2", type: "card", kind: "page", string: "[[[[[ ]]]]]", target: { kind: "page", title: "[[[ ]]]" } },
+    { alias: true },
+  );
+  assert.equal(bracketPage, "[Page]([[[[[ ]]]]])");
+  extractLabel(bracketPage);
+
+  // Page-linked PDF card with nasty title.
+  const pagePdf = itemRefText(
+    { uid: "p3", type: "card", kind: "pdf", string: "[[A **bold** `v1` (draft)\nline2]]", target: { kind: "block", uid: "x1", page: "A **bold** `v1` (draft)\nline2" } },
+    { alias: true },
+  );
+  assert.equal(extractLabel(pagePdf), "A bold v1 draft line2");
+
+  // Card with [[Page]] and **bold**.
+  const pageAndBold = itemRefText(
+    { uid: "c0", type: "card", kind: "note", string: "[[Page]] and **bold**", target: { kind: "self", uid: "c0" } },
+    { alias: true },
+  );
+  assert.equal(pageAndBold, "[Page and bold](((c0)))");
+
+  // Inline ((uid)) refs: resolve to plain text when resolver returns text, otherwise drop; self-ref terminates.
+  const withRefs = itemRefText(
+    { uid: "c1", type: "card", kind: "note", string: "See ((ref1)) and ((miss99)) now", target: { kind: "self", uid: "c1" } },
+    { alias: true, resolve: (u) => (u === "ref1" ? "**Key** [[point]]" : null) },
+  );
+  assert.equal(withRefs, "[See Key point and now](((c1)))");
+
+  const selfRef = itemRefText(
+    { uid: "loop1", type: "card", kind: "note", string: "Loop ((loop1)) text", target: { kind: "self", uid: "loop1" } },
+    { alias: true, resolve: (u) => (u === "loop1" ? "Loop ((loop1)) text" : null) },
+  );
+  assert.equal(extractLabel(selfRef), "Loop Loop text text");
+
+  // Nasty string with unmatched formatting, backticks, parens, brackets, braces, newlines.
+  const nasty = itemRefText(
+    {
+      uid: "c2",
+      type: "card",
+      kind: "note",
+      string: "Unclosed [[tag **bold __ital ^^hi ~~del `code` ((a + b)) [x] (y) {{bad\nsecond line",
+      target: { kind: "self", uid: "c2" },
+    },
+    { alias: true },
+  );
+  const nastyLabel = extractLabel(nasty);
+  assert.equal(nastyLabel.includes("Unclosed"), true);
+  assert.equal(nastyLabel.includes("tag"), true);
+
+  // Query cards (nested braces, multi-line, and block-ref to query) must not emit [}}].
+  const q1 = itemRefText(
+    { uid: "q1", type: "card", kind: "note", string: "{{[[query]]: {and: [[A]] [[B]]}}}", target: { kind: "self", uid: "q1" } },
+    { alias: true },
+  );
+  assert.equal(q1, "[Query](((q1)))");
+
+  const q2 = itemRefText(
+    { uid: "q2", type: "card", kind: "note", string: "{{[[query]]:\n{and: [[A]]\n[[B]]}}}", target: { kind: "self", uid: "q2" } },
+    { alias: true },
+  );
+  assert.equal(q2, "[Query](((q2)))");
+
+  const qRef = itemRefText(
+    { uid: "q3r", type: "card", kind: "block", string: "((q3orig))", target: { kind: "block", uid: "q3orig" } },
+    { alias: true, resolve: (u) => (u === "q3orig" ? "{{[[query]]: {and: [[X]]}}}" : null) },
+  );
+  assert.equal(qRef, "[Query](((q3orig)))");
+
+  // Component cards with plain words keep plain words; pure component cards get clean fallbacks.
+  assert.equal(
+    itemRefText({ uid: "t1", type: "card", kind: "note", string: "{{[[TODO]]}} Ship **v2**", target: { kind: "self", uid: "t1" } }, { alias: true }),
+    "[Ship v2](((t1)))",
+  );
+  assert.equal(
+    itemRefText({ uid: "w1", type: "card", kind: "note", string: "Summary {{[[word-count]]}} of [[Results]]", target: { kind: "self", uid: "w1" } }, { alias: true }),
+    "[Summary of Results](((w1)))",
+  );
+  assert.equal(
+    itemRefText({ uid: "pdf1", type: "card", kind: "pdf", string: "{{[[pdf]]: https://example.com/My_Report.pdf}}", target: { kind: "self", uid: "pdf1" } }, { alias: true }),
+    "[My Report](((pdf1)))",
+  );
+  assert.equal(
+    itemRefText({ uid: "pdf2", type: "card", kind: "pdf", string: "{{[[pdf]]: https://firebasestorage.googleapis.com/v0/b/x/o/imgs%2Fapp%2Fg%2FaB3cD4eF5gH6.pdf}}", target: { kind: "self", uid: "pdf2" } }, { alias: true }),
+    "[PDF](((pdf2)))",
+  );
+  assert.equal(
+    itemRefText({ uid: "tb1", type: "card", kind: "note", string: "{{[[table]]}}", target: { kind: "self", uid: "tb1" } }, { alias: true }),
+    "[Table](((tb1)))",
+  );
+  assert.equal(
+    itemRefText({ uid: "k1", type: "card", kind: "note", string: "{{[[kanban]]}}", target: { kind: "self", uid: "k1" } }, { alias: true }),
+    "[Kanban](((k1)))",
+  );
+  assert.equal(
+    itemRefText({ uid: "em1", type: "card", kind: "note", string: "{{[[embed]]: ((src1))}}", target: { kind: "self", uid: "em1" } }, { alias: true, resolve: (u) => (u === "src1" ? "Embedded **note**" : null) }),
+    "[Embedded note](((em1)))",
+  );
+  assert.equal(
+    itemRefText({ uid: "em2", type: "card", kind: "note", string: "{{[[embed]]: ((missing))}}", target: { kind: "self", uid: "em2" } }, { alias: true }),
+    "[Embed](((em2)))",
+  );
+
+  // Image alt with brackets/parens is also sanitized.
+  const imgAlt = itemRefText(
+    { uid: "im1", type: "card", kind: "image", string: "![Chart (2026)](https://example.com/a.png)", target: { kind: "self", uid: "im1" } },
+    { alias: true },
+  );
+  assert.equal(imgAlt, "[Chart 2026](((im1)))");
+
+  // Truncation happens after stripping syntax so bold markers crossing char 60 cannot survive.
+  const longBold = itemRefText(
+    { uid: "cLong", type: "card", kind: "note", string: `${"word ".repeat(11)}**trailing bold phrase**`, target: { kind: "self", uid: "cLong" } },
+    { alias: true },
+  );
+  const longLabel = extractLabel(longBold);
+  assert.ok(longLabel.length <= 60, `expected <= 60 chars, got ${longLabel.length}`);
 });

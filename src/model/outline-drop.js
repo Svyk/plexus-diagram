@@ -1,7 +1,9 @@
 // Pure model for Option-dragging board cards/sections into a Roam outline, and Copy as references.
 // No DOM, no host calls. Reuses board reading order (byReadingPosition) and top-level deduplication (topLevelOf).
 import { byReadingPosition, topLevelOf } from "./board.js";
-import { classifyString, itemLabel, plainText, readPlexus } from "./schema.js";
+import { pdfFileTitle, pdfMacroUrl } from "./pdf.js";
+import { isQueryString } from "./query.js";
+import { classifyString, itemLabel, parseBoardTitle, plainText, readPlexus } from "./schema.js";
 
 export const ALIAS_LABEL_MAX = 60;
 // Horizontal offset past a block's text start that nests a drop as first child (clamped for narrow sidebars).
@@ -33,12 +35,29 @@ export function isBoardTreeNode(node, boardUid = "") {
   return false;
 }
 
-const cleanBrackets = (s) => String(s ?? "")
-  .replace(/[\r\n]+/g, " ")
-  .replace(/\[/g, "(")
-  .replace(/\]/g, ")")
-  .replace(/\s+/g, " ")
-  .trim();
+function stripComponents(s) {
+  const str = String(s ?? "");
+  if (!str.includes("{{")) return str;
+  let out = "";
+  let i = 0;
+  while (i < str.length) {
+    if (str[i] === "{" && str[i + 1] === "{") {
+      let depth = 2;
+      let j = i + 2;
+      while (j < str.length && depth > 0) {
+        if (str[j] === "{") depth += 1;
+        else if (str[j] === "}") depth -= 1;
+        j += 1;
+      }
+      out += " ";
+      i = depth === 0 ? j : i + 2;
+      continue;
+    }
+    out += str[i];
+    i += 1;
+  }
+  return out;
+}
 
 const firstNonEmptyLine = (s) => {
   for (const line of String(s ?? "").split(/\r?\n/)) {
@@ -46,6 +65,78 @@ const firstNonEmptyLine = (s) => {
   }
   return "";
 };
+
+function cleanAliasLabel(s, { resolve = null, max = ALIAS_LABEL_MAX, resolveDepth = 0 } = {}) {
+  let t = stripComponents(String(s ?? ""));
+  t = t.replace(/[\r\n]+/g, " ");
+  t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
+  t = t.replace(/\[([^[\]]*)\]\(\(\([\w-]+\)\)\)/g, "$1");
+  t = t.replace(/\[([^[\]]*)\]\(\[\[[^\]]*\]\]\)/g, "$1");
+  t = t.replace(/\[([^[\]]*)\]\([^)]*\)/g, "$1");
+  t = t.replace(/\(\(([\w-]+)\)\)/g, (_, refUid) => {
+    if (resolveDepth > 0 || typeof resolve !== "function") return " ";
+    try {
+      const got = resolve(refUid);
+      if (typeof got === "string" && got.trim()) {
+        const line = firstNonEmptyLine(stripComponents(got));
+        return line ? ` ${cleanAliasLabel(line, { resolve: null, max, resolveDepth: 1 })} ` : " ";
+      }
+    } catch { /* ignore */ }
+    return " ";
+  });
+  let prev;
+  do {
+    prev = t;
+    t = t.replace(/#?\[\[([^[\]]*)\]\]/g, "$1");
+  } while (t !== prev);
+  t = t.replace(/\[\[|\]\]/g, " ");
+  t = t.replace(/(^|\s)#([^\s#]+)/g, "$1$2");
+  t = t.replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/\^\^(.+?)\^\^/g, "$1")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/`([^`]*)`/g, "$1");
+  t = t.replace(/`|\*\*|__|\^\^|~~|\{\{|\}\}|[{}]/g, "");
+  t = t.replace(/[[\]()]/g, " ");
+  t = t.replace(/\s+/g, " ").trim();
+  if (t.length > max) t = `${t.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+  return t;
+}
+
+function componentFallbackLabel(raw, item, { resolve = null, max = ALIAS_LABEL_MAX } = {}) {
+  const text = String(raw ?? "").trim();
+  if (isQueryString(text)) return "Query";
+  if (item?.kind === "pdf" || classifyString(text).kind === "pdf") {
+    const url = pdfMacroUrl(text);
+    const file = url ? cleanAliasLabel(pdfFileTitle(url), { max }) : "";
+    return file || "PDF";
+  }
+  if (item?.kind === "board" || classifyString(text).kind === "board") {
+    return cleanAliasLabel(parseBoardTitle(text), { max }) || "Board";
+  }
+  const embed = /^\{\{\s*(?:\[\[)?embed(?:\]\])?\s*:\s*\(\(([\w-]+)\)\)\s*\}\}$/i.exec(text);
+  if (embed) {
+    if (typeof resolve === "function") {
+      try {
+        const got = resolve(embed[1]);
+        const cleaned = typeof got === "string" ? cleanAliasLabel(firstNonEmptyLine(stripComponents(got)), { max }) : "";
+        if (cleaned) return cleaned;
+      } catch { /* ignore */ }
+    }
+    return "Embed";
+  }
+  if (/^\{\{\s*(?:\[\[)?table(?:\]\])?\s*\}\}$/i.test(text) || item?.tableUid) return "Table";
+  if (/^\{\{\s*(?:\[\[)?(?:video|youtube|vimeo|loom)(?:\]\])?\s*:/i.test(text)) return "Video";
+  if (/^\{\{\s*(?:\[\[)?audio(?:\]\])?\s*:/i.test(text)) return "Audio";
+  const comp = /^\{\{\s*(?:\[\[)?([a-zA-Z0-9 _-]+)(?:\]\])?(?:\s*:|\s*\}\})/.exec(text);
+  if (comp) {
+    const name = cleanAliasLabel(comp[1], { max });
+    if (name && !/^(?:todo|done)$/i.test(name)) {
+      return name[0].toUpperCase() + name.slice(1);
+    }
+  }
+  return "";
+}
 
 function aliasLabelFor(item, { targetUid = "", resolve = null, max = ALIAS_LABEL_MAX } = {}) {
   let raw = "";
@@ -56,14 +147,17 @@ function aliasLabelFor(item, { targetUid = "", resolve = null, max = ALIAS_LABEL
     } catch { /* fall back to item fields */ }
   }
   if (!raw && typeof item?.string === "string" && item.string.trim()) raw = item.string;
-  const line = firstNonEmptyLine(raw);
-  let label = line ? plainText(line, max) : "";
+  const stripped = stripComponents(raw);
+  const line = firstNonEmptyLine(stripped);
+  let label = line ? cleanAliasLabel(line, { resolve, max }) : "";
   if (!label) {
-    const fallback = itemLabel(item, resolve) || item?.title || (item?.type === "section" ? "Section" : "Note");
-    label = plainText(fallback, max) || (item?.type === "section" ? "Section" : "Note");
+    label = componentFallbackLabel(raw, item, { resolve, max });
   }
-  const clean = cleanBrackets(label);
-  return clean || (item?.type === "section" ? "Section" : "Note");
+  if (!label) {
+    const fallback = itemLabel(item, resolve) || item?.title || "";
+    label = cleanAliasLabel(firstNonEmptyLine(stripComponents(fallback)), { resolve, max });
+  }
+  return label || (item?.type === "section" ? "Section" : "Note");
 }
 
 // String to write for one card or section in an outline drop or ref outline export.
@@ -84,12 +178,12 @@ export function itemRefText(item, { alias = false, resolve = null } = {}) {
   if (t?.kind === "page") {
     const title = String(t.title ?? "").trim();
     if (!title) return "";
-    return alias ? `[${cleanBrackets(title) || title}]([[${title}]])` : `[[${title}]]`;
+    return alias ? `[${cleanAliasLabel(title) || "Page"}]([[${title}]])` : `[[${title}]]`;
   }
   if (t?.kind === "block" && t.page) {
     const title = String(t.page ?? "").trim();
     if (!title) return "";
-    return alias ? `[${cleanBrackets(title) || title}]([[${title}]])` : `[[${title}]]`;
+    return alias ? `[${cleanAliasLabel(title) || "Page"}]([[${title}]])` : `[[${title}]]`;
   }
   if (t?.kind === "block") {
     const uid = typeof (t.refUid ?? t.uid) === "string" ? String(t.refUid ?? t.uid).trim() : "";

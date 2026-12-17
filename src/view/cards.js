@@ -2167,6 +2167,8 @@ export function createItemRenderer({
     rec.hlHoverOff = null;
     try { rec.imgFitOff?.(); } catch { /* already off */ }
     rec.imgFitOff = null;
+    try { rec.imgMediaOff?.(); } catch { /* already off */ }
+    rec.imgMediaOff = null;
     rec.pdfReader = null;
     if (rec.roots?.length) {
       unmountRootNodes(rec.roots);
@@ -3016,6 +3018,7 @@ export function createItemRenderer({
     if (sizeChanged) {
       const tableHost = tableHostOf(rec);
       if (tableHost && typeof tableHost.__pxdTableFit === "function") tableHost.__pxdTableFit({ w: shown.w, h: nextH });
+      syncLoneImageMedia(rec);
     }
   };
 
@@ -7341,6 +7344,7 @@ export function createItemRenderer({
           media.replaceChildren();
           const fallback = renderRoot(media, item.string, "pxd-rs", item.uid);
           rec.roots.push(fallback);
+          watchLoneImageMedia(rec, item, media, { observe: true });
           watchLoneImageAutoFit(rec, item, media);
         }, { once: true });
         img.src = fastImg.url;
@@ -7349,6 +7353,7 @@ export function createItemRenderer({
         budget.roots.push(renderRoot(media, item.string, "pxd-rs", item.uid));
       }
       syncEndpointHits(rec, item.content);
+      watchLoneImageMedia(rec, item, media, { observe: !fastImg });
       watchLoneImageAutoFit(rec, item, media);
     } else if (item.kind === "board") {
       mountBoardBody(body, item, { cardEl: rec.el, headerEl: rec.header });
@@ -7481,7 +7486,10 @@ export function createItemRenderer({
           const node = renderRoot(parent, refString, imageRef ? "pxd-rs" : "pxd-rs pxd-item__string", ref);
           if (before && node && node.parentNode === into && before !== node) into.insertBefore(node, before);
           rec.blockStringNode = node;
-          if (imageRef && !item.kids) watchLoneImageAutoFit(rec, item, parent);
+          if (imageRef && !item.kids) {
+            watchLoneImageMedia(rec, item, parent, { observe: true });
+            watchLoneImageAutoFit(rec, item, parent);
+          }
           return node;
         };
         if (typeof refString === "string" && refString.trim() && !focusWait) budget.roots.push(putString(body));
@@ -8819,6 +8827,96 @@ export function createItemRenderer({
     if (st && saved) { st.flex = saved.flex; st.height = saved.height; }
     const h = (Number(rec.header?.offsetHeight) || 0) + natural;
     return h > 0 ? h : null;
+  };
+
+  const setStyleImportant = (st, prop, camel, value) => {
+    if (!st) return;
+    if (typeof st.getPropertyValue === "function" && typeof st.getPropertyPriority === "function") {
+      if (st.getPropertyValue(prop) === value && st.getPropertyPriority(prop) === "important") return;
+      st.setProperty(prop, value, "important");
+      return;
+    }
+    if (st[prop] === value && (!camel || st[camel] === value)) return;
+    if (typeof st.setProperty === "function") st.setProperty(prop, value, "important");
+    else st[prop] = value;
+    if (camel) st[camel] = value;
+  };
+  const syncLoneImageMedia = (rec, item = null) => {
+    if (!rec?.body || editing?.uid === rec.uid) return;
+    if (rec.body.classList?.contains?.(SOURCE_BODY)) return;
+    const lone = rec.el?.classList?.contains?.("pxd-item--lone-image")
+      || Boolean(item && isLoneImageCard(rec, item));
+    if (!lone) return;
+    const media = rec.body.querySelector?.(".pxd-item__media");
+    if (!media) return;
+    const img = media.querySelector?.("img.rm-inline-img") || media.querySelector?.("img");
+    if (!img) return;
+    for (let cur = img.parentElement; cur && cur !== media; cur = cur.parentElement) {
+      const st = cur.style;
+      if (!st) continue;
+      setStyleImportant(st, "display", "display", "block");
+      setStyleImportant(st, "width", "width", "100%");
+      setStyleImportant(st, "height", "height", "100%");
+      setStyleImportant(st, "max-width", "maxWidth", "100%");
+      setStyleImportant(st, "max-height", "maxHeight", "100%");
+      setStyleImportant(st, "min-width", "minWidth", "0");
+      setStyleImportant(st, "min-height", "minHeight", "0");
+    }
+    if (img.hasAttribute?.("width")) img.removeAttribute("width");
+    if (img.hasAttribute?.("height")) img.removeAttribute("height");
+    const ist = img.style;
+    if (ist) {
+      setStyleImportant(ist, "display", "display", "block");
+      setStyleImportant(ist, "width", "width", "100%");
+      setStyleImportant(ist, "height", "height", "100%");
+      setStyleImportant(ist, "max-width", "maxWidth", "100%");
+      setStyleImportant(ist, "max-height", "maxHeight", "none");
+      setStyleImportant(ist, "min-width", "minWidth", "0");
+      setStyleImportant(ist, "min-height", "minHeight", "0");
+      setStyleImportant(ist, "object-fit", "objectFit", "contain");
+      setStyleImportant(ist, "object-position", "objectPosition", "center");
+      const tf = typeof ist.getPropertyValue === "function" ? ist.getPropertyValue("transform") : ist.transform;
+      if (tf && tf !== "none") {
+        if (typeof ist.removeProperty === "function") ist.removeProperty("transform");
+        else ist.transform = "";
+      }
+    }
+  };
+  const dropImageMediaWatch = (rec) => {
+    try { rec?.imgMediaOff?.(); } catch { /* already off */ }
+    if (rec) rec.imgMediaOff = null;
+  };
+  const watchLoneImageMedia = (rec, item, media, { observe = true } = {}) => {
+    dropImageMediaWatch(rec);
+    if (!media || !item || !isLoneImageCard(rec, item)) return;
+    const uid = item.uid;
+    syncLoneImageMedia(rec, item);
+    const offs = [];
+    const onLoad = (event) => {
+      const target = event?.target;
+      if (target && String(target.tagName || "").toLowerCase() !== "img") return;
+      if (disposed || shells.get(uid) !== rec) return;
+      syncLoneImageMedia(rec, item);
+      Promise.resolve().then(() => {
+        if (!disposed && shells.get(uid) === rec) syncLoneImageMedia(rec, item);
+      });
+    };
+    media.addEventListener?.("load", onLoad, true);
+    offs.push(() => media.removeEventListener?.("load", onLoad, true));
+    if (observe) {
+      const MO = doc.defaultView?.MutationObserver || globalThis.MutationObserver;
+      if (typeof MO === "function") {
+        const mo = new MO(() => {
+          if (disposed || shells.get(uid) !== rec) return;
+          syncLoneImageMedia(rec, item);
+        });
+        try {
+          mo.observe(media, { childList: true, subtree: true });
+          offs.push(() => { try { mo.disconnect(); } catch { /* already off */ } });
+        } catch { /* stub */ }
+      }
+    }
+    rec.imgMediaOff = () => { for (const fn of offs) { try { fn(); } catch { /* already off */ } } };
   };
 
   // One-shot auto-fit for a lone-picture card created in this session without known picture dimensions.
@@ -10798,13 +10896,21 @@ export function createItemRenderer({
     if (!silent && !disposed) {
       const baseLive = lastBoard?.items.get(uid) || item;
       const live = baseLive && flush.rootString != null && e.targetUid === uid && !e.focusUid
-        ? { ...baseLive, string: flush.rootString }
+        ? (() => {
+            const next = { ...baseLive, string: flush.rootString };
+            if (next.type === "card" && !next.content?.length) {
+              const nextKind = classifyString(flush.rootString).kind;
+              if (nextKind === "image" || (next.kind === "image" && nextKind === "note")) next.kind = nextKind;
+            }
+            return next;
+          })()
         : baseLive;
       if (live && live !== baseLive && baseLive.string !== live.string) shownTyped.set(uid, live.string);
       else shownTyped.delete(uid);
       if (live && shells.has(uid)) {
         mountContent(rec, live);
         paintShell(rec, live);
+        syncLoneImageMedia(rec, live);
         mounted.set(uid, now());
         renderBadges(rec);
         if (editScroll > 0 && rec.body) {

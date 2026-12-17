@@ -120,7 +120,7 @@ import { captionForView, selectionViewRect } from "../model/view-save.js";
 import { PLEXUS_MIME, copyPayload, editorPastePlan, imageMarkdown, inlineAtCaret, parseClipboard, parsePastedText } from "../model/clipboard.js";
 import { PICTURE_MAX_SIDE, pictureString } from "../model/picture.js";
 import { canvasFileName, exportCanvas as canvasExport } from "../model/json-canvas.js";
-import { boardToMarkdown, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
+import { boardToMarkdown, boardToRefOutline, boardToSvg, dropExternalImages, imageSrc, MD_KIDS_DEPTH, MD_KIDS_LIMIT, parseCssColor, pngFileName, sliceBoard } from "../model/export.js";
 import { CREATE_TOOLS, createInteractions, emptyLabelShouldDeleteEdge, whyLabelField } from "./interactions.js";
 import { openPagePicker } from "./board-picker.js";
 import { createItemRenderer, dropEmbedPoster, isTextEntryTarget, isVisibleTextEntry, pageBodyWantsWheel, paintEmbedPoster, syncBoardHighlighter } from "./cards.js";
@@ -9445,6 +9445,7 @@ function buildBoardView(onFail, {
         break;
       }
       case "copy-outline": void view.copyOutline(); break;
+      case "copy-refs": void view.copyRefOutline(); break;
       case "plexus-commands": onOpenCommands?.(); break;
       case "open-outline": openBoardOutline(); break;
       case "edit": if (item) { if (item.kind === "board") itemsR.renameBoard(item.uid); else void enterEdit(item.uid); } break;
@@ -18487,6 +18488,14 @@ function buildBoardView(onFail, {
       const text = boardToMarkdown(b, rects(), { blockTexts, blockKids });
       const ok = await writeClipboard({ text });
       if (!disposed) toast(ok ? "Outline copied" : "Copy failed");
+      return text;
+    },
+    async copyRefOutline() {
+      const b = board();
+      if (!b) return "";
+      const text = boardToRefOutline(b, rects(), { resolve: (u) => host?.blockString?.(u) ?? null });
+      const ok = await writeClipboard({ text });
+      if (!disposed) toast(ok ? "References copied" : "Copy failed");
       return text;
     },
     repaintThumb(uid) { return disposed ? false : itemsR.repaintThumb?.(uid) === true; },

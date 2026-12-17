@@ -55,6 +55,7 @@ export const MODULE_FILES = [
   "src/model/mark-ends.js", "src/model/span-ends.js", "src/margin/ink-note.js",
   "src/model/lift-links.js", "src/model/lift-text.js",
   "src/model/chute.js", "src/view/chute-view.js",
+  "src/model/outline-drop.js", "src/view/outline-drop.js",
 ];
 
 const API_DOC = "docs/api-plexus-3.0.md";

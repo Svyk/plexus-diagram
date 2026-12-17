@@ -167,6 +167,7 @@ import { mountGallery } from "./gallery-view.js";
 import { openStudyModal } from "./study-modal.js";
 import { registerBoardCommands } from "./command-sheet.js";
 import { createChuteCtl } from "./chute-view.js";
+import { createOutlineDropCtl } from "./outline-drop.js";
 import { chuteAtPoint, chuteSendPlan, chuteToast } from "../model/chute.js";
 import { pageRefsChanged } from "../model/attr-model.js";
 import { laneAvoidRects, laneFields } from "../model/attr-lanes.js";
@@ -13537,6 +13538,14 @@ function buildBoardView(onFail, {
     cancelPreview: () => resetGrown(),
     showGhosts: (list) => edgesR.setGhosts(list),
     duplicateItems: (uids, opts) => duplicate(uids, opts),
+    outlineDragMove: (p) => {
+      if (!outlineDropCtl && !isPointOutsideBoard(p?.client)) return null;
+      const res = outlineDrop()?.move(p) || null;
+      if (res?.outside) hitShield.drop();
+      return res;
+    },
+    outlineDragDrop: (p) => outlineDropCtl?.drop(p),
+    outlineDragCancel: () => outlineDropCtl?.cancel(),
     openMenu: ({ kind, uid, screen, world }) => {
       const at = screen || { x: 0, y: 0 };
       return openMenuAt(kind, uid, { x: rootRect.left + at.x, y: rootRect.top + at.y }, world || screenToWorld(vp, at));
@@ -14480,7 +14489,7 @@ function buildBoardView(onFail, {
     ctl.handle(normalize(event, "pointermove"));
     // Once a drag has moved, its click is gone, so its moves can land on the shield (the document listener reads
     // coordinates only).
-    if (ctl.gestureMoved?.()) hitShield.raise();
+    if (ctl.gestureMoved?.() && !outlineDropCtl?.isActive?.()) hitShield.raise();
   };
   const onDocUp = (event) => {
     endPress(event);
@@ -14655,7 +14664,7 @@ function buildBoardView(onFail, {
     // An image must keep its click so Roam can open the viewer. A ref is opened from pointerup.
     if (!(editingUid && ev.target.kind === "item" && ev.target.uid === editingUid && ev.target.part !== "header")) {
       event.stopPropagation();
-      if (native !== "image" && ev.target.kind !== "label" && ev.target.kind !== "section-title") event.preventDefault();
+      if ((native !== "image" || ev.alt) && ev.target.kind !== "label" && (ev.target.kind !== "section-title" || ev.alt)) event.preventDefault();
     }
     ctl.handle(ev);
     if (ev.target.kind === "port" && ev.target.row && ctl.gestureKind() === "connect") itemsR.hideRowPort?.();
@@ -17496,6 +17505,44 @@ function buildBoardView(onFail, {
   };
   let edgeSlicing = false;
 
+  // ------------------------------------------------------------ outline drop (Unit D)
+  // Lazy piece: inflated only when an Option-drag actually leaves the board.
+  let outlineDropCtl = null;
+  const isPointOutsideBoard = (pt) => {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
+    const r = root?.getBoundingClientRect?.();
+    const inRect = Boolean(r && r.width > 0 && r.height > 0 && pt.x >= r.left && pt.x <= r.right && pt.y >= r.top && pt.y <= r.bottom);
+    if (!inRect) return true;
+    if (typeof doc?.elementFromPoint !== "function") return false;
+    let el = null;
+    try { el = doc.elementFromPoint(pt.x, pt.y); } catch { el = null; }
+    if (!el) return false;
+    if (el === root || root.contains?.(el) || el.classList?.contains?.("pxd-hit-shield")) return false;
+    return true;
+  };
+  const outlineDrop = () => {
+    if (!outlineDropCtl && !disposed) {
+      outlineDropCtl = createOutlineDropCtl({
+        doc,
+        win,
+        root,
+        boardUid: session.uid,
+        host,
+        onDrop: (uids, target, opts) => {
+          const mark = host?.undoSeq?.() ?? 0;
+          Promise.resolve(session.dropToOutline?.(uids, target, opts)).then((res) => {
+            if (disposed || !res?.count) return;
+            const noun = opts?.alias ? (res.count === 1 ? "alias" : "aliases") : (res.count === 1 ? "reference" : "references");
+            const top = host?.undoMark?.() ?? 0;
+            const canUndo = top > mark && typeof host?.undoTopIs === "function";
+            toast(`Dropped ${res.count} ${noun}`, canUndo ? { action: "Undo", onAction: () => { if (host.undoTopIs(top)) void session.undo?.(); } } : undefined);
+          }).catch(() => {});
+        },
+      });
+    }
+    return outlineDropCtl;
+  };
+
   // ------------------------------------------------------------ drop chutes (DC)
   // Built on first use, on a board that has a chute: a board without one does no chute work.
   let chuteCtl = null;
@@ -18700,6 +18747,7 @@ function buildBoardView(onFail, {
       step(() => badgeTimer?.());
       step(() => menu.dispose());
       step(() => { tearOff?.dispose(); tearOff = null; });
+      step(() => { outlineDropCtl?.dispose?.(); outlineDropCtl = null; });
       step(() => quicklook.dispose());
       step(() => presenter.dispose());
       step(() => clip.dispose());

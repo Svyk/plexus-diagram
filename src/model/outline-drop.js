@@ -1,0 +1,148 @@
+// Pure model for Option-dragging board cards/sections into a Roam outline, and Copy as references.
+// No DOM, no host calls. Reuses board reading order (byReadingPosition) and top-level deduplication (topLevelOf).
+import { byReadingPosition, topLevelOf } from "./board.js";
+import { itemLabel, plainText } from "./schema.js";
+
+export const ALIAS_LABEL_MAX = 60;
+// Horizontal offset past a block's text start that nests a drop as first child (clamped for narrow sidebars).
+export const CHILD_INDENT_PX = 48;
+const CHILD_LINE_INDENT = 24;
+const MIN_LINE_W = 40;
+
+const cleanBrackets = (s) => String(s ?? "")
+  .replace(/[\r\n]+/g, " ")
+  .replace(/\[/g, "(")
+  .replace(/\]/g, ")")
+  .replace(/\s+/g, " ")
+  .trim();
+
+const firstNonEmptyLine = (s) => {
+  for (const line of String(s ?? "").split(/\r?\n/)) {
+    if (line.trim()) return line;
+  }
+  return "";
+};
+
+function aliasLabelFor(item, { targetUid = "", resolve = null, max = ALIAS_LABEL_MAX } = {}) {
+  let raw = "";
+  if (item?.target?.kind === "block" && targetUid && typeof resolve === "function") {
+    try {
+      const got = resolve(targetUid);
+      if (typeof got === "string" && got.trim()) raw = got;
+    } catch { /* fall back to item fields */ }
+  }
+  if (!raw && typeof item?.string === "string" && item.string.trim()) raw = item.string;
+  const line = firstNonEmptyLine(raw);
+  let label = line ? plainText(line, max) : "";
+  if (!label) {
+    const fallback = itemLabel(item, resolve) || item?.title || (item?.type === "section" ? "Section" : "Note");
+    label = plainText(fallback, max) || (item?.type === "section" ? "Section" : "Note");
+  }
+  const clean = cleanBrackets(label);
+  return clean || (item?.type === "section" ? "Section" : "Note");
+}
+
+// String to write for one card or section in an outline drop or ref outline export.
+// Returns "" when the item should be skipped (ink strokes, drop chutes, or missing block/page backing).
+// Sections are real Roam blocks in schema v2: a section with text becomes ((sectionUid)) (or an alias in alias mode),
+// while an untitled section falls back to plain text "Section" so Roam never renders a blank reference.
+export function itemRefText(item, { alias = false, resolve = null } = {}) {
+  if (!item || item.ink || item.chute) return "";
+  if (item.type === "section") {
+    const uid = typeof item.uid === "string" ? item.uid.trim() : "";
+    const hasText = String(item.string ?? "").trim().length > 0;
+    if (uid && hasText) {
+      return alias ? `[${aliasLabelFor(item, { targetUid: uid, resolve })}](((${uid})))` : `((${uid}))`;
+    }
+    return plainText(item.title || item.string, 80) || "Section";
+  }
+  const t = item.target;
+  if (t?.kind === "page") {
+    const title = String(t.title ?? "").trim();
+    if (!title) return "";
+    return alias ? `[${cleanBrackets(title) || title}]([[${title}]])` : `[[${title}]]`;
+  }
+  if (t?.kind === "block" && t.page) {
+    const title = String(t.page ?? "").trim();
+    if (!title) return "";
+    return alias ? `[${cleanBrackets(title) || title}]([[${title}]])` : `[[${title}]]`;
+  }
+  if (t?.kind === "block") {
+    const uid = typeof (t.refUid ?? t.uid) === "string" ? String(t.refUid ?? t.uid).trim() : "";
+    if (!uid) return "";
+    return alias ? `[${aliasLabelFor(item, { targetUid: uid, resolve })}](((${uid})))` : `((${uid}))`;
+  }
+  const uid = typeof item.uid === "string" ? item.uid.trim() : "";
+  if (!uid) return "";
+  return alias ? `[${aliasLabelFor(item, { targetUid: uid, resolve })}](((${uid})))` : `((${uid}))`;
+}
+
+// Plans the nested outline tree for a dragged selection (cards and/or sections) in board reading order.
+// Uses topLevelOf so selecting both a section and its member does not duplicate the member.
+export function planOutlineDrop(board, rects, uids, { alias = false, resolve = null } = {}) {
+  if (!board?.items) return { nodes: [], count: 0 };
+  let count = 0;
+  const walk = (list) => {
+    const out = [];
+    for (const uid of byReadingPosition(list, board, rects)) {
+      const item = board.items.get(uid);
+      if (!item || item.ink || item.chute) continue;
+      const string = itemRefText(item, { alias, resolve });
+      if (!string) continue;
+      const children = item.type === "section" ? walk(item.members || []) : [];
+      count += 1;
+      out.push({ string, children, sourceUid: item.uid || null });
+    }
+    return out;
+  };
+  const top = topLevelOf(board, uids || []);
+  return { nodes: walk(top), count };
+}
+
+// Formats a planned outline tree as Roam-pasteable Markdown bullets (2-space indentation, text/plain).
+export function formatRefOutline(nodes) {
+  const lines = [];
+  const emit = (list, depth) => {
+    for (const node of list || []) {
+      lines.push(`${"  ".repeat(depth)}- ${node.string}`);
+      if (node.children?.length) emit(node.children, depth + 1);
+    }
+  };
+  emit(nodes, 0);
+  return lines.length ? `${lines.join("\n")}\n` : "";
+}
+
+// Decides where a pointer over a Roam block row drops: "before" (top half), "after" (bottom half left),
+// or "child" (bottom half indented right, or whenever the block already shows expanded children).
+// Returns { position, line: { left, top, width } } in client coordinates, or null for an invalid rect.
+export function decideOutlinePlacement({
+  clientX = 0,
+  clientY = 0,
+  rowRect = null,
+  textLeft = null,
+  hasOpenChildren = false,
+  forbidChild = false,
+} = {}) {
+  if (!rowRect || !(rowRect.height > 0) || !(rowRect.width > 0)) return null;
+  const baseLeft = Number.isFinite(textLeft) ? textLeft : rowRect.left + 24;
+  const midY = rowRect.top + rowRect.height * 0.5;
+  if (clientY < midY) {
+    return {
+      position: "before",
+      line: { left: baseLeft, top: rowRect.top, width: Math.max(MIN_LINE_W, rowRect.right - baseLeft) },
+    };
+  }
+  const indentX = Math.min(baseLeft + CHILD_INDENT_PX, rowRect.left + rowRect.width * 0.5);
+  const asChild = !forbidChild && (Boolean(hasOpenChildren) || clientX >= indentX);
+  if (asChild) {
+    const childLeft = Math.min(baseLeft + CHILD_LINE_INDENT, Math.max(baseLeft, rowRect.right - MIN_LINE_W));
+    return {
+      position: "child",
+      line: { left: childLeft, top: rowRect.bottom, width: Math.max(MIN_LINE_W, rowRect.right - childLeft) },
+    };
+  }
+  return {
+    position: "after",
+    line: { left: baseLeft, top: rowRect.bottom, width: Math.max(MIN_LINE_W, rowRect.right - baseLeft) },
+  };
+}

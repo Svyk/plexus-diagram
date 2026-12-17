@@ -6,6 +6,7 @@ import { isShape, shapeDash, shapeInner, shapePath, shapeStrokeWidth } from "./s
 import { mindBranchColor, mindLinkPath, nodeLines, resolveBlockRefs } from "./mind-tree.js";
 import { embedRefUid } from "./shortcut.js";
 import { inkFit, inkSvgPaths } from "./ink.js";
+import { formatRefOutline, planOutlineDrop } from "./outline-drop.js";
 
 export { resolveBlockRefs };
 
@@ -674,4 +675,11 @@ export function boardToMarkdown(board, rects, { blockTexts = null, blockKids = n
     }
   }
   return `${lines.join("\n")}\n`;
+}
+
+// Nested Roam-pasteable bullet outline of ((uid)) / [[Page]] references (or aliases) in board reading order.
+export function boardToRefOutline(board, rects, { alias = false, resolve = null } = {}) {
+  if (!board?.items) return "";
+  const plan = planOutlineDrop(board, rects, board.roots || [], { alias, resolve });
+  return formatRefOutline(plan.nodes);
 }

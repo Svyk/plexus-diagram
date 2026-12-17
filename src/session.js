@@ -94,6 +94,7 @@ import { HIGHLIGHT_COLORS, rewriteHighlightTag } from "./model/highlight.js";
 import { highlighterPaletteColor } from "./model/highlighter.js";
 import { inflate, rectsIntersect, unionRect } from "./model/geometry.js";
 import { isShape, shapeDefaultSize } from "./model/shapes.js";
+import { planOutlineDrop } from "./model/outline-drop.js";
 import { MIND_PAD, mindLayout, mindOutline, nodeSize, readMind, writeMind } from "./model/mind-tree.js";
 import { sameSize as sameSizeRects, spaceOut as spaceOutRects, tidyRects } from "./model/layout.js";
 import { coveredBy, filterLinks, linksQuery, reduceLinks } from "./model/links.js";
@@ -7717,6 +7718,73 @@ function createSession(uid, { host, settings = null, virtual = false, raf, now =
 
     restoreNative() {
       return txn((t) => { t.props(uid, withBoardMarker(rawPlexus(uid), false)); });
+    },
+
+    // Unit D: Option-drag cards/sections from the board into a Roam outline anywhere on screen.
+    // Writes one undo step via host.group (custom undo past MAX_GROUP_WRITES); never modifies or stamps the board.
+    async dropToOutline(uids, target, { alias = false } = {}) {
+      if (!board || destroyed || gone || !target) return null;
+      let parentUid = typeof target.parentUid === "string" ? target.parentUid : "";
+      let order = target.order;
+      if (!parentUid) {
+        const blockUid = typeof target.blockUid === "string" ? target.blockUid : "";
+        if (!blockUid) return null;
+        if (target.position === "child" && blockUid !== uid) {
+          parentUid = blockUid;
+          order = 0;
+        } else {
+          const loc = host.blockLocation?.(blockUid);
+          if (!loc?.parentUid) return null;
+          parentUid = loc.parentUid;
+          order = target.position === "before" ? loc.order : loc.order + 1;
+        }
+      }
+      if (!parentUid) return null;
+      if (order === undefined || order === null) order = "last";
+      const resolve = (id) => {
+        try { return host.blockString?.(id) ?? null; } catch { return null; }
+      };
+      const plan = planOutlineDrop(board, rects, uids, { alias: Boolean(alias), resolve });
+      if (!plan.nodes.length) return null;
+      if (!bulkAllowed(plan.count)) return null;
+      const ops = [];
+      const created = [];
+      const emitOps = (nodes, parent, startOrder) => {
+        nodes.forEach((node, idx) => {
+          const newUid = host.generateUid();
+          const ord = typeof startOrder === "number" ? startOrder + idx : startOrder;
+          ops.push({ op: "create", uid: newUid, parent, order: ord, string: node.string });
+          created.push(newUid);
+          if (node.children?.length) emitOps(node.children, newUid, 0);
+        });
+      };
+      emitOps(plan.nodes, parentUid, order);
+      const custom = {
+        when: "over-native-limit",
+        forward: ops,
+        async undo() {
+          await execute([...created].reverse().map((id) => ({ op: "delete", uid: id })));
+        },
+        async redo() {
+          await execute(ops);
+        },
+      };
+      const active = ops.length > MAX_GROUP_WRITES ? custom : null;
+      try {
+        await queue.run(() => grouped(async () => {
+          if (active) host.setCustomUndo?.(active);
+          try {
+            await execute(ops, { hold: true, suspend: !active });
+          } catch (err) {
+            if (active) host.setCustomUndo?.(null);
+            throw err;
+          }
+        }));
+      } catch (err) {
+        handleFailure(err);
+        return null;
+      }
+      return { created, count: created.length, parentUid, order };
     },
 
     // A second mount of this board. The watch stays up when it is already live.

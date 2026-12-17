@@ -57,6 +57,9 @@ export const PIECES = {
   "chute": [
     "src/view/chute-view.js"
   ],
+  "outline": [
+    "src/view/outline-drop.js"
+  ],
   "lift": [
     "src/model/lift/index.js",
     "src/model/lift/homography.js",
